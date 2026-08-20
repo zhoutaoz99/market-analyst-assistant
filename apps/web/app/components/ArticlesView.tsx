@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, formatDate } from "../lib/api";
@@ -76,6 +77,20 @@ export function ArticlesView() {
 
   useEffect(() => { api<Group[]>("/v1/groups").then(setGroups).catch(() => undefined); }, []);
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!selected) return;
+    const previousOverflow = document.body.style.overflow;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelected(null);
+    };
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [selected]);
 
   async function openDocument(id: string) {
     try {
@@ -178,42 +193,55 @@ export function ArticlesView() {
       </section>
       {total > limit && <div className="pagination"><button disabled={!offset} onClick={() => setOffset(Math.max(0, offset - limit))}>← 上一页</button><span>{offset + 1}–{Math.min(offset + limit, total)} / {total}</span><button disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>下一页 →</button></div>}
 
-      {selected && (
-        <div className="drawer-layer">
-          <button className="drawer-backdrop" aria-label="关闭" onClick={() => setSelected(null)} />
-          <aside className="article-drawer">
+      {selected && createPortal(
+        <div className="drawer-layer article-reader-layer">
+          <aside
+            className={`article-drawer ${contentMode === "html" && selected.content_html ? "html-mode" : "markdown-mode"}`}
+            role="dialog"
+            aria-modal="true"
+            aria-label="文章全文阅读"
+          >
             <button className="drawer-close" onClick={() => setSelected(null)}>×</button>
-            <p className="eyebrow">{selected.group_name ?? "未分组"} · {selected.source_name}</p>
-            <h2>{selected.title}</h2>
-            <div className="drawer-meta"><span>{formatDate(selected.published_at)}</span><span>v{selected.content_version}</span>{selected.author && <span>{selected.author}</span>}</div>
-            {selected.content_html && selected.content_markdown && (
-              <div className="content-mode-switch" aria-label="正文显示格式">
-                <button className={contentMode === "html" ? "active" : ""} onClick={() => setContentMode("html")}>原文排版</button>
-                <button className={contentMode === "markdown" ? "active" : ""} onClick={() => setContentMode("markdown")}>Markdown</button>
-              </div>
-            )}
-            {contentMode === "html" && selected.content_html ? (
-              <iframe
-                className="article-html-frame"
-                title={`${selected.title}正文`}
-                sandbox="allow-popups allow-popups-to-escape-sandbox"
-                referrerPolicy="no-referrer"
-                srcDoc={articleHtmlDocument(selected.content_html)}
-              />
-            ) : selected.content_markdown ? (
-              <div className="article-markdown">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  components={{
-                    a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
-                    img: () => null,
-                  }}
-                >{selected.content_markdown}</ReactMarkdown>
-              </div>
-            ) : <div className="article-markdown">正文尚未获取。</div>}
-            <a className="primary link-button" href={selected.canonical_url} target="_blank" rel="noreferrer">打开原文 ↗</a>
+            <div className="article-reader-shell">
+              <header className="article-reader-header">
+                <div className="article-reader-heading">
+                  <p className="eyebrow">{selected.group_name ?? "未分组"} · {selected.source_name}</p>
+                  <h2>{selected.title}</h2>
+                  <div className="drawer-meta"><span>{formatDate(selected.published_at)}</span><span>v{selected.content_version}</span>{selected.author && <span>{selected.author}</span>}</div>
+                </div>
+                <div className="article-reader-actions">
+                  {selected.content_html && selected.content_markdown && (
+                    <div className="content-mode-switch" aria-label="正文显示格式">
+                      <button className={contentMode === "html" ? "active" : ""} onClick={() => setContentMode("html")}>原文排版</button>
+                      <button className={contentMode === "markdown" ? "active" : ""} onClick={() => setContentMode("markdown")}>Markdown</button>
+                    </div>
+                  )}
+                  <a className="primary link-button" href={selected.canonical_url} target="_blank" rel="noreferrer">打开原文 ↗</a>
+                </div>
+              </header>
+              {contentMode === "html" && selected.content_html ? (
+                <iframe
+                  className="article-html-frame"
+                  title={`${selected.title}正文`}
+                  sandbox="allow-popups allow-popups-to-escape-sandbox"
+                  referrerPolicy="no-referrer"
+                  srcDoc={articleHtmlDocument(selected.content_html)}
+                />
+              ) : selected.content_markdown ? (
+                <div className="article-markdown">
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    components={{
+                      a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+                      img: () => null,
+                    }}
+                  >{selected.content_markdown}</ReactMarkdown>
+                </div>
+              ) : <div className="article-markdown">正文尚未获取。</div>}
+            </div>
           </aside>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
