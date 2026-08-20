@@ -1,0 +1,64 @@
+export interface Group {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  source_count: number;
+}
+
+export interface Source {
+  id: string;
+  name: string;
+  group_id?: string;
+  group_name?: string;
+  group_color?: string;
+  enabled: boolean;
+  poll_interval_sec: number;
+  provider_source_id: string;
+  provider_status: string;
+  next_poll_at?: string;
+  last_success_at?: string;
+  last_error?: string;
+  document_count: number;
+}
+
+export interface DocumentSummary {
+  id: string;
+  title: string;
+  source_name: string;
+  group_name?: string;
+  group_color?: string;
+  canonical_url: string;
+  published_at?: string;
+  first_seen_at: string;
+  excerpt?: string;
+  content_version: number;
+}
+
+export interface Report {
+  id: string;
+  title: string;
+  report_type: "daily" | "weekly";
+  content_markdown: string;
+  status: string;
+  document_count: number;
+  source_count: number;
+  model?: string;
+  created_at: string;
+  sent_at?: string;
+  error?: string;
+}
+
+export interface ReportSchedule {
+  id: string;
+  name: string;
+  report_type: "daily" | "weekly";
+  group_ids: string[];
+  timezone: string;
+  send_time: string;
+  week_day: number;
+  channels: string[];
+  recipients: string[];
+  enabled: boolean;
+  last_run_at?: string;
+}

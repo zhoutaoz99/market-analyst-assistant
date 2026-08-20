@@ -1,0 +1,318 @@
+import { createHash } from "node:crypto";
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnApplicationBootstrap,
+} from "@nestjs/common";
+import { PoolClient } from "pg";
+import { PostgresService } from "../data/postgres.service";
+import { createId } from "../common/id";
+import { errorMessage } from "../common/errors";
+import { canonicalizeUrl } from "../documents/url-normalizer";
+import { ProviderDocument, ProviderError } from "../providers/provider.types";
+import { WeRssProvider } from "../providers/werss.provider";
+import { HistorySyncRange } from "./ingestion.dto";
+
+interface SourceBinding {
+  source_id: string;
+  source_name: string;
+  platform: string;
+  poll_interval_sec: number;
+  binding_id: string;
+  provider: string;
+  provider_source_id: string;
+  provider_status: string;
+  last_success_at: Date | null;
+  has_documents: boolean;
+}
+
+interface HistorySyncOptions {
+  range: HistorySyncRange;
+  since: Date;
+  maxPages: number;
+}
+
+@Injectable()
+export class IngestionService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(IngestionService.name);
+  private readonly syncingSourceIds = new Set<string>();
+  private refreshOwnerSourceId: string | null = null;
+
+  constructor(
+    private readonly db: PostgresService,
+    private readonly werss: WeRssProvider,
+  ) {}
+
+  async onApplicationBootstrap() {
+    const interrupted = await this.db.query(
+      `UPDATE source_provider_bindings
+       SET status='degraded', last_error_at=now(),
+           last_error='同步因 API 重启而中断，请重新发起同步',
+           provider_config=provider_config - 'sync_started_at', updated_at=now()
+       WHERE status='syncing' AND provider_config ? 'sync_started_at'
+       RETURNING source_id`,
+    );
+    if (interrupted.rowCount) {
+      this.logger.warn(`Recovered ${interrupted.rowCount} interrupted sync task(s)`);
+    }
+  }
+
+  async syncSource(sourceId: string, refresh = true) {
+    return this.runSync(sourceId, refresh);
+  }
+
+  async syncHistory(sourceId: string, range: HistorySyncRange) {
+    const days = range === "week" ? 7 : 30;
+    const maxPages = range === "week" ? 2 : 7;
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    return this.runSync(sourceId, true, { range, since, maxPages });
+  }
+
+  isProviderRefreshRunning() {
+    return this.refreshOwnerSourceId !== null;
+  }
+
+  private async runSync(sourceId: string, refresh: boolean, history?: HistorySyncOptions) {
+    if (this.syncingSourceIds.has(sourceId)) {
+      throw new ConflictException("该公众号正在采集中，请等待当前任务完成");
+    }
+    this.syncingSourceIds.add(sourceId);
+    try {
+      const binding = await this.getBinding(sourceId);
+      let initialCollection = binding.provider_status === "syncing" && !binding.last_success_at;
+      if (!binding.provider_source_id.startsWith("MP_WXS_")) {
+        const registeredId = await this.werss.registerSource({
+          providerSourceId: binding.provider_source_id,
+          name: binding.source_name,
+        });
+        if (registeredId !== binding.provider_source_id) {
+          await this.db.query(
+            "UPDATE source_provider_bindings SET provider_source_id=$2, updated_at=now() WHERE id=$1",
+            [binding.binding_id, registeredId],
+          );
+          binding.provider_source_id = registeredId;
+        }
+        initialCollection = true;
+      }
+
+      if (history && initialCollection) {
+        throw new ConflictException("该公众号首次采集尚未完成，请完成首次采集后再同步历史数据");
+      }
+
+      const providerRefresh = Boolean(history) || (refresh && !initialCollection);
+      if (providerRefresh) {
+        if (this.refreshOwnerSourceId && this.refreshOwnerSourceId !== sourceId) {
+          throw new ConflictException("另一个公众号正在调用微信采集，请等待其完成后再同步");
+        }
+        this.refreshOwnerSourceId = sourceId;
+      }
+
+      await this.db.query(
+        `UPDATE source_provider_bindings SET status='syncing', last_error=NULL,
+           provider_config=jsonb_set(provider_config, '{sync_started_at}', to_jsonb(now()), true),
+           updated_at=now() WHERE id=$1`,
+        [binding.binding_id],
+      );
+
+      const waitForContentMs = initialCollection
+        ? Number(process.env.WERSS_INITIAL_IMPORT_WAIT_MS ?? 60000)
+        : Number(process.env.WERSS_SYNC_WAIT_MS ?? 240000);
+      const fetched = history
+        ? await this.werss.listHistory(
+            binding.provider_source_id,
+            history.since,
+            history.maxPages,
+          )
+        : await this.werss.listLatest(binding.provider_source_id, 50, {
+            refresh: providerRefresh,
+            requireContent: !binding.has_documents,
+            waitForContentMs,
+          });
+      const items = fetched.documents;
+      const stats = await this.db.transaction(async (client) => {
+        let created = 0;
+        let updated = 0;
+        let duplicated = 0;
+        let latestPublishedAt: Date | undefined;
+        for (const item of items) {
+          const outcome = await this.ingestOne(client, binding, item);
+          if (outcome === "created") created += 1;
+          else if (outcome === "updated") updated += 1;
+          else duplicated += 1;
+          if (item.publishedAt && (!latestPublishedAt || item.publishedAt > latestPublishedAt)) {
+            latestPublishedAt = item.publishedAt;
+          }
+        }
+        await client.query(
+          `INSERT INTO ingestion_cursors(
+             binding_id, cursor_type, last_seen_published_at, last_successful_poll_at,
+             consecutive_failures, updated_at
+           ) VALUES($1,'published_at',$2,now(),0,now())
+           ON CONFLICT(binding_id) DO UPDATE SET
+             last_seen_published_at=GREATEST(ingestion_cursors.last_seen_published_at, EXCLUDED.last_seen_published_at),
+             last_successful_poll_at=now(), consecutive_failures=0, updated_at=now()`,
+          [binding.binding_id, latestPublishedAt ?? null],
+        );
+        const providerStatus = fetched.refreshStatus === "rate_limited" ? "rate_limited" : "active";
+        await client.query(
+          `UPDATE source_provider_bindings SET status=$2, last_success_at=now(),
+             last_error_at=CASE WHEN $2::varchar='rate_limited'::varchar THEN now() ELSE last_error_at END,
+             last_error=$3, provider_config=provider_config - 'sync_started_at',
+             updated_at=now() WHERE id=$1`,
+          [binding.binding_id, providerStatus, fetched.message ?? null],
+        );
+        const jitter = Math.floor(Math.random() * Math.min(300, binding.poll_interval_sec * 0.1));
+        const nextPollSeconds = fetched.refreshStatus === "rate_limited"
+          ? 7200
+          : binding.poll_interval_sec + jitter;
+        await client.query(
+          `UPDATE sources SET next_poll_at=now() + ($2 * interval '1 second'),
+             last_document_at=COALESCE(GREATEST(last_document_at, $3::timestamptz), last_document_at, $3::timestamptz),
+             updated_at=now() WHERE id=$1`,
+          [sourceId, nextPollSeconds, latestPublishedAt ?? null],
+        );
+        return { discovered: items.length, created, updated, duplicated };
+      });
+      return {
+        sourceId,
+        status: fetched.refreshStatus === "rate_limited" ? "rate_limited" : "success",
+        message: fetched.message,
+        ...(history ? { range: history.range, since: history.since.toISOString() } : {}),
+        ...stats,
+      };
+    } catch (error) {
+      if (error instanceof ConflictException || error instanceof NotFoundException) throw error;
+      const kind = error instanceof ProviderError ? error.kind : "transient";
+      const status = kind === "auth_required" ? "auth_required" : kind === "rate_limited" ? "rate_limited" : "degraded";
+      const message = errorMessage(error).slice(0, 1000);
+      const binding = await this.getBinding(sourceId);
+      await this.db.transaction(async (client) => {
+        await client.query(
+          `UPDATE source_provider_bindings SET status=$2, last_error_at=now(), last_error=$3,
+             provider_config=provider_config - 'sync_started_at', updated_at=now() WHERE id=$1`,
+          [binding.binding_id, status, message],
+        );
+        await client.query(
+          `INSERT INTO ingestion_cursors(binding_id, last_error_at, consecutive_failures, updated_at)
+           VALUES($1,now(),1,now()) ON CONFLICT(binding_id) DO UPDATE SET
+             last_error_at=now(), consecutive_failures=ingestion_cursors.consecutive_failures+1, updated_at=now()`,
+          [binding.binding_id],
+        );
+        const backoffSeconds = kind === "auth_required" ? 21600 : kind === "rate_limited" ? 7200 : 900;
+        await client.query(
+          `UPDATE sources SET next_poll_at=now() + ($2 * interval '1 second'), updated_at=now() WHERE id=$1`,
+          [sourceId, backoffSeconds],
+        );
+      });
+      throw error;
+    } finally {
+      if (this.refreshOwnerSourceId === sourceId) this.refreshOwnerSourceId = null;
+      this.syncingSourceIds.delete(sourceId);
+    }
+  }
+
+  private async getBinding(sourceId: string): Promise<SourceBinding> {
+    const result = await this.db.query<SourceBinding>(
+      `SELECT s.id AS source_id, s.name AS source_name, s.platform, s.poll_interval_sec,
+              b.id AS binding_id, b.provider, b.provider_source_id, b.status AS provider_status,
+              b.last_success_at,
+              EXISTS(SELECT 1 FROM documents d WHERE d.source_id=s.id) AS has_documents
+       FROM sources s JOIN source_provider_bindings b ON b.source_id=s.id
+       WHERE s.id=$1 AND b.enabled ORDER BY b.priority LIMIT 1`,
+      [sourceId],
+    );
+    if (!result.rowCount) throw new NotFoundException("公众号或可用 ProviderBinding 不存在");
+    if (result.rows[0].provider !== "werss") throw new NotFoundException("该 Provider 尚未实现");
+    return result.rows[0];
+  }
+
+  private async ingestOne(client: PoolClient, binding: SourceBinding, item: ProviderDocument) {
+    const canonicalUrl = canonicalizeUrl(item.url);
+    const title = item.title.replace(/\s+/g, " ").trim();
+    const contentText = (item.contentText ?? "").replace(/\s+/g, " ").trim();
+    const contentMarkdown = item.contentMarkdown?.trim() || contentText;
+    const contentHash = `sha256:${createHash("sha256").update(`${title}\n${contentText}`).digest("hex")}`;
+    const existing = await client.query<{ id: string; content_hash: string | null; content_version: number }>(
+      "SELECT id, content_hash, content_version FROM documents WHERE canonical_url=$1 FOR UPDATE",
+      [canonicalUrl],
+    );
+    let documentId: string;
+    let outcome: "created" | "updated" | "duplicated";
+    let contentVersion: number;
+    if (!existing.rowCount) {
+      documentId = createId("doc");
+      contentVersion = 1;
+      await client.query(
+        `INSERT INTO documents(
+           id, source_id, document_type, platform, title, author, canonical_url,
+           published_at, content_text, content_markdown, content_hash, content_version,
+           language, status, metadata
+         ) VALUES($1,$2,'article',$3,$4,$5,$6,$7,$8,$9,$10,1,'zh-CN',$11,$12::jsonb)`,
+        [
+          documentId,
+          binding.source_id,
+          binding.platform,
+          title,
+          item.author || binding.source_name,
+          canonicalUrl,
+          item.publishedAt ?? null,
+          contentText,
+          contentMarkdown,
+          contentHash,
+          contentText ? "ready" : "partial",
+          JSON.stringify({ original_author: item.author ?? null }),
+        ],
+      );
+      outcome = "created";
+    } else {
+      documentId = existing.rows[0].id;
+      contentVersion = existing.rows[0].content_version;
+      if (existing.rows[0].content_hash !== contentHash) {
+        contentVersion += 1;
+        await client.query(
+          `UPDATE documents SET title=$2, author=$3, published_at=COALESCE($4,published_at),
+             content_text=$5, content_markdown=$6, content_hash=$7, content_version=$8,
+             status=$9, ingested_at=now(), updated_at=now() WHERE id=$1`,
+          [documentId, title, item.author || binding.source_name, item.publishedAt ?? null,
+            contentText, contentMarkdown, contentHash, contentVersion, contentText ? "ready" : "partial"],
+        );
+        outcome = "updated";
+      } else {
+        outcome = "duplicated";
+      }
+    }
+
+    const rawJson = JSON.stringify(item.raw);
+    const rawHash = `sha256:${createHash("sha256").update(rawJson).digest("hex")}`;
+    await client.query(
+      `INSERT INTO provider_receipts(
+         id, document_id, binding_id, provider, provider_item_id, raw_payload_hash, raw_payload_json
+       ) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)
+       ON CONFLICT(binding_id, provider_item_id) DO UPDATE SET
+         document_id=EXCLUDED.document_id, fetched_at=now(),
+         raw_payload_hash=EXCLUDED.raw_payload_hash, raw_payload_json=EXCLUDED.raw_payload_json`,
+      [createId("rcpt"), documentId, binding.binding_id, binding.provider,
+        item.providerItemId || canonicalUrl, rawHash, rawJson],
+    );
+
+    if (outcome !== "duplicated") {
+      const eventId = createId("evt");
+      const eventType = outcome === "created" ? "document.created" : "document.updated";
+      await client.query(
+        `INSERT INTO outbox_events(id,event_type,aggregate_id,payload)
+         VALUES($1,$2,$3,$4::jsonb)`,
+        [eventId, eventType, documentId, JSON.stringify({
+          event_id: eventId,
+          event_type: eventType,
+          document_id: documentId,
+          source_id: binding.source_id,
+          content_version: contentVersion,
+          occurred_at: new Date().toISOString(),
+        })],
+      );
+    }
+    return outcome;
+  }
+}

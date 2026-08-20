@@ -1,0 +1,13 @@
+import { Type } from "class-transformer";
+import { IsDateString, IsInt, IsOptional, IsString, Max, Min } from "class-validator";
+
+export class ListDocumentsDto {
+  @IsOptional() @IsString() source_id?: string;
+  @IsOptional() @IsString() group_id?: string;
+  @IsOptional() @IsString() search?: string;
+  @IsOptional() @IsDateString() published_after?: string;
+  @IsOptional() @IsDateString() published_before?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit = 30;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset = 0;
+}
+

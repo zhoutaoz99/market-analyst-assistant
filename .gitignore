@@ -1,0 +1,9 @@
+node_modules/
+.next/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+*.log
+deploy/werss-data/*
+!deploy/werss-data/.gitkeep

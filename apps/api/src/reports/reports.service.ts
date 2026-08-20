@@ -1,0 +1,193 @@
+import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
+import { DateTime } from "luxon";
+import { createId } from "../common/id";
+import { PostgresService } from "../data/postgres.service";
+import { DocumentsService } from "../documents/documents.service";
+import { SettingsService } from "../settings/settings.service";
+import { DeliveryService } from "./delivery.service";
+import { LlmService } from "./llm.service";
+import { CreateReportScheduleDto, GenerateReportDto, UpdateReportScheduleDto } from "./reports.dto";
+
+interface GenerateOptions {
+  reportType: "daily" | "weekly";
+  groupIds: string[];
+  scheduleId?: string;
+  periodKey?: string;
+  timezone?: string;
+  send?: boolean;
+  channels?: string[];
+  recipients?: string[];
+}
+
+@Injectable()
+export class ReportsService {
+  private activeGenerations = 0;
+  private readonly maxConcurrentGenerations = Math.max(Number(process.env.REPORT_MAX_CONCURRENCY ?? 2), 1);
+
+  constructor(
+    private readonly db: PostgresService,
+    private readonly documents: DocumentsService,
+    private readonly llm: LlmService,
+    private readonly delivery: DeliveryService,
+    private readonly settings: SettingsService,
+  ) {}
+
+  async listSchedules() {
+    return (await this.db.query("SELECT * FROM report_schedules ORDER BY created_at")).rows;
+  }
+
+  async createSchedule(dto: CreateReportScheduleDto) {
+    const result = await this.db.query(
+      `INSERT INTO report_schedules(id,name,report_type,group_ids,timezone,send_time,week_day,channels,recipients,enabled)
+       VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8::jsonb,$9::jsonb,$10) RETURNING *`,
+      [
+        createId("sch"), dto.name.trim(), dto.reportType, JSON.stringify(dto.groupIds ?? []),
+        dto.timezone ?? "Asia/Shanghai", dto.sendTime, dto.weekDay ?? 5,
+        JSON.stringify(dto.channels), JSON.stringify(dto.recipients ?? []), dto.enabled ?? true,
+      ],
+    );
+    return result.rows[0];
+  }
+
+  async updateSchedule(id: string, dto: UpdateReportScheduleDto) {
+    const result = await this.db.query(
+      `UPDATE report_schedules SET name=$2,report_type=$3,group_ids=$4::jsonb,timezone=$5,send_time=$6,
+         week_day=$7,channels=$8::jsonb,recipients=$9::jsonb,enabled=$10,updated_at=now() WHERE id=$1 RETURNING *`,
+      [
+        id, dto.name.trim(), dto.reportType, JSON.stringify(dto.groupIds ?? []),
+        dto.timezone ?? "Asia/Shanghai", dto.sendTime, dto.weekDay ?? 5,
+        JSON.stringify(dto.channels), JSON.stringify(dto.recipients ?? []), dto.enabled ?? true,
+      ],
+    );
+    if (!result.rowCount) throw new NotFoundException("报告计划不存在");
+    return result.rows[0];
+  }
+
+  async deleteSchedule(id: string) {
+    const result = await this.db.query("DELETE FROM report_schedules WHERE id=$1 RETURNING id", [id]);
+    if (!result.rowCount) throw new NotFoundException("报告计划不存在");
+    return { deleted: true };
+  }
+
+  async listReports(limit = 50) {
+    const result = await this.db.query(
+      `SELECT r.*,s.name AS schedule_name,
+         COALESCE((SELECT json_agg(d ORDER BY d.created_at) FROM report_deliveries d WHERE d.report_id=r.id),'[]') AS deliveries
+       FROM reports r LEFT JOIN report_schedules s ON s.id=r.schedule_id
+       ORDER BY r.created_at DESC LIMIT $1`,
+      [Math.min(Math.max(limit, 1), 200)],
+    );
+    return { items: result.rows };
+  }
+
+  async getReport(id: string) {
+    const result = await this.db.query(
+      `SELECT r.*,COALESCE((SELECT json_agg(d ORDER BY d.created_at) FROM report_deliveries d WHERE d.report_id=r.id),'[]') AS deliveries
+       FROM reports r WHERE r.id=$1`,
+      [id],
+    );
+    if (!result.rowCount) throw new NotFoundException("报告不存在");
+    return result.rows[0];
+  }
+
+  generateManual(dto: GenerateReportDto) {
+    return this.generate({
+      reportType: dto.reportType,
+      groupIds: dto.groupIds ?? [],
+      send: dto.send,
+      channels: dto.channels ?? [],
+      recipients: dto.recipients ?? [],
+    });
+  }
+
+  async generate(options: GenerateOptions) {
+    if (this.activeGenerations >= this.maxConcurrentGenerations) {
+      throw new ServiceUnavailableException("报告生成任务繁忙，请稍后重试");
+    }
+    this.activeGenerations += 1;
+    try {
+      return await this.generateReport(options);
+    } finally {
+      this.activeGenerations -= 1;
+    }
+  }
+
+  private async generateReport(options: GenerateOptions) {
+    const zone = options.timezone ?? "Asia/Shanghai";
+    const now = DateTime.now().setZone(zone);
+    const start = options.reportType === "daily" ? now.startOf("day") : now.startOf("week");
+    const periodKey = options.periodKey ?? `manual:${options.reportType}:${now.toFormat("yyyy-LL-dd-HHmmss")}`;
+    if (options.scheduleId) {
+      const exists = await this.db.query<{ id: string }>(
+        "SELECT id FROM reports WHERE schedule_id=$1 AND period_key=$2",
+        [options.scheduleId, periodKey],
+      );
+      if (exists.rowCount) return this.getReport(exists.rows[0].id);
+    }
+
+    const reportId = createId("rpt");
+    const title = `${now.toFormat("yyyy年LL月dd日")} 市场情报${options.reportType === "daily" ? "日报" : "周报"}`;
+    const llmConfig = await this.settings.get("llm");
+    let sourceCount = 0;
+    let documentCount = 0;
+    let content = "";
+    let model = "rule-based";
+    let status = "generated";
+    let failure: string | null = null;
+    try {
+      const documents = await this.documents.listForReport(
+        start.toUTC().toISO()!,
+        options.groupIds,
+        llmConfig.maxDocuments,
+      );
+      documentCount = documents.length;
+      sourceCount = new Set(documents.map((item) => item.source_name)).size;
+      if (!documents.length) {
+        content = `# ${title}\n\n本期暂无符合条件的新文章。`;
+      } else {
+        const input = documents.map((document, index) =>
+          `## ${index + 1}. ${document.title}\n来源：${document.source_name}\n发布时间：${document.published_at}\n链接：${document.canonical_url}\n正文：${String(document.content_text ?? "").slice(0, 3500)}`,
+        ).join("\n\n");
+        const completion = await this.llm.complete(
+          `你是一名严谨的中文市场情报分析师。请基于给定文章形成${options.reportType === "daily" ? "日报" : "周报"}。` +
+          "只使用输入中的事实，不杜撰；区分事实与判断；保留关键数字、公司、行业和时间；每条重要结论附文章标题作为来源。输出 Markdown。结构应包含：核心摘要、公司与行业动态、供需/价格/订单/资本开支信号、风险与不确定性、值得持续跟踪的事项、文章索引。",
+          `统计周期：${start.toISO()} 至 ${now.toISO()}\n文章共 ${documentCount} 篇，来源 ${sourceCount} 个。\n\n${input}`,
+        );
+        content = completion.content;
+        model = completion.model;
+      }
+    } catch (error) {
+      content = `# ${title}\n\n报告生成失败，请检查文章数据与 LLM 配置后重试。`;
+      status = "failed";
+      failure = error instanceof Error ? error.message : String(error);
+    }
+
+    try {
+      await this.db.query(
+        `INSERT INTO reports(id,schedule_id,report_type,period_key,title,content_markdown,source_count,
+           document_count,status,model,error,generated_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::varchar(24),$10,$11,
+           CASE WHEN $9::text='generated' THEN now() ELSE NULL END)`,
+        [
+          reportId, options.scheduleId ?? null, options.reportType, periodKey, title, content,
+          sourceCount, documentCount, status, model, failure,
+        ],
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") throw new ConflictException("该周期报告已生成");
+      throw error;
+    }
+    let report = await this.getReport(reportId);
+    if (options.send && status === "generated") {
+      await this.delivery.deliver(report as never, options.channels ?? [], options.recipients ?? []);
+      report = await this.getReport(reportId);
+    }
+    return report;
+  }
+
+  async sendReport(id: string, channels?: string[], recipients?: string[]) {
+    const report = await this.getReport(id) as Record<string, unknown>;
+    if (report.status === "failed") throw new ConflictException("失败的报告不能发送，请先重新生成");
+    return this.delivery.deliver(report as never, channels ?? ["email"], recipients ?? []);
+  }
+}

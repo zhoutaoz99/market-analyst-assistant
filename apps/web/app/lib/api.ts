@@ -1,0 +1,65 @@
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase();
+  const attempts = method === "GET" || method === "HEAD" ? 2 : 1;
+
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const response = await fetch(`/backend${path}`, {
+        ...init,
+        headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+        cache: "no-store",
+      });
+      const text = await response.text();
+
+      if (!response.ok && response.status >= 500 && attempt + 1 < attempts) {
+        await retryDelay();
+        continue;
+      }
+
+      let body: Record<string, unknown> | null = null;
+      if (text) {
+        try {
+          body = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          const plainMessage = text.trim().slice(0, 500);
+          if (!response.ok) throw new Error(plainMessage || `请求失败 (${response.status})`);
+          throw new Error("服务端返回了无法解析的响应");
+        }
+      }
+      if (!response.ok) {
+        const rawMessage = body?.message;
+        const message = Array.isArray(rawMessage) ? rawMessage.join("；") : rawMessage;
+        throw new Error(typeof message === "string" && message ? message : `请求失败 (${response.status})`);
+      }
+      return body as T;
+    } catch (error) {
+      if (attempt + 1 >= attempts || !(error instanceof TypeError)) throw error;
+      await retryDelay();
+    }
+  }
+
+  throw new Error("请求失败");
+}
+
+function retryDelay() {
+  return new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+}
+
+export function formatDate(value?: string | null, withTime = true) {
+  if (!value) return "—";
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}),
+  }).format(new Date(value));
+}
+
+export function relativeTime(value?: string | null) {
+  if (!value) return "尚未同步";
+  const delta = Date.now() - new Date(value).getTime();
+  const minutes = Math.max(0, Math.floor(delta / 60000));
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时前`;
+  return `${Math.floor(minutes / 1440)} 天前`;
+}

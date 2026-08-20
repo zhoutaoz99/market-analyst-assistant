@@ -1,0 +1,89 @@
+name: market-analyst-assistant
+
+services:
+  postgres:
+    image: postgres:16.9-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-market_intelligence}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - market-postgres:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-market_intelligence}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    networks: [private]
+
+  werss:
+    image: ${WERSS_IMAGE:-ghcr.io/rachelos/we-mp-rss@sha256:af771f21b3f7958a5dea16911fba050a6d7b92eac2fb2499c467c1b11f07ef34}
+    restart: unless-stopped
+    environment:
+      USERNAME: ${WERSS_USERNAME:-admin}
+      PASSWORD: ${WERSS_PASSWORD:?Set WERSS_PASSWORD in .env}
+      ENABLE_JOB: "False"
+      THREADS: "1"
+      MAX_PAGE: "1"
+      GATHER.CONTENT: "True"
+      GATHER.MODEL: "app"
+      GATHER.CONTENT_MODE: "web"
+      DEBUG: "False"
+    volumes:
+      - ./deploy/werss-data:/app/data
+    ports:
+      - "127.0.0.1:8001:8001"
+    networks: [private]
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      API_PORT: 3001
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-market_intelligence}
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?Set SETTINGS_ENCRYPTION_KEY in .env}
+      CORS_ORIGIN: http://localhost:3000
+      SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
+      REPORT_SCHEDULER_ENABLED: ${REPORT_SCHEDULER_ENABLED:-true}
+      WERSS_BASE_URL: http://werss:8001
+      WERSS_SYNC_WAIT_MS: ${WERSS_SYNC_WAIT_MS:-240000}
+      WERSS_SYNC_POLL_MS: ${WERSS_SYNC_POLL_MS:-5000}
+      WERSS_HISTORY_SYNC_WAIT_MS: ${WERSS_HISTORY_SYNC_WAIT_MS:-1800000}
+      WERSS_HISTORY_SETTLE_MS: ${WERSS_HISTORY_SETTLE_MS:-30000}
+      WERSS_INITIAL_IMPORT_WAIT_MS: ${WERSS_INITIAL_IMPORT_WAIT_MS:-60000}
+      INITIAL_SOURCE_SYNC_DELAY_SEC: ${INITIAL_SOURCE_SYNC_DELAY_SEC:-240}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      werss:
+        condition: service_started
+    ports:
+      - "127.0.0.1:3001:3001"
+    networks: [private]
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        API_INTERNAL_URL: http://api:3001
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://api:3001
+    depends_on: [api]
+    ports:
+      - "3000:3000"
+    networks: [private]
+
+volumes:
+  market-postgres:
+
+networks:
+  private:
+    driver: bridge

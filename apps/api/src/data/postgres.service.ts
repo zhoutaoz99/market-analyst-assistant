@@ -1,0 +1,202 @@
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { Pool, PoolClient, QueryResult, QueryResultRow } from "pg";
+
+@Injectable()
+export class PostgresService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(PostgresService.name);
+  private readonly pool = new Pool({
+    connectionString:
+      process.env.DATABASE_URL ??
+      "postgresql://postgres:postgres@localhost:5432/market_intelligence",
+    max: Number(process.env.POSTGRES_POOL_SIZE ?? 10),
+  });
+
+  async onModuleInit() {
+    await this.migrate();
+  }
+
+  async onModuleDestroy() {
+    await this.pool.end();
+  }
+
+  query<T extends QueryResultRow = QueryResultRow>(text: string, params: unknown[] = []): Promise<QueryResult<T>> {
+    return this.pool.query<T>(text, params);
+  }
+
+  async transaction<T>(callback: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await callback(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async migrate() {
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS source_groups (
+        id VARCHAR(40) PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL DEFAULT '',
+        color VARCHAR(16) NOT NULL DEFAULT '#16a085',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+
+      CREATE TABLE IF NOT EXISTS sources (
+        id VARCHAR(40) PRIMARY KEY,
+        group_id VARCHAR(40) REFERENCES source_groups(id) ON DELETE SET NULL,
+        platform VARCHAR(32) NOT NULL DEFAULT 'wechat_mp',
+        name TEXT NOT NULL,
+        canonical_key TEXT,
+        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        priority INTEGER NOT NULL DEFAULT 100,
+        poll_interval_sec INTEGER NOT NULL DEFAULT 3600,
+        next_poll_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_document_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_sources_canonical_key
+        ON sources(canonical_key) WHERE canonical_key IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS ix_sources_due ON sources(enabled, next_poll_at);
+
+      CREATE TABLE IF NOT EXISTS source_provider_bindings (
+        id VARCHAR(40) PRIMARY KEY,
+        source_id VARCHAR(40) NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        provider VARCHAR(32) NOT NULL,
+        provider_source_id TEXT NOT NULL,
+        priority INTEGER NOT NULL DEFAULT 100,
+        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        status VARCHAR(32) NOT NULL DEFAULT 'active',
+        provider_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+        last_success_at TIMESTAMPTZ,
+        last_error_at TIMESTAMPTZ,
+        last_error TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE(provider, provider_source_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS documents (
+        id VARCHAR(40) PRIMARY KEY,
+        source_id VARCHAR(40) NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        document_type VARCHAR(32) NOT NULL DEFAULT 'article',
+        platform VARCHAR(32) NOT NULL DEFAULT 'wechat_mp',
+        title TEXT NOT NULL,
+        author TEXT,
+        canonical_url TEXT NOT NULL,
+        published_at TIMESTAMPTZ,
+        first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        ingested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        content_text TEXT,
+        content_markdown TEXT,
+        content_hash VARCHAR(80),
+        content_version INTEGER NOT NULL DEFAULT 1,
+        language VARCHAR(16) DEFAULT 'zh-CN',
+        status VARCHAR(32) NOT NULL DEFAULT 'ready',
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_documents_canonical_url ON documents(canonical_url);
+      CREATE INDEX IF NOT EXISTS ix_documents_source_published ON documents(source_id, published_at DESC);
+      CREATE INDEX IF NOT EXISTS ix_documents_published ON documents(published_at DESC);
+
+      CREATE TABLE IF NOT EXISTS provider_receipts (
+        id VARCHAR(40) PRIMARY KEY,
+        document_id VARCHAR(40) REFERENCES documents(id) ON DELETE SET NULL,
+        binding_id VARCHAR(40) NOT NULL REFERENCES source_provider_bindings(id) ON DELETE CASCADE,
+        provider VARCHAR(32) NOT NULL,
+        provider_item_id TEXT,
+        fetched_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        raw_payload_hash VARCHAR(80),
+        raw_payload_json JSONB,
+        UNIQUE(binding_id, provider_item_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS ingestion_cursors (
+        binding_id VARCHAR(40) PRIMARY KEY REFERENCES source_provider_bindings(id) ON DELETE CASCADE,
+        cursor_type VARCHAR(32),
+        cursor_value JSONB,
+        last_seen_published_at TIMESTAMPTZ,
+        last_successful_poll_at TIMESTAMPTZ,
+        last_error_at TIMESTAMPTZ,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+
+      CREATE TABLE IF NOT EXISTS outbox_events (
+        id VARCHAR(40) PRIMARY KEY,
+        event_type VARCHAR(64) NOT NULL,
+        aggregate_id VARCHAR(40) NOT NULL,
+        payload JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        delivered_at TIMESTAMPTZ,
+        attempts INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS ix_outbox_pending ON outbox_events(created_at) WHERE delivered_at IS NULL;
+
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key VARCHAR(64) PRIMARY KEY,
+        value JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+
+      CREATE TABLE IF NOT EXISTS report_schedules (
+        id VARCHAR(40) PRIMARY KEY,
+        name TEXT NOT NULL,
+        report_type VARCHAR(16) NOT NULL CHECK (report_type IN ('daily', 'weekly')),
+        group_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai',
+        send_time VARCHAR(5) NOT NULL DEFAULT '18:00',
+        week_day INTEGER NOT NULL DEFAULT 5 CHECK (week_day BETWEEN 1 AND 7),
+        channels JSONB NOT NULL DEFAULT '["email"]'::jsonb,
+        recipients JSONB NOT NULL DEFAULT '[]'::jsonb,
+        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        last_run_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+
+      CREATE TABLE IF NOT EXISTS reports (
+        id VARCHAR(40) PRIMARY KEY,
+        schedule_id VARCHAR(40) REFERENCES report_schedules(id) ON DELETE SET NULL,
+        report_type VARCHAR(16) NOT NULL,
+        period_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content_markdown TEXT NOT NULL DEFAULT '',
+        source_count INTEGER NOT NULL DEFAULT 0,
+        document_count INTEGER NOT NULL DEFAULT 0,
+        status VARCHAR(24) NOT NULL DEFAULT 'generated',
+        model TEXT,
+        error TEXT,
+        generated_at TIMESTAMPTZ,
+        sent_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_reports_schedule_period
+        ON reports(schedule_id, period_key) WHERE schedule_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS ix_reports_created ON reports(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS report_deliveries (
+        id VARCHAR(40) PRIMARY KEY,
+        report_id VARCHAR(40) NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+        channel VARCHAR(24) NOT NULL,
+        recipient TEXT,
+        status VARCHAR(24) NOT NULL,
+        error TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        delivered_at TIMESTAMPTZ
+      );
+    `);
+    this.logger.log("PostgreSQL schema is ready");
+  }
+}
