@@ -14,6 +14,7 @@ export interface Source {
   group_color?: string;
   enabled: boolean;
   poll_interval_sec: number;
+  provider?: string;
   provider_source_id: string;
   provider_status: string;
   next_poll_at?: string;

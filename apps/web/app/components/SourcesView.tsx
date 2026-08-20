@@ -23,6 +23,7 @@ type HistorySyncRange = "week" | "month";
 
 const statusLabels: Record<string, string> = {
   active: "同步正常",
+  manual: "手动来源",
   syncing: "采集中",
   rate_limited: "微信限流",
   auth_required: "需要授权",
@@ -192,6 +193,7 @@ export function SourcesView() {
         <div className="data-table source-table">
           <div className="table-head"><span>公众号</span><span>分组</span><span>文章</span><span>最近同步</span><span>状态</span><span>操作</span></div>
           {sources.map((source) => {
+            const manualOnly = !source.provider;
             const nextPollAt = source.next_poll_at ? new Date(source.next_poll_at).getTime() : 0;
             const initialCollectionPending = source.provider_status === "syncing" && (!nextPollAt || nextPollAt > now);
             const coolingDown = source.provider_status === "rate_limited" && nextPollAt > now;
@@ -201,22 +203,24 @@ export function SourcesView() {
               <span className="source-cell"><i style={{ background: source.group_color ?? "#bac2bf" }}>{source.name.slice(0, 1)}</i><b>{source.name}</b></span>
               <span><select value={source.group_id ?? ""} onChange={(event) => void patchSource(source.id, { groupId: event.target.value || null })}><option value="">未分组</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></span>
               <span>{source.document_count}</span>
-              <span>{relativeTime(source.last_success_at)}</span>
-              <span><button className={`status-pill ${source.provider_status === "active" && source.enabled ? "active" : source.provider_status === "syncing" ? "syncing" : "warning"}`} title={source.last_error}>{source.enabled ? statusLabels[source.provider_status] ?? source.provider_status : "已暂停"}</button></span>
+              <span>{manualOnly ? "按 URL 导入" : relativeTime(source.last_success_at)}</span>
+              <span><button className={`status-pill ${(source.provider_status === "active" || manualOnly) && source.enabled ? "active" : source.provider_status === "syncing" ? "syncing" : "warning"}`} title={source.last_error}>{source.enabled ? statusLabels[source.provider_status] ?? source.provider_status : "已暂停"}</button></span>
               <span className="row-actions">
-                <button onClick={() => void syncSource(source)} disabled={Boolean(busy) || initialCollectionPending || coolingDown}>{(syncingHere && !historySyncing) || initialCollectionPending ? "采集中" : coolingDown ? "冷却中" : source.provider_status === "syncing" ? "检查结果" : "同步"}</button>
-                <select
-                  className="history-sync-select"
-                  aria-label={`同步 ${source.name} 的历史数据`}
-                  value=""
-                  disabled={Boolean(busy) || initialCollectionPending || coolingDown}
-                  onChange={(event) => void syncHistory(source, event.target.value as HistorySyncRange)}
-                >
-                  <option value="" disabled>{historySyncing ? "历史采集中" : "历史同步"}</option>
-                  <option value="week">近一周</option>
-                  <option value="month">近一个月</option>
-                </select>
-                <button onClick={() => void patchSource(source.id, { enabled: !source.enabled })}>{source.enabled ? "暂停" : "启用"}</button>
+                {manualOnly ? <span className="manual-source-hint">由文章导入创建</span> : <>
+                  <button onClick={() => void syncSource(source)} disabled={Boolean(busy) || initialCollectionPending || coolingDown}>{(syncingHere && !historySyncing) || initialCollectionPending ? "采集中" : coolingDown ? "冷却中" : source.provider_status === "syncing" ? "检查结果" : "同步"}</button>
+                  <select
+                    className="history-sync-select"
+                    aria-label={`同步 ${source.name} 的历史数据`}
+                    value=""
+                    disabled={Boolean(busy) || initialCollectionPending || coolingDown}
+                    onChange={(event) => void syncHistory(source, event.target.value as HistorySyncRange)}
+                  >
+                    <option value="" disabled>{historySyncing ? "历史采集中" : "历史同步"}</option>
+                    <option value="week">近一周</option>
+                    <option value="month">近一个月</option>
+                  </select>
+                  <button onClick={() => void patchSource(source.id, { enabled: !source.enabled })}>{source.enabled ? "暂停" : "启用"}</button>
+                </>}
               </span>
             </div>
           })}

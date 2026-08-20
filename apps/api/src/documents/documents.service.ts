@@ -1,10 +1,144 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { createHash } from "node:crypto";
+import {
+  BadGatewayException,
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 import { PostgresService } from "../data/postgres.service";
+import { createId } from "../common/id";
+import { WechatArticleFetcher } from "../fetchers/wechat/wechat-article-fetcher";
+import { WechatArticleFetchError } from "../fetchers/wechat/wechat-article.types";
+import { stripMarkdownImages } from "./content-formats";
 import { ListDocumentsDto } from "./documents.dto";
 
 @Injectable()
 export class DocumentsService {
-  constructor(private readonly db: PostgresService) {}
+  constructor(
+    private readonly db: PostgresService,
+    private readonly wechatFetcher: WechatArticleFetcher,
+  ) {}
+
+  async importWechatArticle(url: string) {
+    let article;
+    try {
+      article = await this.wechatFetcher.fetch(url);
+    } catch (error) {
+      if (!(error instanceof WechatArticleFetchError)) throw error;
+      if (error.kind === "invalid_url") throw new BadRequestException(error.message);
+      if (error.kind === "not_found" || error.kind === "deleted") throw new NotFoundException(error.message);
+      if (error.kind === "access_restricted") throw new ForbiddenException(error.message);
+      throw new BadGatewayException(error.message);
+    }
+
+    const title = article.title.replace(/\s+/g, " ").trim();
+    const contentHtml = article.contentHtml.trim();
+    const contentMarkdown = stripMarkdownImages(article.contentMarkdown);
+    const contentHash = `sha256:${createHash("sha256")
+      .update(`${title}\n${contentHtml}\n${contentMarkdown}`).digest("hex")}`;
+    const fallbackSourceId = createHash("sha256").update(article.canonicalUrl).digest("hex").slice(0, 24);
+    const sourceCanonicalKey = `wechat_mp:${article.sourceIdentifier || `manual:${fallbackSourceId}`}`;
+
+    const stored = await this.db.transaction(async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [sourceCanonicalKey]);
+      let source = await client.query<{ id: string; name: string }>(
+        `SELECT id, name FROM sources
+         WHERE canonical_key=$1 OR (platform='wechat_mp' AND lower(name)=lower($2))
+         ORDER BY (canonical_key=$1) DESC, created_at LIMIT 1 FOR UPDATE`,
+        [sourceCanonicalKey, article.sourceName],
+      );
+      if (!source.rowCount) {
+        source = await client.query<{ id: string; name: string }>(
+          `INSERT INTO sources(
+             id, platform, name, canonical_key, enabled, priority, poll_interval_sec, next_poll_at
+           ) VALUES($1,'wechat_mp',$2,$3,true,100,3600,now()) RETURNING id, name`,
+          [createId("src"), article.sourceName, sourceCanonicalKey],
+        );
+      }
+      const sourceId = source.rows[0].id;
+
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [article.canonicalUrl]);
+      const existing = await client.query<{
+        id: string;
+        content_hash: string | null;
+        content_version: number;
+      }>(
+        "SELECT id, content_hash, content_version FROM documents WHERE canonical_url=$1 FOR UPDATE",
+        [article.canonicalUrl],
+      );
+      const metadata = JSON.stringify({
+        import_method: "manual_url",
+        fetch_method: article.fetchMethod,
+        source_identifier: article.sourceIdentifier ?? null,
+      });
+      let documentId: string;
+      let outcome: "created" | "updated" | "duplicated";
+      let contentVersion: number;
+      if (!existing.rowCount) {
+        documentId = createId("doc");
+        contentVersion = 1;
+        await client.query(
+          `INSERT INTO documents(
+             id, source_id, document_type, platform, title, author, canonical_url,
+             published_at, content_html, content_markdown, content_hash, content_version,
+             language, status, metadata
+           ) VALUES($1,$2,'article','wechat_mp',$3,$4,$5,$6,$7,$8,$9,1,'zh-CN','ready',$10::jsonb)`,
+          [documentId, sourceId, title, article.author || article.sourceName, article.canonicalUrl,
+            article.publishedAt ?? null, contentHtml, contentMarkdown, contentHash, metadata],
+        );
+        outcome = "created";
+      } else {
+        documentId = existing.rows[0].id;
+        contentVersion = existing.rows[0].content_version;
+        if (existing.rows[0].content_hash !== contentHash) {
+          contentVersion += 1;
+          await client.query(
+            `UPDATE documents SET title=$2, author=$3, published_at=COALESCE($4,published_at),
+               content_html=$5, content_markdown=$6, content_hash=$7, content_version=$8,
+               status='ready', metadata=metadata || $9::jsonb, ingested_at=now(), updated_at=now()
+             WHERE id=$1`,
+            [documentId, title, article.author || article.sourceName, article.publishedAt ?? null,
+              contentHtml, contentMarkdown, contentHash, contentVersion, metadata],
+          );
+          outcome = "updated";
+        } else {
+          outcome = "duplicated";
+        }
+      }
+
+      await client.query(
+        `UPDATE sources SET last_document_at=COALESCE(
+           GREATEST(last_document_at, $2::timestamptz), last_document_at, $2::timestamptz
+         ), updated_at=now() WHERE id=$1`,
+        [sourceId, article.publishedAt ?? null],
+      );
+      if (outcome !== "duplicated") {
+        const eventId = createId("evt");
+        const eventType = outcome === "created" ? "document.created" : "document.updated";
+        await client.query(
+          `INSERT INTO outbox_events(id,event_type,aggregate_id,payload)
+           VALUES($1,$2,$3,$4::jsonb)`,
+          [eventId, eventType, documentId, JSON.stringify({
+            event_id: eventId,
+            event_type: eventType,
+            document_id: documentId,
+            source_id: sourceId,
+            content_version: contentVersion,
+            import_method: "manual_url",
+            occurred_at: new Date().toISOString(),
+          })],
+        );
+      }
+      return { documentId, outcome };
+    });
+
+    return {
+      outcome: stored.outcome,
+      fetch_method: article.fetchMethod,
+      document: await this.get(stored.documentId),
+    };
+  }
 
   async listForReport(publishedAfter: string, groupIds: string[], limit: number) {
     const values: unknown[] = [publishedAfter];
@@ -13,7 +147,7 @@ export class DocumentsService {
       : "";
     const limitParam = `$${values.push(Math.min(Math.max(limit, 1), 100))}`;
     const result = await this.db.query(
-      `SELECT d.id, d.title, d.author, d.canonical_url, d.published_at, d.content_text,
+      `SELECT d.id, d.title, d.author, d.canonical_url, d.published_at, d.content_markdown,
               s.name AS source_name, s.group_id, g.name AS group_name
        FROM documents d
        JOIN sources s ON s.id=d.source_id
@@ -37,7 +171,7 @@ export class DocumentsService {
     if (query.group_id) where.push(`s.group_id=${add(query.group_id)}`);
     if (query.search) {
       const p = add(`%${query.search}%`);
-      where.push(`(d.title ILIKE ${p} OR d.content_text ILIKE ${p} OR s.name ILIKE ${p})`);
+      where.push(`(d.title ILIKE ${p} OR d.content_markdown ILIKE ${p} OR s.name ILIKE ${p})`);
     }
     if (query.published_after) where.push(`d.published_at>=${add(query.published_after)}`);
     if (query.published_before) where.push(`d.published_at<=${add(query.published_before)}`);
@@ -49,7 +183,7 @@ export class DocumentsService {
       this.db.query(
         `SELECT d.id, d.source_id, d.document_type, d.platform, d.title, d.author,
                 d.canonical_url, d.published_at, d.first_seen_at, d.content_version,
-                d.status, left(d.content_text, 240) AS excerpt,
+                d.status, left(d.content_markdown, 240) AS excerpt,
                 s.name AS source_name, s.group_id, g.name AS group_name, g.color AS group_color
          FROM documents d JOIN sources s ON s.id=d.source_id
          LEFT JOIN source_groups g ON g.id=s.group_id

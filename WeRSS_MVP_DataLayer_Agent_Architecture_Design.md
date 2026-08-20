@@ -197,7 +197,7 @@ document_id
 title
 published_at
 canonical_url
-content_text
+content_html
 content_markdown
 source_type
 source_name
@@ -471,7 +471,7 @@ Mp2RSS priority = 10
   "first_seen_at": "2026-08-20T09:02:16+08:00",
   "ingested_at": "2026-08-20T09:02:22+08:00",
 
-  "content_text": "...",
+  "content_html": "...",
   "content_markdown": "...",
 
   "content_hash": "sha256:...",
@@ -1018,7 +1018,9 @@ https://mp.weixin.qq.com/s/XXXX
 SHA256(
     normalized_title
     + "\n"
-    + normalized_content_text
+    + normalized_content_html
+    + "\n"
+    + normalized_content_markdown
 )
 ```
 
@@ -1138,7 +1140,7 @@ CREATE TABLE documents (
     first_seen_at       TIMESTAMPTZ NOT NULL,
     ingested_at         TIMESTAMPTZ NOT NULL,
 
-    content_text        TEXT,
+    content_html        TEXT,
     content_markdown    TEXT,
 
     content_hash        VARCHAR(80),
@@ -1322,7 +1324,7 @@ GET /v1/documents?
   "title": "...",
   "published_at": "...",
   "canonical_url": "...",
-  "content_text": "...",
+  "content_html": "...",
   "content_markdown": "...",
   "content_hash": "...",
   "content_version": 1
@@ -2230,7 +2232,7 @@ title
 source
 published_at
 canonical_url
-content_text
+content_html
 content_markdown
 hash
 ```
@@ -2790,4 +2792,3 @@ areyoubugcoder.github.io/Mp2RSS/guide/faq.html
 原因是：
 
 > **只要 Data Contract 稳定，Agent 可以不断迭代；如果数据入口与 Agent 强耦合，未来每换一次公众号 Provider，整个系统都会被迫重构。**
-

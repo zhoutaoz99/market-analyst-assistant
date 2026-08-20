@@ -7,6 +7,7 @@
 - 独立 Web 控制台（Next.js 16）；
 - 公众号搜索、添加、启停、手动同步、近一周/近一个月历史同步和按研究主题分组；
 - WeRSS Provider Adapter，业务与报告模块不依赖 WeRSS 字段；
+- 公众号文章 URL 手动导入，独立 HTTP/DOM 解析并按需使用 Playwright 回退，不依赖 WeRSS；
 - 标准化 Article Store、URL/内容哈希去重、正文更新版本；
 - 独立采集游标、错峰轮询、错误分类与退避；
 - `document.created` / `document.updated` Outbox；
@@ -66,6 +67,7 @@ docker compose up -d --build
 
 ```bash
 npm install
+npx playwright install chromium
 docker compose stop api web
 docker compose up -d postgres werss
 npm run dev
@@ -73,11 +75,15 @@ npm run dev
 
 上述 Compose 命令只运行 PostgreSQL 与 WeRSS；Web 与 API 均由本机 Node.js dev 模式启动。默认端口为 Web `3000`、API `3001`，PostgreSQL 与 WeRSS 仅绑定本机 `5432`、`8001`。统一启动脚本会加载根目录 `.env`。
 
+文章资料库中的“手动导入公众号文章”直接请求文章 URL，并解析标题、公众号、发布时间、正文和懒加载图片。只有普通 HTTP 返回的页面结构不完整时才启动 Playwright；微信验证页、访问限制或删除页会明确报错，不会尝试绕过限制。本地首次开发需执行一次 `npx playwright install chromium`。
+
+文章正文只持久化 `content_html` 和 `content_markdown`：前者保留清理后的原文结构、内联样式与图片并在沙箱阅读器中展示，后者移除所有图片内容，供搜索、报告和纯文本阅读使用。
+
 `WERSS_BASE_URL` 是运行时覆盖项：本地 dev 使用 `http://localhost:8001`，Compose 内的 API 使用 `http://werss:8001`，因此两种模式可以安全共用同一份 PostgreSQL 数据。
 
 同步保护参数默认无需修改：`INITIAL_SOURCE_SYNC_DELAY_SEC=240` 为 WeRSS 首次采集预留时间，`WERSS_INITIAL_IMPORT_WAIT_MS=60000` 控制首次导入额外等待，`WERSS_SYNC_WAIT_MS=240000` 和 `WERSS_SYNC_POLL_MS=5000` 控制手动刷新后的缓存轮询。历史同步会为近一周采集 2 个发布页、为近一个月采集 7 个发布页，再按实际发布时间过滤；`WERSS_HISTORY_SYNC_WAIT_MS=1800000` 是最长等待时间，`WERSS_HISTORY_SETTLE_MS=30000` 是缓存稳定判定时间。系统同一时间只允许一个微信刷新任务；空缓存等待超时后会进入 2 小时限流冷却，避免连续点击加重微信风控。
 
-完整的首次采集、手动同步、定时调度、并发控制和退避规则见 [公众号同步与流控机制](SYNC_MECHANISM.md)。
+完整的首次采集、手动同步、定时调度、并发控制和退避规则见 [公众号同步与流控机制](docs/SYNC_MECHANISM.md)。
 
 常用校验：
 
@@ -118,6 +124,7 @@ MVP 按设计文档的规模假设不引入 Redis/Kafka，PostgreSQL 同时承�
 | `POST /v1/sources/:id/history-sync` | 同步历史数据，请求体为 `{"range":"week"}` 或 `{"range":"month"}` |
 | `GET /v1/documents` | 稳定文章列表 API |
 | `GET /v1/documents/:id` | 文章完整正文 |
+| `POST /v1/documents/import` | 按公众号文章 URL 抓取并幂等导入，请求体为 `{"url":"https://mp.weixin.qq.com/s/xxxx"}` |
 | `GET /v1/events` | Document Outbox 事件 |
 | `GET/PUT /v1/settings/*` | Provider、LLM、投递配置 |
 | `POST /v1/reports/generate` | 手动生成日报/周报 |

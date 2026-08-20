@@ -11,6 +11,7 @@ import { PostgresService } from "../data/postgres.service";
 import { createId } from "../common/id";
 import { errorMessage } from "../common/errors";
 import { canonicalizeUrl } from "../documents/url-normalizer";
+import { stripMarkdownImages } from "../documents/content-formats";
 import { ProviderDocument, ProviderError } from "../providers/provider.types";
 import { WeRssProvider } from "../providers/werss.provider";
 import { HistorySyncRange } from "./ingestion.dto";
@@ -231,9 +232,10 @@ export class IngestionService implements OnApplicationBootstrap {
   private async ingestOne(client: PoolClient, binding: SourceBinding, item: ProviderDocument) {
     const canonicalUrl = canonicalizeUrl(item.url);
     const title = item.title.replace(/\s+/g, " ").trim();
-    const contentText = (item.contentText ?? "").replace(/\s+/g, " ").trim();
-    const contentMarkdown = item.contentMarkdown?.trim() || contentText;
-    const contentHash = `sha256:${createHash("sha256").update(`${title}\n${contentText}`).digest("hex")}`;
+    const contentHtml = item.contentHtml?.trim() || "";
+    const contentMarkdown = stripMarkdownImages(item.contentMarkdown?.trim() || "");
+    const contentHash = `sha256:${createHash("sha256")
+      .update(`${title}\n${contentHtml}\n${contentMarkdown}`).digest("hex")}`;
     const existing = await client.query<{ id: string; content_hash: string | null; content_version: number }>(
       "SELECT id, content_hash, content_version FROM documents WHERE canonical_url=$1 FOR UPDATE",
       [canonicalUrl],
@@ -247,7 +249,7 @@ export class IngestionService implements OnApplicationBootstrap {
       await client.query(
         `INSERT INTO documents(
            id, source_id, document_type, platform, title, author, canonical_url,
-           published_at, content_text, content_markdown, content_hash, content_version,
+           published_at, content_html, content_markdown, content_hash, content_version,
            language, status, metadata
          ) VALUES($1,$2,'article',$3,$4,$5,$6,$7,$8,$9,$10,1,'zh-CN',$11,$12::jsonb)`,
         [
@@ -258,10 +260,10 @@ export class IngestionService implements OnApplicationBootstrap {
           item.author || binding.source_name,
           canonicalUrl,
           item.publishedAt ?? null,
-          contentText,
+          contentHtml,
           contentMarkdown,
           contentHash,
-          contentText ? "ready" : "partial",
+          contentHtml || contentMarkdown ? "ready" : "partial",
           JSON.stringify({ original_author: item.author ?? null }),
         ],
       );
@@ -273,10 +275,11 @@ export class IngestionService implements OnApplicationBootstrap {
         contentVersion += 1;
         await client.query(
           `UPDATE documents SET title=$2, author=$3, published_at=COALESCE($4,published_at),
-             content_text=$5, content_markdown=$6, content_hash=$7, content_version=$8,
+             content_html=$5, content_markdown=$6, content_hash=$7, content_version=$8,
              status=$9, ingested_at=now(), updated_at=now() WHERE id=$1`,
           [documentId, title, item.author || binding.source_name, item.publishedAt ?? null,
-            contentText, contentMarkdown, contentHash, contentVersion, contentText ? "ready" : "partial"],
+            contentHtml, contentMarkdown, contentHash, contentVersion,
+            contentHtml || contentMarkdown ? "ready" : "partial"],
         );
         outcome = "updated";
       } else {

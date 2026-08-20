@@ -22,7 +22,7 @@ export interface ProviderDocument {
   author?: string;
   url: string;
   publishedAt?: Date;
-  contentText?: string;
+  contentHtml?: string;
   contentMarkdown?: string;
   raw: Record<string, unknown>;
 }

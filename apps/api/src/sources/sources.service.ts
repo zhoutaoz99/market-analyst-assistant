@@ -54,7 +54,8 @@ export class SourcesService {
   async listSources(groupId?: string) {
     const result = await this.db.query(
       `SELECT s.*, g.name AS group_name, g.color AS group_color,
-              b.id AS binding_id, b.provider, b.provider_source_id, b.status AS provider_status,
+              b.id AS binding_id, b.provider, b.provider_source_id,
+              COALESCE(b.status, 'manual') AS provider_status,
               b.last_success_at, b.last_error_at, b.last_error,
               (SELECT count(*)::int FROM documents d WHERE d.source_id=s.id) AS document_count
        FROM sources s

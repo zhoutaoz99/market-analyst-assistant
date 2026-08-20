@@ -95,7 +95,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         published_at TIMESTAMPTZ,
         first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         ingested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        content_text TEXT,
+        content_html TEXT,
         content_markdown TEXT,
         content_hash VARCHAR(80),
         content_version INTEGER NOT NULL DEFAULT 1,
@@ -108,6 +108,25 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       CREATE UNIQUE INDEX IF NOT EXISTS ux_documents_canonical_url ON documents(canonical_url);
       CREATE INDEX IF NOT EXISTS ix_documents_source_published ON documents(source_id, published_at DESC);
       CREATE INDEX IF NOT EXISTS ix_documents_published ON documents(published_at DESC);
+
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_html TEXT;
+      DO $migration$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema='public' AND table_name='documents' AND column_name='content_text'
+        ) THEN
+          EXECUTE 'UPDATE documents SET content_markdown=COALESCE(NULLIF(content_markdown, ''''), content_text)';
+          EXECUTE 'ALTER TABLE documents DROP COLUMN content_text';
+        END IF;
+      END
+      $migration$;
+      UPDATE documents
+      SET content_markdown = regexp_replace(
+        regexp_replace(content_markdown, E'!\\[[^]]*\\]\\([^)]*\\)', '', 'g'),
+        E'!\\[[^]]*\\]\\[[^]]*\\]', '', 'g'
+      )
+      WHERE content_markdown LIKE '%![%';
 
       CREATE TABLE IF NOT EXISTS provider_receipts (
         id VARCHAR(40) PRIMARY KEY,

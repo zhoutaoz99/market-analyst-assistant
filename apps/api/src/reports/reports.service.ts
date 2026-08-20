@@ -146,7 +146,7 @@ export class ReportsService {
         content = `# ${title}\n\n本期暂无符合条件的新文章。`;
       } else {
         const input = documents.map((document, index) =>
-          `## ${index + 1}. ${document.title}\n来源：${document.source_name}\n发布时间：${document.published_at}\n链接：${document.canonical_url}\n正文：${String(document.content_text ?? "").slice(0, 3500)}`,
+          `## ${index + 1}. ${document.title}\n来源：${document.source_name}\n发布时间：${document.published_at}\n链接：${document.canonical_url}\n正文：${String(document.content_markdown ?? "").slice(0, 3500)}`,
         ).join("\n\n");
         const completion = await this.llm.complete(
           `你是一名严谨的中文市场情报分析师。请基于给定文章形成${options.reportType === "daily" ? "日报" : "周报"}。` +

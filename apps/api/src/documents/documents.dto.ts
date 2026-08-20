@@ -1,5 +1,10 @@
 import { Type } from "class-transformer";
-import { IsDateString, IsInt, IsOptional, IsString, Max, Min } from "class-validator";
+import { IsDateString, IsInt, IsOptional, IsString, IsUrl, Max, Min } from "class-validator";
+
+export class ImportWechatDocumentDto {
+  @IsUrl({ protocols: ["https"], require_protocol: true })
+  url!: string;
+}
 
 export class ListDocumentsDto {
   @IsOptional() @IsString() source_id?: string;
@@ -10,4 +15,3 @@ export class ListDocumentsDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit = 30;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset = 0;
 }
-

@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import { htmlToMarkdownWithoutImages, stripMarkdownImages } from "../documents/content-formats";
 import { SettingsService } from "../settings/settings.service";
 import {
   ContentProvider,
@@ -196,8 +197,9 @@ export class WeRssProvider implements ContentProvider {
         author: this.string(merged.author ?? merged.mp_name),
         url: this.string(merged.url ?? merged.link ?? merged.canonical_url),
         publishedAt: this.date(merged.publish_time ?? merged.published_at ?? merged.create_time),
-        contentText: this.string(merged.content_text) || this.htmlToText(html),
-        contentMarkdown: this.string(merged.content_markdown) || this.htmlToText(html),
+        contentHtml: html,
+        contentMarkdown: stripMarkdownImages(this.string(merged.content_markdown))
+          || htmlToMarkdownWithoutImages(html),
         raw: merged,
       });
     }
@@ -403,16 +405,4 @@ export class WeRssProvider implements ContentProvider {
     return Number.isFinite(value) ? Math.max(minimum, value) : fallback;
   }
 
-  private htmlToText(html: string) {
-    return html
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/\s+/g, " ")
-      .trim();
-  }
 }

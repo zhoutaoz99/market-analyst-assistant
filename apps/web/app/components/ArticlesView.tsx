@@ -1,14 +1,48 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { api, formatDate } from "../lib/api";
 import { DocumentSummary, Group } from "../lib/types";
 
 interface DocumentDetail extends DocumentSummary {
-  content_text?: string;
+  content_html?: string;
   content_markdown?: string;
   author?: string;
   content_hash?: string;
+}
+
+type ContentMode = "html" | "markdown";
+
+function articleHtmlDocument(contentHtml: string) {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; font-src https: data:; media-src https:;">
+  <base target="_blank">
+  <style>
+    * { box-sizing: border-box; }
+    html { color: #303b37; background: #fff; }
+    body { max-width: 760px; margin: 0 auto; padding: 24px 20px 48px; overflow-wrap: anywhere; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; font-size: 16px; line-height: 1.8; }
+    img { max-width: 100% !important; height: auto !important; }
+    table { width: 100%; border-collapse: collapse; }
+    td, th { padding: 8px; border: 1px solid #dfe5e2; }
+    pre { max-width: 100%; padding: 14px; overflow: auto; background: #f3f6f4; }
+    a { color: #167d6b; }
+  </style>
+</head>
+<body>${contentHtml}</body>
+</html>`;
+}
+
+interface ImportResult {
+  outcome: "created" | "updated" | "duplicated";
+  fetch_method: "http" | "browser";
+  document: DocumentDetail;
 }
 
 export function ArticlesView() {
@@ -20,8 +54,12 @@ export function ArticlesView() {
   const [submittedSearch, setSubmittedSearch] = useState("");
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<DocumentDetail | null>(null);
+  const [contentMode, setContentMode] = useState<ContentMode>("html");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [importUrl, setImportUrl] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [importNotice, setImportNotice] = useState<{ type: "ok" | "warning" | "error"; text: string } | null>(null);
   const limit = 20;
 
   const load = useCallback(async () => {
@@ -40,12 +78,45 @@ export function ArticlesView() {
   useEffect(() => { void load(); }, [load]);
 
   async function openDocument(id: string) {
-    try { setSelected(await api<DocumentDetail>(`/v1/documents/${id}`)); }
+    try {
+      const document = await api<DocumentDetail>(`/v1/documents/${id}`);
+      setSelected(document);
+      setContentMode(document.content_html ? "html" : "markdown");
+    }
     catch (err) { setError((err as Error).message); }
   }
 
   function submit(event: FormEvent) {
     event.preventDefault(); setOffset(0); setSubmittedSearch(search.trim());
+  }
+
+  async function importArticle(event: FormEvent) {
+    event.preventDefault();
+    const url = importUrl.trim();
+    if (!url) return;
+    setImporting(true); setImportNotice(null);
+    try {
+      const result = await api<ImportResult>("/v1/documents/import", {
+        method: "POST",
+        body: JSON.stringify({ url }),
+      });
+      const outcomeLabel = result.outcome === "created"
+        ? "已导入"
+        : result.outcome === "updated" ? "已更新" : "已存在，无需重复导入";
+      const methodLabel = result.fetch_method === "http" ? "直接抓取" : "浏览器回退";
+      setImportNotice({
+        type: result.outcome === "duplicated" ? "warning" : "ok",
+        text: `${outcomeLabel}「${result.document.title}」（${methodLabel}）。`,
+      });
+      setImportUrl("");
+      setSelected(result.document);
+      setContentMode(result.document.content_html ? "html" : "markdown");
+      await load();
+    } catch (err) {
+      setImportNotice({ type: "error", text: (err as Error).message });
+    } finally {
+      setImporting(false);
+    }
   }
 
   return (
@@ -54,6 +125,33 @@ export function ArticlesView() {
         <div><p className="eyebrow">CANONICAL ARTICLE STORE</p><h2>文章资料库</h2><p>这里展示自有数据库中的标准化文章；WeRSS 停机也不影响历史查询。</p></div>
         <div className="count-emblem"><b>{total}</b><span>篇文章</span></div>
       </section>
+
+      <section className="panel article-import-panel">
+        <div className="article-import-copy">
+          <p className="eyebrow">IMPORT BY URL</p>
+          <h3>手动导入公众号文章</h3>
+          <p>粘贴公开文章链接，系统会直接解析标题、公众号、发布时间、正文和图片。</p>
+        </div>
+        <form onSubmit={importArticle}>
+          <label htmlFor="wechat-article-url"><span>公众号文章 URL</span></label>
+          <div>
+            <input
+              id="wechat-article-url"
+              type="url"
+              inputMode="url"
+              required
+              value={importUrl}
+              onChange={(event) => setImportUrl(event.target.value)}
+              placeholder="https://mp.weixin.qq.com/s/xxxx"
+              aria-describedby="wechat-import-hint"
+            />
+            <button className="primary" type="submit" disabled={importing}>{importing ? "解析并导入中…" : "导入文章"}</button>
+          </div>
+          <small id="wechat-import-hint">仅支持公开可访问的 mp.weixin.qq.com 文章；遇到微信验证页时不会尝试绕过限制。</small>
+        </form>
+      </section>
+
+      {importNotice && <div className={`notice ${importNotice.type}`} aria-live="polite">{importNotice.text}<button onClick={() => setImportNotice(null)}>×</button></div>}
 
       <section className="panel filter-bar">
         <form onSubmit={submit}>
@@ -76,7 +174,7 @@ export function ArticlesView() {
             </div>
           </article>
         ))}
-        {!loading && !items.length && <div className="empty-state"><b>没有符合条件的文章</b><p>可前往公众号管理手动同步一个来源。</p></div>}
+        {!loading && !items.length && <div className="empty-state"><b>没有符合条件的文章</b><p>可在上方粘贴公众号文章 URL，或前往公众号管理同步来源。</p></div>}
       </section>
       {total > limit && <div className="pagination"><button disabled={!offset} onClick={() => setOffset(Math.max(0, offset - limit))}>← 上一页</button><span>{offset + 1}–{Math.min(offset + limit, total)} / {total}</span><button disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>下一页 →</button></div>}
 
@@ -88,7 +186,31 @@ export function ArticlesView() {
             <p className="eyebrow">{selected.group_name ?? "未分组"} · {selected.source_name}</p>
             <h2>{selected.title}</h2>
             <div className="drawer-meta"><span>{formatDate(selected.published_at)}</span><span>v{selected.content_version}</span>{selected.author && <span>{selected.author}</span>}</div>
-            <div className="article-content">{selected.content_markdown || selected.content_text || "正文尚未获取。"}</div>
+            {selected.content_html && selected.content_markdown && (
+              <div className="content-mode-switch" aria-label="正文显示格式">
+                <button className={contentMode === "html" ? "active" : ""} onClick={() => setContentMode("html")}>原文排版</button>
+                <button className={contentMode === "markdown" ? "active" : ""} onClick={() => setContentMode("markdown")}>Markdown</button>
+              </div>
+            )}
+            {contentMode === "html" && selected.content_html ? (
+              <iframe
+                className="article-html-frame"
+                title={`${selected.title}正文`}
+                sandbox="allow-popups allow-popups-to-escape-sandbox"
+                referrerPolicy="no-referrer"
+                srcDoc={articleHtmlDocument(selected.content_html)}
+              />
+            ) : selected.content_markdown ? (
+              <div className="article-markdown">
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+                    img: () => null,
+                  }}
+                >{selected.content_markdown}</ReactMarkdown>
+              </div>
+            ) : <div className="article-markdown">正文尚未获取。</div>}
             <a className="primary link-button" href={selected.canonical_url} target="_blank" rel="noreferrer">打开原文 ↗</a>
           </aside>
         </div>
@@ -96,4 +218,3 @@ export function ArticlesView() {
     </div>
   );
 }
-
