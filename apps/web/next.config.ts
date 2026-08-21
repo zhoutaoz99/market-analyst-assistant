@@ -7,6 +7,7 @@ const proxyTimeoutMs = Number.isFinite(historyWaitMs)
   : 1_860_000;
 
 const nextConfig: NextConfig = {
+  allowedDevOrigins: ["*.*.*.*"],
   output: "standalone",
   turbopack: { root: path.join(process.cwd(), "../..") },
   experimental: { proxyTimeout: proxyTimeoutMs },
