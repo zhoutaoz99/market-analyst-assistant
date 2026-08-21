@@ -25,7 +25,9 @@ export interface Source {
 
 export interface DocumentSummary {
   id: string;
+  source_id?: string;
   title: string;
+  author?: string;
   source_name: string;
   group_name?: string;
   group_color?: string;
@@ -33,7 +35,22 @@ export interface DocumentSummary {
   published_at?: string;
   first_seen_at: string;
   excerpt?: string;
+  summary?: string;
+  summary_status: "pending" | "ready" | "failed";
+  summary_model?: string;
+  summary_generated_at?: string;
+  summary_error?: string;
   content_version: number;
+}
+
+export interface TimelineSource {
+  id: string;
+  name: string;
+  platform: string;
+  group_id?: string;
+  group_name?: string;
+  group_color?: string;
+  document_count: number;
 }
 
 export type ReportType = "daily" | "weekly" | "monthly";

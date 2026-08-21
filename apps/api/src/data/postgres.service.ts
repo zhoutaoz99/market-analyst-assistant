@@ -99,6 +99,12 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         content_markdown TEXT,
         content_hash VARCHAR(80),
         content_version INTEGER NOT NULL DEFAULT 1,
+        summary TEXT,
+        summary_status VARCHAR(24) NOT NULL DEFAULT 'pending',
+        summary_model TEXT,
+        summary_generated_at TIMESTAMPTZ,
+        summary_content_version INTEGER,
+        summary_error TEXT,
         language VARCHAR(16) DEFAULT 'zh-CN',
         status VARCHAR(32) NOT NULL DEFAULT 'ready',
         metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -118,6 +124,12 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       CREATE INDEX IF NOT EXISTS ix_document_tombstones_source ON document_tombstones(source_id);
 
       ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_html TEXT;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS summary TEXT;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS summary_status VARCHAR(24) NOT NULL DEFAULT 'pending';
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS summary_model TEXT;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS summary_generated_at TIMESTAMPTZ;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS summary_content_version INTEGER;
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS summary_error TEXT;
       DO $migration$
       BEGIN
         IF EXISTS (

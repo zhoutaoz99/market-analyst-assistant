@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Query } from "@nestjs/common";
 import { DocumentsService } from "./documents.service";
-import { ImportWechatDocumentDto, ListDocumentsDto } from "./documents.dto";
+import { ImportWechatDocumentDto, ListDocumentsDto, ListTimelineDto } from "./documents.dto";
 
 @Controller()
 export class DocumentsController {
@@ -14,6 +14,11 @@ export class DocumentsController {
   @Get("documents/:id")
   get(@Param("id") id: string) {
     return this.documents.get(id);
+  }
+
+  @Get("sources/:sourceId/timeline")
+  timeline(@Param("sourceId") sourceId: string, @Query() query: ListTimelineDto) {
+    return this.documents.timeline(sourceId, query);
   }
 
   @Delete("documents/:id")

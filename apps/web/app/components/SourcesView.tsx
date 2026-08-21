@@ -17,6 +17,8 @@ interface SyncResult {
   updated: number;
   duplicated: number;
   ignored?: number;
+  summarized?: number;
+  summary_failed?: number;
   message?: string;
 }
 
@@ -31,7 +33,10 @@ type HistorySyncRange = "week" | "month";
 
 function syncCounts(result: SyncResult) {
   const counts = `新增 ${result.created}，更新 ${result.updated}，去重 ${result.duplicated}`;
-  return result.ignored ? `${counts}，保留已删除 ${result.ignored}` : counts;
+  const ignored = result.ignored ? `，保留已删除 ${result.ignored}` : "";
+  const summaries = result.summarized ? `，生成摘要 ${result.summarized}` : "";
+  const failed = result.summary_failed ? `，摘要失败 ${result.summary_failed}` : "";
+  return `${counts}${ignored}${summaries}${failed}`;
 }
 
 const statusLabels: Record<string, string> = {
@@ -43,12 +48,13 @@ const statusLabels: Record<string, string> = {
   degraded: "同步异常",
 };
 
-export function SourcesView() {
+export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: string) => void }) {
   const [groups, setGroups] = useState<Group[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [selected, setSelected] = useState<SearchResult | null>(null);
+  const [linkingSource, setLinkingSource] = useState<Source | null>(null);
   const [selectedGroup, setSelectedGroup] = useState("");
   const [groupName, setGroupName] = useState("");
   const [showGroupForm, setShowGroupForm] = useState(false);
@@ -78,29 +84,68 @@ export function SourcesView() {
     return () => window.clearInterval(timer);
   }, [load, sources]);
 
-  async function search(event: FormEvent) {
-    event.preventDefault();
-    if (!query.trim()) return;
+  async function searchWeRss(keyword: string) {
+    if (!keyword.trim()) return;
     setBusy("search"); setMessage(null); setSelected(null);
     try {
-      const items = await api<SearchResult[]>(`/v1/providers/werss/search?q=${encodeURIComponent(query)}`);
+      const items = await api<SearchResult[]>(`/v1/providers/werss/search?q=${encodeURIComponent(keyword)}`);
       setResults(items);
       if (!items.length) setMessage({ type: "error", text: "未找到公众号，请确认 WeRSS 已扫码授权。" });
     } catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
     finally { setBusy(""); }
   }
 
+  async function search(event: FormEvent) {
+    event.preventDefault();
+    await searchWeRss(query);
+  }
+
+  async function beginLinking(source: Source) {
+    setLinkingSource(source);
+    setQuery(source.name);
+    setResults([]);
+    setSelected(null);
+    setMessage(null);
+    window.setTimeout(() => document.getElementById("source-link-panel")?.scrollIntoView({ behavior: "smooth" }), 0);
+    await searchWeRss(source.name);
+  }
+
+  function cancelLinking() {
+    setLinkingSource(null);
+    setQuery("");
+    setResults([]);
+    setSelected(null);
+  }
+
   async function addSource() {
     if (!selected) return;
-    setBusy("add");
+    setBusy(linkingSource ? "link" : "add");
     try {
-      await api("/v1/sources", { method: "POST", body: JSON.stringify({
-        name: selected.name, providerSourceId: selected.providerSourceId,
-        description: selected.description, avatarUrl: selected.avatarUrl,
-        groupId: selectedGroup || undefined, pollIntervalSec: 3600,
-      }) });
+      if (linkingSource) {
+        await api(`/v1/sources/${linkingSource.id}/bindings/werss`, {
+          method: "POST",
+          body: JSON.stringify({
+            providerSourceId: selected.providerSourceId,
+            description: selected.description,
+            avatarUrl: selected.avatarUrl,
+          }),
+        });
+      } else {
+        await api("/v1/sources", { method: "POST", body: JSON.stringify({
+          name: selected.name, providerSourceId: selected.providerSourceId,
+          description: selected.description, avatarUrl: selected.avatarUrl,
+          groupId: selectedGroup || undefined, pollIntervalSec: 3600,
+        }) });
+      }
+      const completedLink = linkingSource;
       setResults([]); setSelected(null); setQuery("");
-      setMessage({ type: "ok", text: `已添加「${selected.name}」，调度器将自动同步文章。` });
+      setLinkingSource(null);
+      setMessage({
+        type: "ok",
+        text: completedLink
+          ? `已将「${completedLink.name}」关联到 WeRSS，原有 ${completedLink.document_count} 篇文章已保留，调度器将自动开始同步。`
+          : `已添加「${selected.name}」，调度器将自动同步文章。`,
+      });
       await load();
     } catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
     finally { setBusy(""); }
@@ -185,7 +230,13 @@ export function SourcesView() {
     <div className="page-stack">
       <section className="section-intro">
         <div><p className="eyebrow">SOURCE REGISTRY</p><h2>按研究主题组织公众号</h2><p>分组用于文章筛选和报告范围；每个来源独立错峰同步。</p></div>
-        <button className="secondary" onClick={() => setShowGroupForm((value) => !value)}>＋ 新建分组</button>
+        <button
+          className="secondary"
+          onClick={() => {
+            if (showGroupForm) setGroupName("");
+            setShowGroupForm((value) => !value);
+          }}
+        >{showGroupForm ? "取消新建" : "＋ 新建分组"}</button>
       </section>
 
       {message && <div className={`notice ${message.type}`}>{message.text}<button onClick={() => setMessage(null)}>×</button></div>}
@@ -193,6 +244,7 @@ export function SourcesView() {
       {showGroupForm && (
         <form className="inline-form panel" onSubmit={createGroup}>
           <label><span>分组名称</span><input autoFocus value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="例如：半导体产业链" /></label>
+          <button className="secondary" type="button" onClick={() => { setGroupName(""); setShowGroupForm(false); }}>取消</button>
           <button className="primary" type="submit">创建分组</button>
         </form>
       )}
@@ -202,14 +254,26 @@ export function SourcesView() {
         {groups.map((group) => <div className="group-chip" key={group.id}><i style={{ background: group.color }} />{group.name}<b>{group.source_count}</b></div>)}
       </section>
 
-      <section className="panel add-source-panel">
-        <div className="panel-heading"><div><p className="eyebrow">ADD SOURCE</p><h3>从 WeRSS 添加公众号</h3></div><span className="step-badge">扫码授权需在 localhost:8001 完成</span></div>
+      <section className="panel add-source-panel" id="source-link-panel">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">{linkingSource ? "LINK SUBSCRIPTION" : "ADD SOURCE"}</p>
+            <h3>{linkingSource ? `将「${linkingSource.name}」关联到 WeRSS` : "从 WeRSS 添加公众号"}</h3>
+          </div>
+          {linkingSource
+            ? <button className="secondary compact-action" type="button" onClick={cancelLinking}>取消关联</button>
+            : <span className="step-badge">扫码授权需在 localhost:8001 完成</span>}
+        </div>
         <form className="source-search" onSubmit={search}>
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="输入公众号名称或关键词" />
           <button className="primary" disabled={busy === "search"}>{busy === "search" ? "搜索中…" : "搜索公众号"}</button>
         </form>
         {results.length > 0 && (
           <div className="search-results">
+            <div className="search-results-head">
+              <span>找到 {results.length} 个公众号</span>
+              <button type="button" onClick={() => { setResults([]); setSelected(null); }}>收起结果</button>
+            </div>
             {results.map((item) => (
               <button key={item.providerSourceId} className={selected?.providerSourceId === item.providerSourceId ? "selected" : ""} onClick={() => setSelected(item)}>
                 <span className="avatar">{item.avatarUrl ? <img src={item.avatarUrl} alt="" /> : item.name.slice(0, 1)}</span>
@@ -218,8 +282,10 @@ export function SourcesView() {
             ))}
             {selected && (
               <div className="selection-action">
-                <label><span>归入分组</span><select value={selectedGroup} onChange={(event) => setSelectedGroup(event.target.value)}><option value="">未分组</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
-                <button className="primary" onClick={addSource} disabled={busy === "add"}>确认添加</button>
+                {linkingSource
+                  ? <p className="link-source-note">将保留该来源现有文章和分组，只增加 WeRSS 自动同步能力。</p>
+                  : <label><span>归入分组</span><select value={selectedGroup} onChange={(event) => setSelectedGroup(event.target.value)}><option value="">未分组</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
+                <button className="primary" onClick={addSource} disabled={busy === "add" || busy === "link"}>{linkingSource ? "确认关联" : "确认添加"}</button>
               </div>
             )}
           </div>
@@ -244,8 +310,9 @@ export function SourcesView() {
               <span>{manualOnly ? "按 URL 导入" : relativeTime(source.last_success_at)}</span>
               <span><button className={`status-pill ${(source.provider_status === "active" || manualOnly) && source.enabled ? "active" : source.provider_status === "syncing" ? "syncing" : "warning"}`} title={source.last_error}>{source.enabled ? statusLabels[source.provider_status] ?? source.provider_status : "已暂停"}</button></span>
               <span className="row-actions">
+                <button onClick={() => onOpenTimeline?.(source.id)}>时间线</button>
                 {manualOnly ? <>
-                  <span className="manual-source-hint">由文章导入创建</span>
+                  <button onClick={() => void beginLinking(source)} disabled={Boolean(busy)}>关联订阅</button>
                   <button className="danger-action" onClick={() => void deleteSource(source)} disabled={Boolean(busy)}>删除来源</button>
                 </> : <>
                   <button onClick={() => void syncSource(source)} disabled={Boolean(busy) || initialCollectionPending || coolingDown}>{(syncingHere && !historySyncing) || initialCollectionPending ? "采集中" : coolingDown ? "冷却中" : source.provider_status === "syncing" ? "检查结果" : "同步"}</button>

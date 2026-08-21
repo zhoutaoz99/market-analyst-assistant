@@ -5,9 +5,10 @@
 ## 已实现能力
 
 - 独立 Web 控制台（Next.js 16）；
-- 公众号搜索、添加、启停、删除订阅、手动同步、近一周/近一个月历史同步和按研究主题分组；
+- 公众号搜索、添加、启停、删除订阅、手动同步、近一周/近一个月历史同步和按研究主题分组；按 URL 导入创建的手动来源可原地关联为 WeRSS 订阅；
 - WeRSS Provider Adapter，业务与报告模块不依赖 WeRSS 字段；
 - 公众号文章 URL 手动导入，独立 HTTP/DOM 解析并按需使用 Playwright 回退，不依赖 WeRSS；
+- 单公众号文章时间线；手动导入和自动同步后由已配置的大模型生成时间线摘要；
 - 标准化 Article Store、URL/内容哈希去重、正文更新版本和可持续删除文章；
 - 独立采集游标、错峰轮询、错误分类与退避；
 - `document.created` / `document.updated` Outbox；
@@ -57,7 +58,8 @@ docker compose up -d --build
 3. 打开市场分析控制台 →「系统配置」，填写 WeRSS AK/SK 并执行健康检查；
 4. 配置一个 OpenAI-compatible LLM 并执行测试；
 5. 在「公众号管理」创建分组、搜索并添加公众号；首次采集由 WeRSS 后台执行，页面会显示“采集中”并自动刷新状态；
-6. 在「报告中心」生成日报、周报或月报，或创建邮件/Webhook 定时计划。
+6. 在「公众号时间线」选择来源查看最近文章与大模型摘要；
+7. 在「报告中心」生成日报、周报或月报，或创建邮件/Webhook 定时计划。
 
 > WeRSS 镜像固定到经过验证的 GHCR 多架构摘要（上游未发布与 GitHub Release 同名的容器标签）。其自身全局定时任务默认关闭，由本系统按 Source 独立调度。`THREADS=1`、`MAX_PAGE=1` 仅用于平滑 MVP 负载，不代表能够规避平台限制。遇到授权失效或限频时系统会停止/退避并显示告警。
 
@@ -78,6 +80,8 @@ npm run dev
 文章资料库中的“手动导入公众号文章”直接请求文章 URL，并解析标题、公众号、发布时间、正文和懒加载图片。只有普通 HTTP 返回的页面结构不完整时才启动 Playwright；微信验证页、访问限制或删除页会明确报错，不会尝试绕过限制。本地首次开发需执行一次 `npx playwright install chromium`。
 
 文章正文只持久化 `content_html` 和 `content_markdown`：前者保留清理后的原文结构、内联样式与图片并在沙箱阅读器中展示，后者移除所有图片内容，供搜索、报告和纯文本阅读使用。
+
+文章新增或内容版本变化后，API 会使用「系统配置」中的 OpenAI-compatible LLM 生成 2 至 3 句时间线摘要，并记录模型、内容版本与生成状态。LLM 未配置或调用失败不会回滚文章入库；摘要会标记为失败，并在该文章下次手动导入或来源同步时重试。
 
 `WERSS_BASE_URL` 是运行时覆盖项：本地 dev 使用 `http://localhost:8001`，Compose 内的 API 使用 `http://werss:8001`，因此两种模式可以安全共用同一份 PostgreSQL 数据。
 
@@ -122,6 +126,8 @@ MVP 按设计文档的规模假设不引入 Redis/Kafka，PostgreSQL 同时承�
 | `GET/POST/PATCH /v1/sources` | 来源管理 |
 | `POST /v1/sources/:id/sync` | 手动同步 |
 | `POST /v1/sources/:id/history-sync` | 同步历史数据，请求体为 `{"range":"week"}` 或 `{"range":"month"}` |
+| `POST /v1/sources/:id/bindings/werss` | 将手动来源原地关联为 WeRSS 订阅并保留已有文章 |
+| `GET /v1/sources/:id/timeline` | 按发布时间倒序获取单个公众号的文章时间线与大模型摘要 |
 | `GET /v1/documents` | 稳定文章列表 API |
 | `GET /v1/documents/:id` | 文章完整正文 |
 | `POST /v1/documents/import` | 按公众号文章 URL 抓取并幂等导入，请求体为 `{"url":"https://mp.weixin.qq.com/s/xxxx"}` |

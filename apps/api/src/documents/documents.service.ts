@@ -10,14 +10,16 @@ import { PostgresService } from "../data/postgres.service";
 import { createId } from "../common/id";
 import { WechatArticleFetcher } from "../fetchers/wechat/wechat-article-fetcher";
 import { WechatArticleFetchError } from "../fetchers/wechat/wechat-article.types";
+import { ArticleSummaryService } from "./article-summary.service";
 import { stripMarkdownImages } from "./content-formats";
-import { ListDocumentsDto } from "./documents.dto";
+import { ListDocumentsDto, ListTimelineDto } from "./documents.dto";
 
 @Injectable()
 export class DocumentsService {
   constructor(
     private readonly db: PostgresService,
     private readonly wechatFetcher: WechatArticleFetcher,
+    private readonly articleSummaries: ArticleSummaryService,
   ) {}
 
   async importWechatArticle(url: string) {
@@ -64,8 +66,11 @@ export class DocumentsService {
         id: string;
         content_hash: string | null;
         content_version: number;
+        summary_status: string;
+        summary_content_version: number | null;
       }>(
-        "SELECT id, content_hash, content_version FROM documents WHERE canonical_url=$1 FOR UPDATE",
+        `SELECT id, content_hash, content_version, summary_status, summary_content_version
+         FROM documents WHERE canonical_url=$1 FOR UPDATE`,
         [article.canonicalUrl],
       );
       const metadata = JSON.stringify({
@@ -97,7 +102,9 @@ export class DocumentsService {
           await client.query(
             `UPDATE documents SET title=$2, author=$3, published_at=COALESCE($4,published_at),
                content_html=$5, content_markdown=$6, content_hash=$7, content_version=$8,
-               status='ready', metadata=metadata || $9::jsonb, ingested_at=now(), updated_at=now()
+               status='ready', summary=NULL, summary_status='pending', summary_model=NULL,
+               summary_generated_at=NULL, summary_content_version=NULL, summary_error=NULL,
+               metadata=metadata || $9::jsonb, ingested_at=now(), updated_at=now()
              WHERE id=$1`,
             [documentId, title, article.author || article.sourceName, article.publishedAt ?? null,
               contentHtml, contentMarkdown, contentHash, contentVersion, metadata],
@@ -131,12 +138,25 @@ export class DocumentsService {
           })],
         );
       }
-      return { documentId, outcome };
+      const needsSummary = outcome !== "duplicated"
+        || existing.rows[0]?.summary_status !== "ready"
+        || existing.rows[0]?.summary_content_version !== contentVersion;
+      return { documentId, outcome, contentVersion, needsSummary };
     });
+
+    const summaryGeneration = stored.needsSummary
+      ? await this.articleSummaries.generateAndStore({
+          documentId: stored.documentId,
+          contentVersion: stored.contentVersion,
+          title,
+          contentMarkdown,
+        })
+      : "ready";
 
     return {
       outcome: stored.outcome,
       fetch_method: article.fetchMethod,
+      summary_generation: summaryGeneration,
       document: await this.get(stored.documentId),
     };
   }
@@ -184,7 +204,9 @@ export class DocumentsService {
       this.db.query(
         `SELECT d.id, d.source_id, d.document_type, d.platform, d.title, d.author,
                 d.canonical_url, d.published_at, d.first_seen_at, d.content_version,
-                d.status, left(d.content_markdown, 240) AS excerpt,
+                d.status, d.summary, d.summary_status, d.summary_model,
+                d.summary_generated_at, d.summary_error,
+                left(d.content_markdown, 240) AS excerpt,
                 s.name AS source_name, s.group_id, g.name AS group_name, g.color AS group_color
          FROM documents d JOIN sources s ON s.id=d.source_id
          LEFT JOIN source_groups g ON g.id=s.group_id
@@ -203,6 +225,39 @@ export class DocumentsService {
       items: items.rows,
       total: totalCount,
       next_cursor: query.offset + query.limit < totalCount ? String(query.offset + query.limit) : null,
+    };
+  }
+
+  async timeline(sourceId: string, query: ListTimelineDto) {
+    const source = await this.db.query(
+      `SELECT s.id, s.name, s.platform, s.group_id, g.name AS group_name, g.color AS group_color,
+              count(d.id)::int AS document_count
+       FROM sources s
+       LEFT JOIN source_groups g ON g.id=s.group_id
+       LEFT JOIN documents d ON d.source_id=s.id
+       WHERE s.id=$1
+       GROUP BY s.id, g.id`,
+      [sourceId],
+    );
+    if (!source.rowCount) throw new NotFoundException("公众号不存在");
+
+    const items = await this.db.query(
+      `SELECT d.id, d.source_id, d.title, d.author, d.canonical_url, d.published_at,
+              d.first_seen_at, d.content_version, d.summary, d.summary_status,
+              d.summary_model, d.summary_generated_at, d.summary_error,
+              left(d.content_markdown, 240) AS excerpt, s.name AS source_name
+       FROM documents d JOIN sources s ON s.id=d.source_id
+       WHERE d.source_id=$1
+       ORDER BY COALESCE(d.published_at, d.first_seen_at) DESC, d.first_seen_at DESC
+       LIMIT $2 OFFSET $3`,
+      [sourceId, query.limit, query.offset],
+    );
+    const total = Number(source.rows[0].document_count ?? 0);
+    return {
+      source: source.rows[0],
+      items: items.rows,
+      total,
+      next_cursor: query.offset + query.limit < total ? String(query.offset + query.limit) : null,
     };
   }
 

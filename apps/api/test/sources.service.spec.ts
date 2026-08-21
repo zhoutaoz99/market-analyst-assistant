@@ -1,9 +1,77 @@
-import { NotFoundException } from "@nestjs/common";
+import { ConflictException, NotFoundException } from "@nestjs/common";
 import { PostgresService } from "../src/data/postgres.service";
 import { WeRssProvider } from "../src/providers/werss.provider";
 import { SourcesService } from "../src/sources/sources.service";
 
-describe("SourcesService deletion", () => {
+describe("SourcesService", () => {
+  it("upgrades a manual source to a WeRSS subscription without replacing the source", async () => {
+    const clientQuery = jest.fn(async (sql: string) => {
+      if (sql.includes("SELECT id, name FROM sources")) {
+        return { rowCount: 1, rows: [{ id: "source-1", name: "测试公众号" }] };
+      }
+      if (sql.includes("SELECT source_id FROM source_provider_bindings")) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (sql.includes("UPDATE sources SET enabled=true")) {
+        return { rowCount: 1, rows: [{ id: "source-1", name: "测试公众号", group_id: "group-1" }] };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+    const db = {
+      query: jest.fn().mockResolvedValue({
+        rowCount: 1,
+        rows: [{ id: "source-1", name: "测试公众号", has_binding: false }],
+      }),
+      transaction: jest.fn(async (callback: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        callback({ query: clientQuery })),
+    } as unknown as PostgresService;
+    const werss = {
+      registerSource: jest.fn().mockResolvedValue("MP_WXS_1"),
+    } as unknown as WeRssProvider;
+    const service = new SourcesService(db, werss);
+
+    await expect(service.bindWeRss("source-1", {
+      providerSourceId: "search-result-1",
+      description: "公众号介绍",
+    })).resolves.toMatchObject({
+      id: "source-1",
+      group_id: "group-1",
+      provider: "werss",
+      provider_source_id: "MP_WXS_1",
+      provider_status: "syncing",
+      upgraded_from_manual: true,
+    });
+    expect(werss.registerSource).toHaveBeenCalledWith({
+      providerSourceId: "search-result-1",
+      name: "测试公众号",
+      description: "公众号介绍",
+    });
+    expect(clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("INSERT INTO source_provider_bindings"),
+      [expect.stringMatching(/^bind_/), "source-1", "MP_WXS_1"],
+    );
+    expect(clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("INSERT INTO ingestion_cursors"),
+      [expect.stringMatching(/^bind_/)],
+    );
+  });
+
+  it("does not register another provider when the source already has a binding", async () => {
+    const db = {
+      query: jest.fn().mockResolvedValue({
+        rowCount: 1,
+        rows: [{ id: "source-1", name: "测试公众号", has_binding: true }],
+      }),
+    } as unknown as PostgresService;
+    const werss = { registerSource: jest.fn() } as unknown as WeRssProvider;
+    const service = new SourcesService(db, werss);
+
+    await expect(service.bindWeRss("source-1", {
+      providerSourceId: "search-result-1",
+    })).rejects.toBeInstanceOf(ConflictException);
+    expect(werss.registerSource).not.toHaveBeenCalled();
+  });
+
   it("deletes a source and reports the number of cascade-deleted documents", async () => {
     const clientQuery = jest.fn(async (sql: string) => {
       if (sql.includes("SELECT id, name FROM sources")) {

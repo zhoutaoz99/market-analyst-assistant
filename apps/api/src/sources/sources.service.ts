@@ -2,7 +2,13 @@ import { ConflictException, Injectable, NotFoundException } from "@nestjs/common
 import { PostgresService } from "../data/postgres.service";
 import { createId } from "../common/id";
 import { WeRssProvider } from "../providers/werss.provider";
-import { CreateGroupDto, CreateSourceDto, UpdateGroupDto, UpdateSourceDto } from "./sources.dto";
+import {
+  BindWeRssSourceDto,
+  CreateGroupDto,
+  CreateSourceDto,
+  UpdateGroupDto,
+  UpdateSourceDto,
+} from "./sources.dto";
 
 @Injectable()
 export class SourcesService {
@@ -108,6 +114,81 @@ export class SourcesService {
     } catch (error) {
       if ((error as { code?: string }).code === "23505") {
         throw new ConflictException("该公众号已添加");
+      }
+      throw error;
+    }
+  }
+
+  async bindWeRss(id: string, dto: BindWeRssSourceDto) {
+    const candidate = await this.db.query<{ id: string; name: string; has_binding: boolean }>(
+      `SELECT s.id, s.name,
+              EXISTS(SELECT 1 FROM source_provider_bindings b WHERE b.source_id=s.id) AS has_binding
+       FROM sources s WHERE s.id=$1`,
+      [id],
+    );
+    if (!candidate.rowCount) throw new NotFoundException("公众号不存在");
+    if (candidate.rows[0].has_binding) throw new ConflictException("该公众号已经关联了同步订阅");
+
+    const externalSourceId = dto.providerSourceId.trim();
+    const providerSourceId = await this.werss.registerSource({
+      providerSourceId: externalSourceId,
+      name: candidate.rows[0].name,
+      description: dto.description,
+      avatarUrl: dto.avatarUrl,
+    });
+    const configuredDelay = Number(process.env.INITIAL_SOURCE_SYNC_DELAY_SEC ?? 240);
+    const initialSyncDelaySec = Number.isFinite(configuredDelay) ? Math.max(60, configuredDelay) : 240;
+
+    try {
+      return await this.db.transaction(async (client) => {
+        const source = await client.query<{ id: string; name: string }>(
+          "SELECT id, name FROM sources WHERE id=$1 FOR UPDATE",
+          [id],
+        );
+        if (!source.rowCount) throw new NotFoundException("公众号不存在");
+
+        const existingBinding = await client.query<{ source_id: string }>(
+          `SELECT source_id FROM source_provider_bindings
+           WHERE source_id=$1 OR (provider='werss' AND provider_source_id=$2)
+           LIMIT 1`,
+          [id, providerSourceId],
+        );
+        if (existingBinding.rowCount) {
+          if (existingBinding.rows[0].source_id === id) {
+            throw new ConflictException("该公众号已经关联了同步订阅");
+          }
+          throw new ConflictException("该 WeRSS 订阅已关联到其他公众号");
+        }
+
+        const bindingId = createId("bind");
+        await client.query(
+          `INSERT INTO source_provider_bindings(
+             id, source_id, provider, provider_source_id, priority, status
+           ) VALUES($1,$2,'werss',$3,10,'syncing')`,
+          [bindingId, id, providerSourceId],
+        );
+        await client.query(
+          `INSERT INTO ingestion_cursors(binding_id, cursor_type) VALUES($1,'published_at')`,
+          [bindingId],
+        );
+        const updated = await client.query(
+          `UPDATE sources SET enabled=true,
+             next_poll_at=now() + ($2 * interval '1 second'), updated_at=now()
+           WHERE id=$1 RETURNING *`,
+          [id, initialSyncDelaySec],
+        );
+        return {
+          ...updated.rows[0],
+          binding_id: bindingId,
+          provider: "werss",
+          provider_source_id: providerSourceId,
+          provider_status: "syncing",
+          upgraded_from_manual: true,
+        };
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") {
+        throw new ConflictException("该 WeRSS 订阅已关联到其他公众号");
       }
       throw error;
     }

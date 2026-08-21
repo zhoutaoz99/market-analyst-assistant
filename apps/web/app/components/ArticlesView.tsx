@@ -43,6 +43,7 @@ function articleHtmlDocument(contentHtml: string) {
 interface ImportResult {
   outcome: "created" | "updated" | "duplicated";
   fetch_method: "http" | "browser";
+  summary_generation: "ready" | "failed" | "stale";
   document: DocumentDetail;
 }
 
@@ -125,9 +126,12 @@ export function ArticlesView() {
         ? "已导入"
         : result.outcome === "updated" ? "已更新" : "已存在，无需重复导入";
       const methodLabel = result.fetch_method === "http" ? "直接抓取" : "浏览器回退";
+      const summaryLabel = result.document.summary_status === "ready"
+        ? `大模型摘要已生成${result.document.summary_model ? `（${result.document.summary_model}）` : ""}`
+        : `文章已保存，但大模型摘要生成失败${result.document.summary_error ? `：${result.document.summary_error}` : ""}`;
       setImportNotice({
-        type: result.outcome === "duplicated" ? "warning" : "ok",
-        text: `${outcomeLabel}「${result.document.title}」（${methodLabel}）。`,
+        type: result.document.summary_status === "failed" || result.outcome === "duplicated" ? "warning" : "ok",
+        text: `${outcomeLabel}「${result.document.title}」（${methodLabel}）；${summaryLabel}。`,
       });
       setImportUrl("");
       setSelected(result.document);
@@ -172,7 +176,7 @@ export function ArticlesView() {
         <div className="article-import-copy">
           <p className="eyebrow">IMPORT BY URL</p>
           <h3>手动导入公众号文章</h3>
-          <p>粘贴公开文章链接，系统会直接解析标题、公众号、发布时间、正文和图片。</p>
+          <p>粘贴公开文章链接，系统会解析并保存正文，同时调用已配置的大模型生成时间线摘要。</p>
         </div>
         <form onSubmit={importArticle}>
           <label htmlFor="wechat-article-url"><span>公众号文章 URL</span></label>
@@ -211,7 +215,16 @@ export function ArticlesView() {
             <div className="article-main">
               <div className="article-meta"><span>{document.group_name ?? "未分组"}</span><i />{document.source_name}<i />{formatDate(document.published_at)}</div>
               <h3>{document.title}</h3>
-              <p>{document.excerpt || "正文尚未补全，下一轮同步会继续尝试。"}</p>
+              <div className={`article-card-summary ${document.summary_status}`}>
+                <span>
+                  {document.summary_status === "ready"
+                    ? `AI 摘要${document.summary_model ? ` · ${document.summary_model}` : ""}`
+                    : document.summary_status === "failed" ? "AI 摘要生成失败" : "AI 摘要待生成"}
+                </span>
+                <p>{document.summary || (document.summary_status === "failed"
+                  ? "重新导入文章或同步该公众号时会自动重试。"
+                  : "文章已入库，等待大模型生成简要信息。")}</p>
+              </div>
               <div className="article-foot">
                 <span>内容版本 v{document.content_version}</span>
                 <div className="article-foot-actions">
@@ -264,6 +277,12 @@ export function ArticlesView() {
                   <a className="primary link-button" href={selected.canonical_url} target="_blank" rel="noreferrer">打开原文 ↗</a>
                 </div>
               </header>
+              {selected.summary && (
+                <div className="article-summary-banner">
+                  <span>AI 摘要{selected.summary_model ? ` · ${selected.summary_model}` : ""}</span>
+                  <p>{selected.summary}</p>
+                </div>
+              )}
               {contentMode === "html" && selected.content_html ? (
                 <iframe
                   className="article-html-frame"

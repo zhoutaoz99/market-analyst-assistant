@@ -4,14 +4,16 @@ import { useState } from "react";
 import { DashboardView } from "./components/DashboardView";
 import { SourcesView } from "./components/SourcesView";
 import { ArticlesView } from "./components/ArticlesView";
+import { TimelineView } from "./components/TimelineView";
 import { ReportsView } from "./components/ReportsView";
 import { SettingsView } from "./components/SettingsView";
 
-export type ViewName = "dashboard" | "sources" | "articles" | "reports" | "settings";
+export type ViewName = "dashboard" | "sources" | "timeline" | "articles" | "reports" | "settings";
 
 const navigation: Array<{ id: ViewName; label: string; icon: string }> = [
   { id: "dashboard", label: "情报总览", icon: "⌁" },
   { id: "sources", label: "公众号管理", icon: "◫" },
+  { id: "timeline", label: "公众号时间线", icon: "⌇" },
   { id: "articles", label: "文章资料库", icon: "◩" },
   { id: "reports", label: "报告中心", icon: "✦" },
   { id: "settings", label: "系统配置", icon: "⚙" },
@@ -20,6 +22,7 @@ const navigation: Array<{ id: ViewName; label: string; icon: string }> = [
 export default function ConsolePage() {
   const [view, setView] = useState<ViewName>("dashboard");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [timelineSourceId, setTimelineSourceId] = useState("");
   const current = navigation.find((item) => item.id === view)!;
 
   return (
@@ -60,7 +63,8 @@ export default function ConsolePage() {
         </header>
         <div className="content">
           {view === "dashboard" && <DashboardView onNavigate={setView} />}
-          {view === "sources" && <SourcesView />}
+          {view === "sources" && <SourcesView onOpenTimeline={(sourceId) => { setTimelineSourceId(sourceId); setView("timeline"); }} />}
+          {view === "timeline" && <TimelineView initialSourceId={timelineSourceId} onSourceChange={setTimelineSourceId} />}
           {view === "articles" && <ArticlesView />}
           {view === "reports" && <ReportsView />}
           {view === "settings" && <SettingsView />}

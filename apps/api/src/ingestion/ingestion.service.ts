@@ -12,6 +12,7 @@ import { createId } from "../common/id";
 import { errorMessage } from "../common/errors";
 import { canonicalizeUrl } from "../documents/url-normalizer";
 import { stripMarkdownImages } from "../documents/content-formats";
+import { ArticleSummaryCandidate, ArticleSummaryService } from "../documents/article-summary.service";
 import { ProviderDocument, ProviderError } from "../providers/provider.types";
 import { WeRssProvider } from "../providers/werss.provider";
 import { HistorySyncRange } from "./ingestion.dto";
@@ -44,6 +45,7 @@ export class IngestionService implements OnApplicationBootstrap {
   constructor(
     private readonly db: PostgresService,
     private readonly werss: WeRssProvider,
+    private readonly articleSummaries: ArticleSummaryService,
   ) {}
 
   async onApplicationBootstrap() {
@@ -137,13 +139,18 @@ export class IngestionService implements OnApplicationBootstrap {
         let updated = 0;
         let duplicated = 0;
         let ignored = 0;
+        const summaryCandidates: ArticleSummaryCandidate[] = [];
         let latestPublishedAt: Date | undefined;
         for (const item of items) {
-          const outcome = await this.ingestOne(client, binding, item);
+          const ingested = await this.ingestOne(client, binding, item);
+          const outcome = ingested.outcome;
           if (outcome === "created") created += 1;
           else if (outcome === "updated") updated += 1;
           else if (outcome === "duplicated") duplicated += 1;
           else ignored += 1;
+          if ("summaryCandidate" in ingested && ingested.summaryCandidate) {
+            summaryCandidates.push(ingested.summaryCandidate);
+          }
           if (item.publishedAt && (!latestPublishedAt || item.publishedAt > latestPublishedAt)) {
             latestPublishedAt = item.publishedAt;
           }
@@ -176,14 +183,21 @@ export class IngestionService implements OnApplicationBootstrap {
              updated_at=now() WHERE id=$1`,
           [sourceId, nextPollSeconds, latestPublishedAt ?? null],
         );
-        return { discovered: items.length, created, updated, duplicated, ignored };
+        return { discovered: items.length, created, updated, duplicated, ignored, summaryCandidates };
       });
+      const summaryStats = await this.articleSummaries.generateAndStoreMany(stats.summaryCandidates);
       return {
         sourceId,
         status: fetched.refreshStatus === "rate_limited" ? "rate_limited" : "success",
         message: fetched.message,
         ...(history ? { range: history.range, since: history.since.toISOString() } : {}),
-        ...stats,
+        discovered: stats.discovered,
+        created: stats.created,
+        updated: stats.updated,
+        duplicated: stats.duplicated,
+        ignored: stats.ignored,
+        summarized: summaryStats.ready,
+        summary_failed: summaryStats.failed,
       };
     } catch (error) {
       if (error instanceof ConflictException || error instanceof NotFoundException) throw error;
@@ -243,9 +257,16 @@ export class IngestionService implements OnApplicationBootstrap {
       "SELECT 1 FROM document_tombstones WHERE canonical_url=$1",
       [canonicalUrl],
     );
-    if (tombstone.rowCount) return "ignored" as const;
-    const existing = await client.query<{ id: string; content_hash: string | null; content_version: number }>(
-      "SELECT id, content_hash, content_version FROM documents WHERE canonical_url=$1 FOR UPDATE",
+    if (tombstone.rowCount) return { outcome: "ignored" as const };
+    const existing = await client.query<{
+      id: string;
+      content_hash: string | null;
+      content_version: number;
+      summary_status: string;
+      summary_content_version: number | null;
+    }>(
+      `SELECT id, content_hash, content_version, summary_status, summary_content_version
+       FROM documents WHERE canonical_url=$1 FOR UPDATE`,
       [canonicalUrl],
     );
     let documentId: string;
@@ -284,7 +305,9 @@ export class IngestionService implements OnApplicationBootstrap {
         await client.query(
           `UPDATE documents SET title=$2, author=$3, published_at=COALESCE($4,published_at),
              content_html=$5, content_markdown=$6, content_hash=$7, content_version=$8,
-             status=$9, ingested_at=now(), updated_at=now() WHERE id=$1`,
+             status=$9, summary=NULL, summary_status='pending', summary_model=NULL,
+             summary_generated_at=NULL, summary_content_version=NULL, summary_error=NULL,
+             ingested_at=now(), updated_at=now() WHERE id=$1`,
           [documentId, title, item.author || binding.source_name, item.publishedAt ?? null,
             contentHtml, contentMarkdown, contentHash, contentVersion,
             contentHtml || contentMarkdown ? "ready" : "partial"],
@@ -324,6 +347,21 @@ export class IngestionService implements OnApplicationBootstrap {
         })],
       );
     }
-    return outcome;
+    const needsSummary = Boolean(contentMarkdown) && (
+      outcome !== "duplicated"
+      || existing.rows[0]?.summary_status !== "ready"
+      || existing.rows[0]?.summary_content_version !== contentVersion
+    );
+    return {
+      outcome,
+      ...(needsSummary ? {
+        summaryCandidate: {
+          documentId,
+          contentVersion,
+          title,
+          contentMarkdown,
+        },
+      } : {}),
+    };
   }
 }
