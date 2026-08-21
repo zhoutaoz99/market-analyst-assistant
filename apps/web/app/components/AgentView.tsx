@@ -19,6 +19,9 @@ const starterPrompts = [
 ];
 
 const editPrompts = ["把核心摘要压缩为三条", "加强风险与不确定性分析", "改成适合管理层阅读的语气"];
+const HISTORY_DEFAULT_WIDTH = 178;
+const HISTORY_MIN_WIDTH = 140;
+const HISTORY_MAX_WIDTH = 320;
 
 interface LiveToolStep {
   callId: string;
@@ -42,9 +45,12 @@ export function AgentView() {
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ id: string; content: string } | null>(null);
   const [live, setLive] = useState<LiveAgentState | null>(null);
+  const [previewReport, setPreviewReport] = useState<Report | null>(null);
+  const [historyWidth, setHistoryWidth] = useState(HISTORY_DEFAULT_WIDTH);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const messagesEnd = useRef<HTMLDivElement>(null);
+  const stopHistoryResize = useRef<(() => void) | null>(null);
 
   const loadList = useCallback(async () => {
     const result = await api<{ items: AgentConversationSummary[] }>("/v1/agent/conversations");
@@ -64,6 +70,37 @@ export function AgentView() {
   useEffect(() => {
     messagesEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [active?.messages, busy, live?.content.length, live?.steps.length]);
+
+  useEffect(() => () => stopHistoryResize.current?.(), []);
+
+  function beginHistoryResize(event: React.PointerEvent<HTMLButtonElement>) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    stopHistoryResize.current?.();
+    const startX = event.clientX;
+    const startWidth = historyWidth;
+    const move = (pointerEvent: PointerEvent) => {
+      setHistoryWidth(clampHistoryWidth(startWidth + pointerEvent.clientX - startX));
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+      document.body.classList.remove("resizing-agent-history");
+      stopHistoryResize.current = null;
+    };
+    stopHistoryResize.current = stop;
+    document.body.classList.add("resizing-agent-history");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+  }
+
+  function resizeHistoryWithKeyboard(event: React.KeyboardEvent<HTMLButtonElement>) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    setHistoryWidth((current) => clampHistoryWidth(current + (event.key === "ArrowRight" ? 10 : -10)));
+  }
 
   async function runAgentStream(path: string, init: RequestInit) {
     let completed: AgentConversation | null = null;
@@ -120,6 +157,7 @@ export function AgentView() {
   async function newConversation() {
     setError("");
     setEditing(null);
+    setPreviewReport(null);
     try {
       const created = await api<AgentConversation>("/v1/agent/conversations", {
         method: "POST", body: JSON.stringify({}),
@@ -134,6 +172,7 @@ export function AgentView() {
     if (busy) return;
     setError("");
     setEditing(null);
+    setPreviewReport(null);
     try { setActive(await api<AgentConversation>(`/v1/agent/conversations/${id}`)); }
     catch (reason) { setError((reason as Error).message); }
   }
@@ -145,6 +184,7 @@ export function AgentView() {
       await api(`/v1/agent/conversations/${id}`, { method: "DELETE" });
       const items = await loadList();
       if (active?.id === id) {
+        setPreviewReport(null);
         setActive(items[0] ? await api<AgentConversation>(`/v1/agent/conversations/${items[0].id}`) : null);
       }
     } catch (reason) { setError((reason as Error).message); }
@@ -176,6 +216,8 @@ export function AgentView() {
         method: "POST", body: JSON.stringify({ content }),
       });
       setActive(result);
+      setPreviewReport((current) => current && result.active_report?.id === current.id
+        ? result.active_report : current);
       await loadList();
     } catch (reason) {
       setError((reason as Error).message);
@@ -204,6 +246,8 @@ export function AgentView() {
         { method: "POST" },
       );
       setActive(result);
+      setPreviewReport((current) => current && result.active_report?.id === current.id
+        ? result.active_report : current);
       await loadList();
     } catch (reason) {
       setError((reason as Error).message);
@@ -224,6 +268,8 @@ export function AgentView() {
         { method: "PATCH", body: JSON.stringify({ content: editedMessage.content }) },
       );
       setActive(result);
+      setPreviewReport((current) => current && result.active_report?.id === current.id
+        ? result.active_report : current);
       await loadList();
     } catch (reason) {
       setError((reason as Error).message);
@@ -235,8 +281,21 @@ export function AgentView() {
     ? visibleMessages(active.messages).filter((message) => message.role === "user").at(-1)?.id
     : undefined;
 
+  async function openReport(reportId: string) {
+    setError("");
+    try {
+      const report = active?.active_report?.id === reportId
+        ? active.active_report
+        : await api<Report>(`/v1/reports/${reportId}`);
+      setPreviewReport(report);
+    } catch (reason) { setError((reason as Error).message); }
+  }
+
   return (
-    <div className="agent-shell">
+    <div
+      className={`agent-shell ${previewReport ? "report-open" : ""}`}
+      style={{ "--agent-history-width": `${historyWidth}px` } as React.CSSProperties}
+    >
       <aside className="agent-history panel">
         <div className="agent-history-head">
           <div><p className="eyebrow">CONVERSATIONS</p><h2>分析会话</h2></div>
@@ -255,6 +314,20 @@ export function AgentView() {
           ))}
           {!conversations.length && !loading && <div className="agent-history-empty">还没有对话<br />从右侧选择一个任务开始</div>}
         </div>
+        <button
+          type="button"
+          className="agent-history-resizer"
+          role="separator"
+          aria-label="调整会话列表宽度"
+          aria-orientation="vertical"
+          aria-valuemin={HISTORY_MIN_WIDTH}
+          aria-valuemax={HISTORY_MAX_WIDTH}
+          aria-valuenow={historyWidth}
+          title="拖动调整宽度，双击恢复默认"
+          onPointerDown={beginHistoryResize}
+          onKeyDown={resizeHistoryWithKeyboard}
+          onDoubleClick={() => setHistoryWidth(HISTORY_DEFAULT_WIDTH)}
+        />
       </aside>
 
       <section className="agent-chat panel">
@@ -303,6 +376,13 @@ export function AgentView() {
                     ))}
                   </div>
                 ) : null}
+                {message.role === "assistant" && message.metadata?.report_id && (
+                  <button className="agent-report-link" onClick={() => void openReport(message.metadata!.report_id!)}>
+                    <span>▤</span>
+                    <div><small>MARKDOWN REPORT</small><b>{message.metadata.report_title || "查看生成的报告"}</b></div>
+                    <i>打开预览 →</i>
+                  </button>
+                )}
                 {editing?.id !== message.id && message.role === "user" && message.id === lastUserMessageId && !message.id.startsWith("pending-") && (
                   <div className="agent-message-actions">
                     <button onClick={() => void retryMessage(message.id)} disabled={busy} title="按当前消息内容重新执行">↻ 重试</button>
@@ -337,7 +417,8 @@ export function AgentView() {
         </form>
       </section>
 
-      <ReportPreview report={active?.active_report ?? null} />
+      {previewReport && <button className="agent-report-backdrop" aria-label="关闭报告预览" onClick={() => setPreviewReport(null)} />}
+      {previewReport && <ReportPreview report={previewReport} onClose={() => setPreviewReport(null)} />}
     </div>
   );
 }
@@ -410,9 +491,8 @@ function formatToolInput(input: Record<string, unknown>) {
   }).join(" · ");
 }
 
-function ReportPreview({ report }: { report: Report | null }) {
+function ReportPreview({ report, onClose }: { report: Report; onClose: () => void }) {
   function download() {
-    if (!report) return;
     const blob = new Blob([report.content_markdown], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -425,22 +505,16 @@ function ReportPreview({ report }: { report: Report | null }) {
   return (
     <aside className="agent-report panel">
       <div className="agent-report-head">
-        <div><p className="eyebrow">LIVE REPORT</p><h2>{report?.title ?? "报告预览"}</h2></div>
-        {report && <button className="secondary" onClick={download}>↓ 下载 .md</button>}
+        <div><p className="eyebrow">REPORT PREVIEW</p><h2>{report.title}</h2></div>
+        <div className="agent-report-actions"><button className="secondary" onClick={download}>↓ 下载 .md</button><button className="agent-report-close" onClick={onClose} aria-label="关闭报告预览">×</button></div>
       </div>
-      {report ? (
-        <>
-          <div className="agent-report-meta"><span>{report.report_type === "daily" ? "日报" : report.report_type === "weekly" ? "周报" : "月报"}</span><span>{report.document_count} 篇文章</span><span>{report.source_count} 个来源</span><span>{formatDate(report.updated_at ?? report.created_at)}</span></div>
-          <div className="article-markdown agent-report-content">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-              a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
-              img: () => null,
-            }}>{report.content_markdown}</ReactMarkdown>
-          </div>
-        </>
-      ) : (
-        <div className="agent-report-empty"><span>▤</span><b>报告将在这里实时呈现</b><p>让 Agent 生成日报或周报后，可继续通过对话调整内容并下载 Markdown 文件。</p></div>
-      )}
+      <div className="agent-report-meta"><span>{report.report_type === "daily" ? "日报" : report.report_type === "weekly" ? "周报" : "月报"}</span><span>{report.document_count} 篇文章</span><span>{report.source_count} 个来源</span><span>{formatDate(report.updated_at ?? report.created_at)}</span></div>
+      <div className="article-markdown agent-report-content">
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
+          a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+          img: () => null,
+        }}>{report.content_markdown}</ReactMarkdown>
+      </div>
     </aside>
   );
 }
@@ -465,4 +539,8 @@ function rewindConversation(
       : message,
   );
   return { ...conversation, messages };
+}
+
+function clampHistoryWidth(width: number) {
+  return Math.min(Math.max(Math.round(width), HISTORY_MIN_WIDTH), HISTORY_MAX_WIDTH);
 }

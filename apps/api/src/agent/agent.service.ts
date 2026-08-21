@@ -17,7 +17,7 @@ export interface StoredMessage {
   content: string;
   tool_name?: string;
   tool_call_id?: string;
-  metadata: { tool_calls?: LlmToolCall[]; report_id?: string; tool_events?: ToolEvent[] };
+  metadata: { tool_calls?: LlmToolCall[]; report_id?: string; report_title?: string; tool_events?: ToolEvent[] };
   created_at: string;
 }
 
@@ -175,6 +175,7 @@ export class AgentService {
       ...stored.rows.map((message) => this.toLlmMessage(message)),
     ];
     let activeReportId: string | undefined;
+    let activeReportTitle: string | undefined;
     const toolEvents: ToolEvent[] = [];
     let model = "";
 
@@ -194,6 +195,7 @@ export class AgentService {
         const answer = completion.content || "已完成。";
         await this.insertMessage(conversationId, "assistant", answer, {
           report_id: activeReportId,
+          report_title: activeReportTitle,
           tool_events: toolEvents,
           model,
         });
@@ -229,6 +231,9 @@ export class AgentService {
           const candidate = result as { id?: string; report_id?: string };
           if (call.function.name === "create_report" || call.function.name === "update_report") {
             activeReportId = candidate.id ?? candidate.report_id;
+            activeReportTitle = typeof (result as { title?: unknown }).title === "string"
+              ? (result as { title: string }).title
+              : activeReportTitle;
           }
         } catch (error) {
           ok = false;

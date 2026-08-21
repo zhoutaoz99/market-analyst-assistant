@@ -84,6 +84,7 @@ export interface AgentMessage {
   created_at: string;
   metadata?: {
     report_id?: string;
+    report_title?: string;
     tool_events?: AgentToolEvent[];
     tool_calls?: unknown[];
     model?: string;
