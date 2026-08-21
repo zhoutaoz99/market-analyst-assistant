@@ -99,6 +99,15 @@ export class ReportsService {
     return result.rows[0];
   }
 
+  async deleteReport(id: string) {
+    const result = await this.db.query<{ id: string; title: string }>(
+      "DELETE FROM reports WHERE id=$1 RETURNING id,title",
+      [id],
+    );
+    if (!result.rowCount) throw new NotFoundException("报告不存在");
+    return { deleted: true, ...result.rows[0] };
+  }
+
   async createAgentReport(input: {
     title: string;
     reportType: ReportType;

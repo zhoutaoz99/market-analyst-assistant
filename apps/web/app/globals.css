@@ -322,6 +322,8 @@ input:focus, select:focus, textarea:focus { border-color: #65a99a; box-shadow: 0
 .report-paper span { display: block; margin-bottom: 14px; color: #74c2ae; font: 700 8px Arial; letter-spacing: .2em; }
 .report-paper i { display: block; width: 70%; height: 2px; margin: 7px 0; background: rgba(255,255,255,.24); }
 .report-paper i:nth-of-type(2) { width: 86%; }.report-paper i:nth-of-type(3) { width: 53%; }
+.report-card-delete { position: absolute; z-index: 1; right: 15px; top: 15px; min-width: 43px; height: 26px; padding: 0 9px; border: 1px solid rgba(255,255,255,.28); border-radius: 6px; color: #f3d7d9; background: rgba(64,17,22,.28); font-size: 9px; transition: .2s; }
+.report-card-delete:hover { color: white; border-color: rgba(255,255,255,.52); background: rgba(126,40,48,.68); }
 .report-info { padding: 18px 20px; }
 .report-info p { margin: 0; color: #9aa3a0; font-size: 9px; }
 .report-info h3 { min-height: 42px; margin: 7px 0 11px; font: 600 14px/1.5 Georgia, "Songti SC", serif; }
@@ -329,8 +331,10 @@ input:focus, select:focus, textarea:focus { border-color: #65a99a; box-shadow: 0
 .report-info b { margin-left: auto; padding: 4px 7px; border-radius: 9px; font-size: 8px; color: #347565; background: #eaf5f2; }
 .report-info b.failed, .report-info b.delivery_failed { color: #9a585d; background: #f9eaeb; }
 .report-content { font-family: Georgia, "Songti SC", serif; }
-.report-drawer-actions { margin-top: 15px; display: flex; justify-content: flex-end; }
+.report-drawer-actions { margin-top: 15px; display: flex; justify-content: flex-end; gap: 8px; }
 .report-drawer-actions .secondary { min-height: 34px; font-size: 10px; }
+.report-drawer-actions .danger-action { color: #9a4f54; border-color: #dfc2c4; background: #fff8f8; }
+.report-drawer-actions .danger-action:hover { border-color: #c98f93; background: #fff1f2; }
 
 .agent-shell { height: calc(100vh - 162px); min-height: 620px; display: grid; grid-template-columns: var(--agent-history-width, 178px) minmax(0, 1fr); gap: 14px; animation: enter .35s ease both; }
 .agent-shell.report-open { grid-template-columns: var(--agent-history-width, 178px) minmax(300px, .95fr) minmax(360px, 1.05fr); }

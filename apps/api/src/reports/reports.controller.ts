@@ -37,6 +37,9 @@ export class ReportsController {
     return this.reports.updateReport(id, dto, "manual");
   }
 
+  @Delete("reports/:id")
+  delete(@Param("id") id: string) { return this.reports.deleteReport(id); }
+
   @Get("reports/:id/versions")
   versions(@Param("id") id: string) { return this.reports.listVersions(id); }
 

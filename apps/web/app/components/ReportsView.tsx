@@ -14,6 +14,12 @@ const reportKickers: Record<ReportType, string> = {
   monthly: "MONTHLY REVIEW",
 };
 
+interface DeleteReportResult {
+  deleted: true;
+  id: string;
+  title: string;
+}
+
 function scheduleTiming(schedule: ReportSchedule) {
   if (schedule.report_type === "weekly") return `${weekDays[schedule.week_day - 1]} `;
   if (schedule.report_type === "monthly") return `每月 ${schedule.month_day} 日（短月按月末） `;
@@ -27,6 +33,7 @@ export function ReportsView() {
   const [selected, setSelected] = useState<Report | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState("");
+  const [deletingId, setDeletingId] = useState("");
   const [message, setMessage] = useState<{ type: "ok" | "error"; text: string } | null>(null);
   const [form, setForm] = useState({
     name: "每日市场情报", reportType: "daily" as ReportType, groupIds: [] as string[],
@@ -103,6 +110,23 @@ export function ReportsView() {
     catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
   }
 
+  async function deleteReport(report: Report) {
+    if (!window.confirm(`确定永久删除报告「${report.title}」吗？报告正文、编辑版本及投递记录会一并删除，此操作无法撤销。`)) return;
+
+    setDeletingId(report.id); setMessage(null);
+    try {
+      const result = await api<DeleteReportResult>(`/v1/reports/${report.id}`, { method: "DELETE" });
+      setReports((current) => current.filter((item) => item.id !== report.id));
+      setSelected((current) => current?.id === report.id ? null : current);
+      setMessage({ type: "ok", text: `已删除报告「${result.title}」。` });
+      await load();
+    } catch (error) {
+      setMessage({ type: "error", text: (error as Error).message });
+    } finally {
+      setDeletingId("");
+    }
+  }
+
   function toggleValue(field: "groupIds" | "channels", value: string) {
     setForm((current) => ({ ...current, [field]: current[field].includes(value)
       ? current[field].filter((item) => item !== value) : [...current[field], value] }));
@@ -160,7 +184,16 @@ export function ReportsView() {
         <div className="reports-grid">
           {reports.map((report) => (
             <article className="report-card" key={report.id} onClick={() => void openReport(report.id)}>
-              <div className="report-paper"><span>{reportKickers[report.report_type]}</span><i /><i /><i /></div>
+              <div className="report-paper">
+                <span>{reportKickers[report.report_type]}</span><i /><i /><i />
+                <button
+                  className="report-card-delete"
+                  type="button"
+                  disabled={deletingId === report.id}
+                  aria-label={`删除报告 ${report.title}`}
+                  onClick={(event) => { event.stopPropagation(); void deleteReport(report); }}
+                >{deletingId === report.id ? "删除中…" : "删除"}</button>
+              </div>
               <div className="report-info"><p>{formatDate(report.created_at)}</p><h3>{report.title}</h3><div><span>{report.document_count} 篇文章</span><span>{report.source_count} 个来源</span><b className={report.status}>{report.status}</b></div></div>
             </article>
           ))}
@@ -176,7 +209,10 @@ export function ReportsView() {
             <p className="eyebrow">{reportKickers[selected.report_type]}</p>
             <h2>{selected.title}</h2>
             <div className="drawer-meta"><span>{selected.document_count} 篇文章</span><span>{selected.source_count} 个来源</span><span>{selected.model ?? "—"}</span></div>
-            <div className="report-drawer-actions"><button className="secondary" onClick={() => downloadReport(selected)}>↓ 下载 Markdown</button></div>
+            <div className="report-drawer-actions">
+              <button className="secondary danger-action" type="button" disabled={deletingId === selected.id} onClick={() => void deleteReport(selected)}>{deletingId === selected.id ? "删除中…" : "删除报告"}</button>
+              <button className="secondary" type="button" onClick={() => downloadReport(selected)}>↓ 下载 Markdown</button>
+            </div>
             {selected.error && <div className="notice error">{selected.error}</div>}
             <div className="article-markdown report-content">
               <ReactMarkdown

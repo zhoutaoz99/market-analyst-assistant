@@ -145,6 +145,7 @@ MVP 按设计文档的规模假设不引入 Redis/Kafka，PostgreSQL 同时承�
 | `PATCH /v1/agent/conversations/:id/messages/:messageId` | 修改用户消息并从该轮重新执行 |
 | `POST /v1/reports/generate` | 手动生成日报/周报/月报 |
 | `PATCH /v1/reports/:id` | 保存报告的新 Markdown 版本 |
+| `DELETE /v1/reports/:id` | 删除报告及其版本、投递记录 |
 | `GET /v1/reports/:id/versions` | 查询报告编辑版本 |
 | `GET/POST /v1/report-schedules` | 定时报告计划 |
 
