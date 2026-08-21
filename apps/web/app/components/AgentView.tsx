@@ -48,6 +48,7 @@ export function AgentView() {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ id: string; content: string } | null>(null);
+  const [copiedMessageId, setCopiedMessageId] = useState("");
   const [live, setLive] = useState<LiveAgentState | null>(null);
   const [previewReport, setPreviewReport] = useState<Report | null>(null);
   const [historyWidth, setHistoryWidth] = useState(HISTORY_DEFAULT_WIDTH);
@@ -55,6 +56,7 @@ export function AgentView() {
   const [error, setError] = useState("");
   const messagesEnd = useRef<HTMLDivElement>(null);
   const stopHistoryResize = useRef<(() => void) | null>(null);
+  const copyResetTimeout = useRef<number | null>(null);
 
   const loadList = useCallback(async () => {
     const result = await api<{ items: AgentConversationSummary[] }>("/v1/agent/conversations");
@@ -76,6 +78,10 @@ export function AgentView() {
   }, [active?.messages, busy, live?.content.length, live?.reasoning.length, live?.steps.length]);
 
   useEffect(() => () => stopHistoryResize.current?.(), []);
+
+  useEffect(() => () => {
+    if (copyResetTimeout.current !== null) window.clearTimeout(copyResetTimeout.current);
+  }, []);
 
   function beginHistoryResize(event: React.PointerEvent<HTMLButtonElement>) {
     if (event.button !== 0) return;
@@ -294,6 +300,20 @@ export function AgentView() {
     } finally { setBusy(false); setLive(null); }
   }
 
+  async function copyMessage(message: AgentMessage) {
+    try {
+      await writeClipboard(message.content);
+      setCopiedMessageId(message.id);
+      if (copyResetTimeout.current !== null) window.clearTimeout(copyResetTimeout.current);
+      copyResetTimeout.current = window.setTimeout(() => {
+        setCopiedMessageId("");
+        copyResetTimeout.current = null;
+      }, 1600);
+    } catch {
+      setError("复制失败，请手动选择消息内容复制");
+    }
+  }
+
   const lastUserMessageId = active
     ? visibleMessages(active.messages).filter((message) => message.role === "user").at(-1)?.id
     : undefined;
@@ -399,10 +419,17 @@ export function AgentView() {
                     <i>打开预览 →</i>
                   </button>
                 )}
-                {editing?.id !== message.id && message.role === "user" && message.id === lastUserMessageId && !message.id.startsWith("pending-") && (
+                {editing?.id !== message.id && message.role === "user" && (
                   <div className="agent-message-actions">
-                    <button onClick={() => void retryMessage(message.id)} disabled={busy} title="按当前消息内容重新执行">↻ 重试</button>
-                    <button onClick={() => setEditing({ id: message.id, content: message.content })} disabled={busy} title="修改消息后重新执行">✎ 修改</button>
+                    <button onClick={() => void copyMessage(message)} title="复制消息内容">
+                      {copiedMessageId === message.id ? "✓ 已复制" : <><CopyIcon />复制</>}
+                    </button>
+                    {message.id === lastUserMessageId && !message.id.startsWith("pending-") && (
+                      <>
+                        <button onClick={() => void retryMessage(message.id)} disabled={busy} title="按当前消息内容重新执行">↻ 重试</button>
+                        <button onClick={() => setEditing({ id: message.id, content: message.content })} disabled={busy} title="修改消息后重新执行">✎ 修改</button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -597,6 +624,32 @@ function formatToolInput(input: Record<string, unknown>) {
 function distinctText(values: string[]) {
   return values.map((value) => value.trim()).filter((value, index, all) =>
     Boolean(value) && all.indexOf(value) === index);
+}
+
+function CopyIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24">
+      <path d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1Zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm0 16H8V7h11v14Z" />
+    </svg>
+  );
+}
+
+async function writeClipboard(content: string) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(content);
+      return;
+    } catch { /* Fall back for browsers that deny the async clipboard API. */ }
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = content;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  const copied = document.execCommand("copy");
+  textarea.remove();
+  if (!copied) throw new Error("clipboard unavailable");
 }
 
 function ReportPreview({ report, onClose }: { report: Report; onClose: () => void }) {
