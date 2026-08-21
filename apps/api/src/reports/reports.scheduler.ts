@@ -3,14 +3,16 @@ import { Interval } from "@nestjs/schedule";
 import { DateTime } from "luxon";
 import { PostgresService } from "../data/postgres.service";
 import { ReportsService } from "./reports.service";
+import { ReportType } from "./reports.types";
 
 interface ScheduleRow {
   id: string;
-  report_type: "daily" | "weekly";
+  report_type: ReportType;
   group_ids: string[];
   timezone: string;
   send_time: string;
   week_day: number;
+  month_day: number;
   channels: string[];
   recipients: string[];
 }
@@ -36,11 +38,16 @@ export class ReportsScheduler {
         }
         const [hour, minute] = schedule.send_time.split(":").map(Number);
         const dueByTime = now.hour > hour || (now.hour === hour && now.minute >= minute);
-        const dueByDay = schedule.report_type === "daily" || now.weekday === schedule.week_day;
+        const dueByDay = schedule.report_type === "daily"
+          || (schedule.report_type === "weekly" && now.weekday === schedule.week_day)
+          || (schedule.report_type === "monthly"
+            && now.day === Math.min(schedule.month_day ?? 31, now.daysInMonth ?? 31));
         if (!dueByTime || !dueByDay) continue;
         const periodKey = schedule.report_type === "daily"
           ? `daily:${now.toFormat("yyyy-LL-dd")}`
-          : `weekly:${now.weekYear}-W${String(now.weekNumber).padStart(2, "0")}`;
+          : schedule.report_type === "weekly"
+            ? `weekly:${now.weekYear}-W${String(now.weekNumber).padStart(2, "0")}`
+            : `monthly:${now.toFormat("yyyy-LL")}`;
         try {
           await this.reports.generate({
             reportType: schedule.report_type,

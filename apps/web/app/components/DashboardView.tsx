@@ -44,7 +44,7 @@ export function DashboardView({ onNavigate }: { onNavigate: (view: ViewName) => 
   const stats = [
     { label: "监控公众号", value: data.summary.source_count, detail: `${data.summary.group_count} 个分组`, tone: "teal" },
     { label: "文章总量", value: data.summary.document_count, detail: `近 24h 新增 ${data.summary.new_24h}`, tone: "blue" },
-    { label: "本月报告", value: data.summary.reports_this_month, detail: "日报与周报", tone: "gold" },
+    { label: "本月报告", value: data.summary.reports_this_month, detail: "日报、周报与月报", tone: "gold" },
     { label: "待处理异常", value: data.summary.provider_alerts, detail: data.summary.provider_alerts ? "需要检查授权" : "所有来源正常", tone: "rose" },
   ];
   const activityByDay = new Map(data.sevenDayActivity.map((item) => [item.day, item.count]));

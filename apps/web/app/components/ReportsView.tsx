@@ -1,10 +1,24 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { api, formatDate, relativeTime } from "../lib/api";
-import { Group, Report, ReportSchedule } from "../lib/types";
+import { Group, Report, ReportSchedule, ReportType } from "../lib/types";
 
 const weekDays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const reportBadges: Record<ReportType, string> = { daily: "日", weekly: "周", monthly: "月" };
+const reportKickers: Record<ReportType, string> = {
+  daily: "DAILY BRIEF",
+  weekly: "WEEKLY REVIEW",
+  monthly: "MONTHLY REVIEW",
+};
+
+function scheduleTiming(schedule: ReportSchedule) {
+  if (schedule.report_type === "weekly") return `${weekDays[schedule.week_day - 1]} `;
+  if (schedule.report_type === "monthly") return `每月 ${schedule.month_day} 日（短月按月末） `;
+  return "每天 ";
+}
 
 export function ReportsView() {
   const [groups, setGroups] = useState<Group[]>([]);
@@ -15,8 +29,8 @@ export function ReportsView() {
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState<{ type: "ok" | "error"; text: string } | null>(null);
   const [form, setForm] = useState({
-    name: "每日市场情报", reportType: "daily" as "daily" | "weekly", groupIds: [] as string[],
-    timezone: "Asia/Shanghai", sendTime: "18:00", weekDay: 5,
+    name: "每日市场情报", reportType: "daily" as ReportType, groupIds: [] as string[],
+    timezone: "Asia/Shanghai", sendTime: "18:00", weekDay: 5, monthDay: 31,
     channels: ["email"] as string[], recipients: "",
   });
 
@@ -31,7 +45,21 @@ export function ReportsView() {
   }, []);
   useEffect(() => { void load(); }, [load]);
 
-  async function generate(reportType: "daily" | "weekly") {
+  useEffect(() => {
+    if (!selected) return;
+    const previousOverflow = document.body.style.overflow;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelected(null);
+    };
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [selected]);
+
+  async function generate(reportType: ReportType) {
     setBusy(reportType); setMessage(null);
     try {
       const report = await api<Report>("/v1/reports/generate", {
@@ -63,7 +91,8 @@ export function ReportsView() {
       await api(`/v1/report-schedules/${schedule.id}`, { method: "PATCH", body: JSON.stringify({
         name: schedule.name, reportType: schedule.report_type, groupIds: schedule.group_ids,
         timezone: schedule.timezone, sendTime: schedule.send_time, weekDay: schedule.week_day,
-        channels: schedule.channels, recipients: schedule.recipients, enabled: !schedule.enabled,
+        monthDay: schedule.month_day, channels: schedule.channels, recipients: schedule.recipients,
+        enabled: !schedule.enabled,
       }) });
       await load();
     } catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
@@ -82,8 +111,8 @@ export function ReportsView() {
   return (
     <div className="page-stack">
       <section className="section-intro report-intro">
-        <div><p className="eyebrow">ANALYST AGENT</p><h2>定时沉淀，而不是被信息推着走</h2><p>Agent 基于入库文章形成结构化日报与周报，并通过邮件或 Webhook 投递。</p></div>
-        <div className="intro-actions"><button className="secondary" onClick={() => void generate("daily")} disabled={Boolean(busy)}>生成日报</button><button className="primary" onClick={() => void generate("weekly")} disabled={Boolean(busy)}>{busy ? "生成中…" : "生成周报"}</button></div>
+        <div><p className="eyebrow">ANALYST AGENT</p><h2>定时沉淀，而不是被信息推着走</h2><p>Agent 基于入库文章形成结构化日报、周报与月报，并通过邮件或 Webhook 投递。</p></div>
+        <div className="intro-actions"><button className="secondary" onClick={() => void generate("daily")} disabled={Boolean(busy)}>{busy === "daily" ? "生成中…" : "生成日报"}</button><button className="secondary" onClick={() => void generate("weekly")} disabled={Boolean(busy)}>{busy === "weekly" ? "生成中…" : "生成周报"}</button><button className="primary" onClick={() => void generate("monthly")} disabled={Boolean(busy)}>{busy === "monthly" ? "生成中…" : "生成月报"}</button></div>
       </section>
 
       {message && <div className={`notice ${message.type}`}>{message.text}<button onClick={() => setMessage(null)}>×</button></div>}
@@ -93,9 +122,10 @@ export function ReportsView() {
         {showForm && (
           <form className="schedule-form" onSubmit={createSchedule}>
             <label><span>计划名称</span><input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
-            <label><span>报告类型</span><select value={form.reportType} onChange={(event) => setForm({ ...form, reportType: event.target.value as "daily" | "weekly" })}><option value="daily">日报</option><option value="weekly">周报</option></select></label>
+            <label><span>报告类型</span><select value={form.reportType} onChange={(event) => setForm({ ...form, reportType: event.target.value as ReportType })}><option value="daily">日报</option><option value="weekly">周报</option><option value="monthly">月报</option></select></label>
             <label><span>发送时间</span><input type="time" value={form.sendTime} onChange={(event) => setForm({ ...form, sendTime: event.target.value })} /></label>
             {form.reportType === "weekly" && <label><span>每周发送日</span><select value={form.weekDay} onChange={(event) => setForm({ ...form, weekDay: Number(event.target.value) })}>{weekDays.map((day, index) => <option value={index + 1} key={day}>{day}</option>)}</select></label>}
+            {form.reportType === "monthly" && <label><span>每月发送日（短月按月末）</span><input type="number" min="1" max="31" value={form.monthDay} onChange={(event) => setForm({ ...form, monthDay: Number(event.target.value) })} /></label>}
             <fieldset className="wide"><legend>报告分组（不选则包含全部）</legend><div className="checks">{groups.map((group) => <label key={group.id}><input type="checkbox" checked={form.groupIds.includes(group.id)} onChange={() => toggleValue("groupIds", group.id)} />{group.name}</label>)}</div></fieldset>
             <fieldset><legend>投递渠道</legend><div className="checks"><label><input type="checkbox" checked={form.channels.includes("email")} onChange={() => toggleValue("channels", "email")} />邮件</label><label><input type="checkbox" checked={form.channels.includes("webhook")} onChange={() => toggleValue("channels", "webhook")} />Webhook</label></div></fieldset>
             <label className="wide"><span>邮件收件人（多个用逗号分隔）</span><input value={form.recipients} onChange={(event) => setForm({ ...form, recipients: event.target.value })} placeholder="analyst@example.com" /></label>
@@ -105,8 +135,8 @@ export function ReportsView() {
         <div className="schedule-list">
           {schedules.map((schedule) => (
             <article key={schedule.id}>
-              <span className={`schedule-type ${schedule.report_type}`}>{schedule.report_type === "daily" ? "日" : "周"}</span>
-              <div><b>{schedule.name}</b><small>{schedule.report_type === "weekly" ? `${weekDays[schedule.week_day - 1]} ` : "每天 "}{schedule.send_time} · {schedule.timezone} · {schedule.channels.join(" + ")}</small></div>
+              <span className={`schedule-type ${schedule.report_type}`}>{reportBadges[schedule.report_type]}</span>
+              <div><b>{schedule.name}</b><small>{scheduleTiming(schedule)}{schedule.send_time} · {schedule.timezone} · {schedule.channels.join(" + ")}</small></div>
               <span className="last-run">{relativeTime(schedule.last_run_at)}</span>
               <button className={`switch ${schedule.enabled ? "on" : ""}`} onClick={() => void toggleSchedule(schedule)}><i /></button>
             </article>
@@ -120,7 +150,7 @@ export function ReportsView() {
         <div className="reports-grid">
           {reports.map((report) => (
             <article className="report-card" key={report.id} onClick={() => void openReport(report.id)}>
-              <div className="report-paper"><span>{report.report_type === "daily" ? "DAILY BRIEF" : "WEEKLY REVIEW"}</span><i /><i /><i /></div>
+              <div className="report-paper"><span>{reportKickers[report.report_type]}</span><i /><i /><i /></div>
               <div className="report-info"><p>{formatDate(report.created_at)}</p><h3>{report.title}</h3><div><span>{report.document_count} 篇文章</span><span>{report.source_count} 个来源</span><b className={report.status}>{report.status}</b></div></div>
             </article>
           ))}
@@ -133,15 +163,22 @@ export function ReportsView() {
           <button className="drawer-backdrop" aria-label="关闭" onClick={() => setSelected(null)} />
           <aside className="report-drawer">
             <button className="drawer-close" onClick={() => setSelected(null)}>×</button>
-            <p className="eyebrow">{selected.report_type === "daily" ? "DAILY BRIEF" : "WEEKLY REVIEW"}</p>
+            <p className="eyebrow">{reportKickers[selected.report_type]}</p>
             <h2>{selected.title}</h2>
             <div className="drawer-meta"><span>{selected.document_count} 篇文章</span><span>{selected.source_count} 个来源</span><span>{selected.model ?? "—"}</span></div>
             {selected.error && <div className="notice error">{selected.error}</div>}
-            <div className="report-content">{selected.content_markdown}</div>
+            <div className="article-markdown report-content">
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm]}
+                components={{
+                  a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+                  img: () => null,
+                }}
+              >{selected.content_markdown}</ReactMarkdown>
+            </div>
           </aside>
         </div>
       )}
     </div>
   );
 }
-

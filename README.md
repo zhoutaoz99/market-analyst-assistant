@@ -1,6 +1,6 @@
 # 市场分析助手 MVP
 
-面向微信公众号研究场景的私有化市场情报助手。系统通过 WeRSS 发现公众号文章，将内容标准化保存到自己的 PostgreSQL，再由 API 内部独立的报告模块生成日报、周报并定时投递。
+面向微信公众号研究场景的私有化市场情报助手。系统通过 WeRSS 发现公众号文章，将内容标准化保存到自己的 PostgreSQL，再由 API 内部独立的报告模块生成日报、周报、月报并定时投递。
 
 ## 已实现能力
 
@@ -12,7 +12,7 @@
 - 独立采集游标、错峰轮询、错误分类与退避；
 - `document.created` / `document.updated` Outbox；
 - OpenAI-compatible LLM 网页配置、连通测试和加密存储；
-- API 内部 `ReportsModule` 通过稳定的 `DocumentsService` 读取文章，支持日报/周报手动生成、定时计划和报告归档；
+- API 内部 `ReportsModule` 通过稳定的 `DocumentsService` 读取文章，支持日报/周报/月报手动生成、定时计划和报告归档；
 - SMTP 邮件和通用 JSON Webhook 投递；
 - WeRSS、PostgreSQL、API、Web 一键 Docker Compose 部署。
 
@@ -57,7 +57,7 @@ docker compose up -d --build
 3. 打开市场分析控制台 →「系统配置」，填写 WeRSS AK/SK 并执行健康检查；
 4. 配置一个 OpenAI-compatible LLM 并执行测试；
 5. 在「公众号管理」创建分组、搜索并添加公众号；首次采集由 WeRSS 后台执行，页面会显示“采集中”并自动刷新状态；
-6. 在「日报与周报」生成报告，或创建邮件/Webhook 定时计划。
+6. 在「报告中心」生成日报、周报或月报，或创建邮件/Webhook 定时计划。
 
 > WeRSS 镜像固定到经过验证的 GHCR 多架构摘要（上游未发布与 GitHub Release 同名的容器标签）。其自身全局定时任务默认关闭，由本系统按 Source 独立调度。`THREADS=1`、`MAX_PAGE=1` 仅用于平滑 MVP 负载，不代表能够规避平台限制。遇到授权失效或限频时系统会停止/退避并显示告警。
 
@@ -127,7 +127,7 @@ MVP 按设计文档的规模假设不引入 Redis/Kafka，PostgreSQL 同时承�
 | `POST /v1/documents/import` | 按公众号文章 URL 抓取并幂等导入，请求体为 `{"url":"https://mp.weixin.qq.com/s/xxxx"}` |
 | `GET /v1/events` | Document Outbox 事件 |
 | `GET/PUT /v1/settings/*` | Provider、LLM、投递配置 |
-| `POST /v1/reports/generate` | 手动生成日报/周报 |
+| `POST /v1/reports/generate` | 手动生成日报/周报/月报 |
 | `GET/POST /v1/report-schedules` | 定时报告计划 |
 
 ## 安全与合规

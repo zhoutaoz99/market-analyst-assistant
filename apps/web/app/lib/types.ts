@@ -36,10 +36,12 @@ export interface DocumentSummary {
   content_version: number;
 }
 
+export type ReportType = "daily" | "weekly" | "monthly";
+
 export interface Report {
   id: string;
   title: string;
-  report_type: "daily" | "weekly";
+  report_type: ReportType;
   content_markdown: string;
   status: string;
   document_count: number;
@@ -53,11 +55,12 @@ export interface Report {
 export interface ReportSchedule {
   id: string;
   name: string;
-  report_type: "daily" | "weekly";
+  report_type: ReportType;
   group_ids: string[];
   timezone: string;
   send_time: string;
   week_day: number;
+  month_day: number;
   channels: string[];
   recipients: string[];
   enabled: boolean;

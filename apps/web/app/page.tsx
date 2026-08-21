@@ -13,7 +13,7 @@ const navigation: Array<{ id: ViewName; label: string; icon: string }> = [
   { id: "dashboard", label: "情报总览", icon: "⌁" },
   { id: "sources", label: "公众号管理", icon: "◫" },
   { id: "articles", label: "文章资料库", icon: "◩" },
-  { id: "reports", label: "日报与周报", icon: "✦" },
+  { id: "reports", label: "报告中心", icon: "✦" },
   { id: "settings", label: "系统配置", icon: "⚙" },
 ];
 
@@ -70,4 +70,3 @@ export default function ConsolePage() {
     </div>
   );
 }
-

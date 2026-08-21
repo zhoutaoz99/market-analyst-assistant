@@ -68,7 +68,7 @@ export function SettingsView() {
           <label><span>Temperature</span><input type="number" step="0.1" min="0" max="2" value={llm.temperature} onChange={(event) => setLlm({ ...llm, temperature: Number(event.target.value) })} /></label>
           <label><span>单次最多文章</span><input type="number" min="1" max="100" value={llm.maxDocuments} onChange={(event) => setLlm({ ...llm, maxDocuments: Number(event.target.value) })} /></label>
         </div>
-        <div className="settings-actions"><small>保存后再测试连接，模型将用于后续日报与周报。</small><button className="primary" disabled={busy === "llm"}>{busy === "llm" ? "保存中…" : "保存 LLM 配置"}</button></div>
+        <div className="settings-actions"><small>保存后再测试连接，模型将用于后续日报、周报与月报。</small><button className="primary" disabled={busy === "llm"}>{busy === "llm" ? "保存中…" : "保存 LLM 配置"}</button></div>
       </form>
 
       <form className="settings-card panel" onSubmit={(event) => void save(event, "werss", werss, setWerss)}>
@@ -100,4 +100,3 @@ export function SettingsView() {
     </div>
   );
 }
-

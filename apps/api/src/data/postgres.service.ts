@@ -179,11 +179,14 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       CREATE TABLE IF NOT EXISTS report_schedules (
         id VARCHAR(40) PRIMARY KEY,
         name TEXT NOT NULL,
-        report_type VARCHAR(16) NOT NULL CHECK (report_type IN ('daily', 'weekly')),
+        report_type VARCHAR(16) NOT NULL CONSTRAINT report_schedules_report_type_check
+          CHECK (report_type IN ('daily', 'weekly', 'monthly')),
         group_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
         timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai',
         send_time VARCHAR(5) NOT NULL DEFAULT '18:00',
         week_day INTEGER NOT NULL DEFAULT 5 CHECK (week_day BETWEEN 1 AND 7),
+        month_day INTEGER NOT NULL DEFAULT 31 CONSTRAINT report_schedules_month_day_check
+          CHECK (month_day BETWEEN 1 AND 31),
         channels JSONB NOT NULL DEFAULT '["email"]'::jsonb,
         recipients JSONB NOT NULL DEFAULT '[]'::jsonb,
         enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -191,6 +194,14 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
+
+      ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS month_day INTEGER NOT NULL DEFAULT 31;
+      ALTER TABLE report_schedules DROP CONSTRAINT IF EXISTS report_schedules_report_type_check;
+      ALTER TABLE report_schedules ADD CONSTRAINT report_schedules_report_type_check
+        CHECK (report_type IN ('daily', 'weekly', 'monthly'));
+      ALTER TABLE report_schedules DROP CONSTRAINT IF EXISTS report_schedules_month_day_check;
+      ALTER TABLE report_schedules ADD CONSTRAINT report_schedules_month_day_check
+        CHECK (month_day BETWEEN 1 AND 31);
 
       CREATE TABLE IF NOT EXISTS reports (
         id VARCHAR(40) PRIMARY KEY,

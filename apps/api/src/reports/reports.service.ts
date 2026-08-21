@@ -7,9 +7,10 @@ import { SettingsService } from "../settings/settings.service";
 import { DeliveryService } from "./delivery.service";
 import { LlmService } from "./llm.service";
 import { CreateReportScheduleDto, GenerateReportDto, UpdateReportScheduleDto } from "./reports.dto";
+import { REPORT_PERIOD_UNITS, REPORT_TYPE_LABELS, ReportType } from "./reports.types";
 
 interface GenerateOptions {
-  reportType: "daily" | "weekly";
+  reportType: ReportType;
   groupIds: string[];
   scheduleId?: string;
   periodKey?: string;
@@ -38,12 +39,13 @@ export class ReportsService {
 
   async createSchedule(dto: CreateReportScheduleDto) {
     const result = await this.db.query(
-      `INSERT INTO report_schedules(id,name,report_type,group_ids,timezone,send_time,week_day,channels,recipients,enabled)
-       VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8::jsonb,$9::jsonb,$10) RETURNING *`,
+      `INSERT INTO report_schedules(id,name,report_type,group_ids,timezone,send_time,week_day,month_day,channels,recipients,enabled)
+       VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11) RETURNING *`,
       [
         createId("sch"), dto.name.trim(), dto.reportType, JSON.stringify(dto.groupIds ?? []),
         dto.timezone ?? "Asia/Shanghai", dto.sendTime, dto.weekDay ?? 5,
-        JSON.stringify(dto.channels), JSON.stringify(dto.recipients ?? []), dto.enabled ?? true,
+        dto.monthDay ?? 31, JSON.stringify(dto.channels), JSON.stringify(dto.recipients ?? []),
+        dto.enabled ?? true,
       ],
     );
     return result.rows[0];
@@ -52,11 +54,13 @@ export class ReportsService {
   async updateSchedule(id: string, dto: UpdateReportScheduleDto) {
     const result = await this.db.query(
       `UPDATE report_schedules SET name=$2,report_type=$3,group_ids=$4::jsonb,timezone=$5,send_time=$6,
-         week_day=$7,channels=$8::jsonb,recipients=$9::jsonb,enabled=$10,updated_at=now() WHERE id=$1 RETURNING *`,
+         week_day=$7,month_day=$8,channels=$9::jsonb,recipients=$10::jsonb,enabled=$11,updated_at=now()
+       WHERE id=$1 RETURNING *`,
       [
         id, dto.name.trim(), dto.reportType, JSON.stringify(dto.groupIds ?? []),
         dto.timezone ?? "Asia/Shanghai", dto.sendTime, dto.weekDay ?? 5,
-        JSON.stringify(dto.channels), JSON.stringify(dto.recipients ?? []), dto.enabled ?? true,
+        dto.monthDay ?? 31, JSON.stringify(dto.channels), JSON.stringify(dto.recipients ?? []),
+        dto.enabled ?? true,
       ],
     );
     if (!result.rowCount) throw new NotFoundException("报告计划不存在");
@@ -115,7 +119,7 @@ export class ReportsService {
   private async generateReport(options: GenerateOptions) {
     const zone = options.timezone ?? "Asia/Shanghai";
     const now = DateTime.now().setZone(zone);
-    const start = options.reportType === "daily" ? now.startOf("day") : now.startOf("week");
+    const start = now.startOf(REPORT_PERIOD_UNITS[options.reportType]);
     const periodKey = options.periodKey ?? `manual:${options.reportType}:${now.toFormat("yyyy-LL-dd-HHmmss")}`;
     if (options.scheduleId) {
       const exists = await this.db.query<{ id: string }>(
@@ -126,7 +130,11 @@ export class ReportsService {
     }
 
     const reportId = createId("rpt");
-    const title = `${now.toFormat("yyyy年LL月dd日")} 市场情报${options.reportType === "daily" ? "日报" : "周报"}`;
+    const reportLabel = REPORT_TYPE_LABELS[options.reportType];
+    const titleDate = options.reportType === "monthly"
+      ? now.toFormat("yyyy年LL月")
+      : now.toFormat("yyyy年LL月dd日");
+    const title = `${titleDate} 市场情报${reportLabel}`;
     const llmConfig = await this.settings.get("llm");
     let sourceCount = 0;
     let documentCount = 0;
@@ -149,7 +157,7 @@ export class ReportsService {
           `## ${index + 1}. ${document.title}\n来源：${document.source_name}\n发布时间：${document.published_at}\n链接：${document.canonical_url}\n正文：${String(document.content_markdown ?? "").slice(0, 3500)}`,
         ).join("\n\n");
         const completion = await this.llm.complete(
-          `你是一名严谨的中文市场情报分析师。请基于给定文章形成${options.reportType === "daily" ? "日报" : "周报"}。` +
+          `你是一名严谨的中文市场情报分析师。请基于给定文章形成${reportLabel}。` +
           "只使用输入中的事实，不杜撰；区分事实与判断；保留关键数字、公司、行业和时间；每条重要结论附文章标题作为来源。输出 Markdown。结构应包含：核心摘要、公司与行业动态、供需/价格/订单/资本开支信号、风险与不确定性、值得持续跟踪的事项、文章索引。",
           `统计周期：${start.toISO()} 至 ${now.toISO()}\n文章共 ${documentCount} 篇，来源 ${sourceCount} 个。\n\n${input}`,
         );
