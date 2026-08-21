@@ -1,4 +1,10 @@
-import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+} from "@nestjs/common";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import { LlmChatMessage, LlmService, LlmToolCall } from "../llm/llm.service";
@@ -16,6 +22,15 @@ export interface StoredMessage {
 }
 
 interface ToolEvent { name: string; ok: boolean; label: string }
+
+export type AgentProgressEvent =
+  | { type: "status"; message: string }
+  | { type: "assistant_start"; turn: number }
+  | { type: "assistant_delta"; delta: string }
+  | { type: "tool_start"; callId: string; name: string; label: string; input: Record<string, unknown> }
+  | { type: "tool_result"; callId: string; name: string; label: string; ok: boolean; summary: string };
+
+type ProgressEmitter = (event: AgentProgressEvent) => void;
 
 const SYSTEM_PROMPT = `你是“澄明”市场情报分析 Agent。当前日期与时间会由系统另行提供。
 你只能依据工具查到的数据库内容陈述事实，不得编造文章、数字或来源。
@@ -86,17 +101,59 @@ export class AgentService {
     return { deleted: true };
   }
 
-  async sendMessage(conversationId: string, content: string) {
+  async sendMessage(conversationId: string, content: string, emit?: ProgressEmitter) {
+    const nextContent = content.trim();
+    if (!nextContent) throw new BadRequestException("消息内容不能为空");
+    return this.withConversationLock(conversationId, () => this.run(conversationId, nextContent, emit));
+  }
+
+  async retryMessage(conversationId: string, messageId: string, emit?: ProgressEmitter) {
+    return this.withConversationLock(conversationId, async () => {
+      const userMessage = await this.db.query<StoredMessage & { message_order: string }>(
+        `SELECT id,role,content,message_order FROM agent_messages
+         WHERE id=$1 AND conversation_id=$2 AND role='user'`,
+        [messageId, conversationId],
+      );
+      if (!userMessage.rowCount) throw new NotFoundException("要重试的用户消息不存在");
+
+      await this.db.query(
+        "DELETE FROM agent_messages WHERE conversation_id=$1 AND message_order>=$2",
+        [conversationId, userMessage.rows[0].message_order],
+      );
+      return this.run(conversationId, userMessage.rows[0].content, emit);
+    });
+  }
+
+  async editMessage(conversationId: string, messageId: string, content: string, emit?: ProgressEmitter) {
+    const nextContent = content.trim();
+    if (!nextContent) throw new BadRequestException("消息内容不能为空");
+    return this.withConversationLock(conversationId, async () => {
+      const userMessage = await this.db.query<StoredMessage & { message_order: string }>(
+        `SELECT id,role,content,message_order FROM agent_messages
+         WHERE id=$1 AND conversation_id=$2 AND role='user'`,
+        [messageId, conversationId],
+      );
+      if (!userMessage.rowCount) throw new NotFoundException("要修改的用户消息不存在");
+      await this.db.query(
+        "DELETE FROM agent_messages WHERE conversation_id=$1 AND message_order>=$2",
+        [conversationId, userMessage.rows[0].message_order],
+      );
+      return this.run(conversationId, nextContent, emit);
+    });
+  }
+
+  private async withConversationLock<T>(conversationId: string, action: () => Promise<T>) {
     if (this.activeConversations.has(conversationId)) throw new ConflictException("该对话正在生成回复，请稍候");
     this.activeConversations.add(conversationId);
     try {
-      return await this.run(conversationId, content.trim());
+      return await action();
     } finally {
       this.activeConversations.delete(conversationId);
     }
   }
 
-  private async run(conversationId: string, content: string) {
+  private async run(conversationId: string, content: string, emit?: ProgressEmitter) {
+    safeEmit(emit, { type: "status", message: "正在读取对话上下文" });
     const before = await this.getConversation(conversationId);
     const isFirstMessage = !before.messages.some((message) => message.role === "user");
     await this.insertMessage(conversationId, "user", content);
@@ -122,7 +179,16 @@ export class AgentService {
     let model = "";
 
     for (let turn = 0; turn < 8; turn += 1) {
-      const completion = await this.llm.chat(messages, this.tools.definitions);
+      safeEmit(emit, { type: "assistant_start", turn });
+      safeEmit(emit, {
+        type: "status",
+        message: turn === 0 ? "正在理解需求并规划检索步骤" : "正在结合工具结果继续分析",
+      });
+      const completion = emit
+        ? await this.llm.chatStream(messages, this.tools.definitions, (delta) => {
+            safeEmit(emit, { type: "assistant_delta", delta });
+          })
+        : await this.llm.chat(messages, this.tools.definitions);
       model = completion.model;
       if (!completion.toolCalls.length) {
         const answer = completion.content || "已完成。";
@@ -148,8 +214,17 @@ export class AgentService {
       for (const call of completion.toolCalls) {
         let result: unknown;
         let ok = true;
+        let args: Record<string, unknown> = {};
+        const label = toolLabel(call.function.name);
         try {
-          const args = parseArguments(call.function.arguments);
+          args = parseArguments(call.function.arguments);
+          safeEmit(emit, {
+            type: "tool_start",
+            callId: call.id,
+            name: call.function.name,
+            label,
+            input: publicToolInput(call.function.name, args),
+          });
           result = await this.tools.execute(call.function.name, args, completion.model);
           const candidate = result as { id?: string; report_id?: string };
           if (call.function.name === "create_report" || call.function.name === "update_report") {
@@ -160,8 +235,16 @@ export class AgentService {
           result = { error: error instanceof Error ? error.message : String(error) };
         }
         const toolContent = JSON.stringify(result);
-        const event = { name: call.function.name, ok, label: toolLabel(call.function.name) };
+        const event = { name: call.function.name, ok, label };
         toolEvents.push(event);
+        safeEmit(emit, {
+          type: "tool_result",
+          callId: call.id,
+          name: call.function.name,
+          label,
+          ok,
+          summary: toolResultSummary(call.function.name, result, ok),
+        });
         messages.push({ role: "tool", content: toolContent, tool_call_id: call.id, name: call.function.name });
         await this.insertMessage(conversationId, "tool", toolContent, {}, call.function.name, call.id);
       }
@@ -229,4 +312,41 @@ function currentTime() {
     dateStyle: "full",
     timeStyle: "long",
   }).format(new Date());
+}
+
+function safeEmit(emit: ProgressEmitter | undefined, event: AgentProgressEvent) {
+  try { emit?.(event); } catch { /* A disconnected stream must not interrupt persistence. */ }
+}
+
+function publicToolInput(name: string, input: Record<string, unknown>) {
+  const allowed: Record<string, string[]> = {
+    list_groups: [],
+    list_sources: ["groupIds", "name"],
+    search_articles: ["groupIds", "sourceIds", "publishedAfter", "publishedBefore", "keyword", "limit"],
+    get_article: ["articleId"],
+    list_reports: ["limit"],
+    get_report: ["reportId"],
+    create_report: ["title", "reportType", "documentIds"],
+    update_report: ["reportId", "title", "editInstruction"],
+  };
+  return Object.fromEntries((allowed[name] ?? []).filter((key) => input[key] !== undefined)
+    .map((key) => [key, input[key]]));
+}
+
+function toolResultSummary(name: string, result: unknown, ok: boolean) {
+  if (!ok) return `执行失败：${String((result as { error?: unknown })?.error ?? "未知错误").slice(0, 160)}`;
+  const value = result as Record<string, unknown>;
+  if (name === "list_groups") return `找到 ${arrayLength(value.groups)} 个分组`;
+  if (name === "list_sources") return `找到 ${arrayLength(value.sources)} 个公众号`;
+  if (name === "search_articles") return `找到 ${Number(value.count ?? arrayLength(value.articles))} 篇文章`;
+  if (name === "get_article") return `已读取《${String(value.title ?? "文章").slice(0, 80)}》`;
+  if (name === "list_reports") return `找到 ${arrayLength(value.reports)} 份报告`;
+  if (name === "get_report") return `已读取《${String(value.title ?? "报告").slice(0, 80)}》`;
+  if (name === "create_report") return `已保存《${String(value.title ?? "报告").slice(0, 80)}》`;
+  if (name === "update_report") return `已更新《${String(value.title ?? "报告").slice(0, 80)}》`;
+  return "执行完成";
+}
+
+function arrayLength(value: unknown) {
+  return Array.isArray(value) ? value.length : 0;
 }

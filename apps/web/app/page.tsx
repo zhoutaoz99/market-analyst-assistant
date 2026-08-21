@@ -15,7 +15,7 @@ export type ViewName = "dashboard" | "agent" | "sources" | "timeline" | "article
 
 const navigation: Array<{ id: ViewName; label: string; icon: string }> = [
   { id: "dashboard", label: "情报总览", icon: "⌁" },
-  { id: "agent", label: "分析 Agent", icon: "✣" },
+  { id: "agent", label: "智能报告助手", icon: "✣" },
   { id: "sources", label: "公众号管理", icon: "◫" },
   { id: "timeline", label: "公众号时间线", icon: "⌇" },
   { id: "articles", label: "文章资料库", icon: "◩" },
@@ -81,7 +81,7 @@ export default function ConsolePage() {
         </div>
       </aside>
 
-      <main className="workspace">
+      <main className={`workspace ${view === "agent" ? "agent-workspace" : ""}`}>
         <header className="topbar">
           <button className="menu-button" onClick={() => setMenuOpen((value) => !value)}>☰</button>
           <div>

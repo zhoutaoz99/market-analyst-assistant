@@ -104,6 +104,29 @@ export interface AgentConversation extends AgentConversationSummary {
   active_report: Report | null;
 }
 
+export type AgentStreamEvent =
+  | { type: "connected" }
+  | { type: "status"; message: string }
+  | { type: "assistant_start"; turn: number }
+  | { type: "assistant_delta"; delta: string }
+  | {
+      type: "tool_start";
+      callId: string;
+      name: string;
+      label: string;
+      input: Record<string, unknown>;
+    }
+  | {
+      type: "tool_result";
+      callId: string;
+      name: string;
+      label: string;
+      ok: boolean;
+      summary: string;
+    }
+  | { type: "done"; conversation: AgentConversation }
+  | { type: "error"; message: string };
+
 export interface ReportSchedule {
   id: string;
   name: string;

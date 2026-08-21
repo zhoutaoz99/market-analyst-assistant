@@ -41,6 +41,43 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   throw new Error("请求失败");
 }
 
+export async function streamApi<T>(
+  path: string,
+  init: RequestInit,
+  onEvent: (event: T) => void,
+) {
+  const response = await fetch(`/backend${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init.headers ?? {}) },
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    let message = "";
+    try {
+      const body = JSON.parse(text) as { message?: string | string[] };
+      message = Array.isArray(body.message) ? body.message.join("；") : body.message ?? "";
+    } catch { /* fall back to the plain response body */ }
+    throw new Error(message || text.trim().slice(0, 500) || `请求失败 (${response.status})`);
+  }
+  if (!response.body) throw new Error("浏览器不支持读取流式响应");
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line.trim()) onEvent(JSON.parse(line) as T);
+    }
+    if (done) break;
+  }
+  if (buffer.trim()) onEvent(JSON.parse(buffer) as T);
+}
+
 function retryDelay() {
   return new Promise<void>((resolve) => window.setTimeout(resolve, 300));
 }

@@ -24,6 +24,21 @@ export interface LlmToolDefinition {
   };
 }
 
+interface ChatCompletionBody {
+  choices?: Array<{
+    message?: { content?: string | null; tool_calls?: LlmToolCall[] };
+    delta?: {
+      content?: string | null;
+      tool_calls?: Array<{
+        index: number;
+        id?: string;
+        type?: "function";
+        function?: { name?: string; arguments?: string };
+      }>;
+    };
+  }>;
+}
+
 @Injectable()
 export class LlmService {
   constructor(private readonly settings: SettingsService) {}
@@ -59,9 +74,7 @@ export class LlmService {
     const text = await response.text();
     if (!response.ok) throw new BadGatewayException(`LLM HTTP ${response.status}: ${text.slice(0, 500)}`);
     try {
-      const body = JSON.parse(text) as {
-        choices?: Array<{ message?: { content?: string | null; tool_calls?: LlmToolCall[] } }>;
-      };
+      const body = JSON.parse(text) as ChatCompletionBody;
       const message = body.choices?.[0]?.message;
       const content = message?.content?.trim() || null;
       const toolCalls = message?.tool_calls ?? [];
@@ -70,6 +83,98 @@ export class LlmService {
     } catch {
       throw new BadGatewayException("LLM 未返回有效的总结内容");
     }
+  }
+
+  async chatStream(
+    messages: LlmChatMessage[],
+    tools: LlmToolDefinition[] | undefined,
+    onContent: (delta: string) => void,
+  ) {
+    const config = await this.settings.get("llm");
+    if (!config.apiKey) throw new BadRequestException("请先在控制台配置 LLM API Key");
+    let response: Response;
+    try {
+      response = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` },
+        body: JSON.stringify({
+          model: config.model,
+          temperature: config.temperature,
+          messages,
+          stream: true,
+          ...(tools?.length ? { tools, tool_choice: "auto" } : {}),
+        }),
+        signal: AbortSignal.timeout(120000),
+      });
+    } catch (error) {
+      throw new BadGatewayException(`LLM 连接失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new BadGatewayException(`LLM HTTP ${response.status}: ${errorText.slice(0, 500)}`);
+    }
+
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!response.body || !contentType.includes("text/event-stream")) {
+      const text = await response.text();
+      try {
+        const body = JSON.parse(text) as ChatCompletionBody;
+        const message = body.choices?.[0]?.message;
+        const content = message?.content?.trim() || null;
+        if (content) onContent(content);
+        const toolCalls = message?.tool_calls ?? [];
+        if (!content && !toolCalls.length) throw new Error("empty completion");
+        return { content, toolCalls, model: config.model };
+      } catch {
+        throw new BadGatewayException("LLM 未返回有效的流式内容");
+      }
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const calls = new Map<number, LlmToolCall>();
+    let buffer = "";
+    let content = "";
+
+    const consumeLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) return;
+      const data = trimmed.slice(5).trim();
+      if (!data || data === "[DONE]") return;
+      let chunk: ChatCompletionBody;
+      try { chunk = JSON.parse(data) as ChatCompletionBody; } catch { return; }
+      const delta = chunk.choices?.[0]?.delta;
+      if (delta?.content) {
+        content += delta.content;
+        onContent(delta.content);
+      }
+      for (const part of delta?.tool_calls ?? []) {
+        const current = calls.get(part.index) ?? {
+          id: part.id ?? `tool_call_${part.index}`,
+          type: "function" as const,
+          function: { name: "", arguments: "" },
+        };
+        if (part.id) current.id = part.id;
+        if (part.function?.name) current.function.name += part.function.name;
+        if (part.function?.arguments) current.function.arguments += part.function.arguments;
+        calls.set(part.index, current);
+      }
+    };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) consumeLine(line);
+      if (done) break;
+    }
+    if (buffer) consumeLine(buffer);
+
+    const toolCalls = [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => call);
+    const finalContent = content.trim() || null;
+    if (!finalContent && !toolCalls.length) throw new BadGatewayException("LLM 未返回有效的流式内容");
+    return { content: finalContent, toolCalls, model: config.model };
   }
 
   async test() {

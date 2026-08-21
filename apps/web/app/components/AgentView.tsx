@@ -3,8 +3,14 @@
 import { FormEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, formatDate } from "../lib/api";
-import { AgentConversation, AgentConversationSummary, AgentMessage, Report } from "../lib/types";
+import { api, formatDate, streamApi } from "../lib/api";
+import {
+  AgentConversation,
+  AgentConversationSummary,
+  AgentMessage,
+  AgentStreamEvent,
+  Report,
+} from "../lib/types";
 
 const starterPrompts = [
   "生成今天的市场情报日报，覆盖全部公众号，重点关注公司动态和价格信号",
@@ -14,11 +20,28 @@ const starterPrompts = [
 
 const editPrompts = ["把核心摘要压缩为三条", "加强风险与不确定性分析", "改成适合管理层阅读的语气"];
 
+interface LiveToolStep {
+  callId: string;
+  name: string;
+  label: string;
+  input: Record<string, unknown>;
+  status: "running" | "done" | "failed";
+  summary?: string;
+}
+
+interface LiveAgentState {
+  content: string;
+  statuses: string[];
+  steps: LiveToolStep[];
+}
+
 export function AgentView() {
   const [conversations, setConversations] = useState<AgentConversationSummary[]>([]);
   const [active, setActive] = useState<AgentConversation | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<{ id: string; content: string } | null>(null);
+  const [live, setLive] = useState<LiveAgentState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const messagesEnd = useRef<HTMLDivElement>(null);
@@ -40,10 +63,63 @@ export function AgentView() {
 
   useEffect(() => {
     messagesEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [active?.messages, busy]);
+  }, [active?.messages, busy, live?.content.length, live?.steps.length]);
+
+  async function runAgentStream(path: string, init: RequestInit) {
+    let completed: AgentConversation | null = null;
+    setLive({ content: "", statuses: ["正在连接智能报告助手"], steps: [] });
+    await streamApi<AgentStreamEvent>(path, init, (streamEvent) => {
+      if (streamEvent.type === "status") {
+        setLive((current) => current ? {
+          ...current,
+          statuses: current.statuses.at(-1) === streamEvent.message
+            ? current.statuses
+            : [...current.statuses, streamEvent.message].slice(-8),
+        } : current);
+      } else if (streamEvent.type === "assistant_start") {
+        setLive((current) => current ? { ...current, content: "" } : current);
+      } else if (streamEvent.type === "assistant_delta") {
+        setLive((current) => current ? { ...current, content: current.content + streamEvent.delta } : current);
+      } else if (streamEvent.type === "tool_start") {
+        setLive((current) => current ? {
+          ...current,
+          steps: [...current.steps.filter((step) => step.callId !== streamEvent.callId), {
+            callId: streamEvent.callId,
+            name: streamEvent.name,
+            label: streamEvent.label,
+            input: streamEvent.input,
+            status: "running",
+          }],
+        } : current);
+      } else if (streamEvent.type === "tool_result") {
+        setLive((current) => current ? {
+          ...current,
+          steps: current.steps.some((step) => step.callId === streamEvent.callId)
+            ? current.steps.map((step) => step.callId === streamEvent.callId
+                ? { ...step, status: streamEvent.ok ? "done" : "failed", summary: streamEvent.summary }
+                : step)
+            : [...current.steps, {
+                callId: streamEvent.callId,
+                name: streamEvent.name,
+                label: streamEvent.label,
+                input: {},
+                status: streamEvent.ok ? "done" : "failed",
+                summary: streamEvent.summary,
+              }],
+        } : current);
+      } else if (streamEvent.type === "done") {
+        completed = streamEvent.conversation;
+      } else if (streamEvent.type === "error") {
+        throw new Error(streamEvent.message);
+      }
+    });
+    if (!completed) throw new Error("流式响应意外中断，请重试");
+    return completed as AgentConversation;
+  }
 
   async function newConversation() {
     setError("");
+    setEditing(null);
     try {
       const created = await api<AgentConversation>("/v1/agent/conversations", {
         method: "POST", body: JSON.stringify({}),
@@ -57,6 +133,7 @@ export function AgentView() {
   async function openConversation(id: string) {
     if (busy) return;
     setError("");
+    setEditing(null);
     try { setActive(await api<AgentConversation>(`/v1/agent/conversations/${id}`)); }
     catch (reason) { setError((reason as Error).message); }
   }
@@ -79,6 +156,7 @@ export function AgentView() {
     if (!content || busy) return;
     setBusy(true);
     setError("");
+    setEditing(null);
     setDraft("");
     try {
       let conversation = active;
@@ -94,7 +172,7 @@ export function AgentView() {
         created_at: new Date().toISOString(),
       };
       setActive({ ...conversation, messages: [...conversation.messages, optimistic] });
-      const result = await api<AgentConversation>(`/v1/agent/conversations/${conversation.id}/messages`, {
+      const result = await runAgentStream(`/v1/agent/conversations/${conversation.id}/messages/stream`, {
         method: "POST", body: JSON.stringify({ content }),
       });
       setActive(result);
@@ -104,7 +182,7 @@ export function AgentView() {
       if (active) {
         try { setActive(await api<AgentConversation>(`/v1/agent/conversations/${active.id}`)); } catch { /* keep current view */ }
       }
-    } finally { setBusy(false); }
+    } finally { setBusy(false); setLive(null); }
   }
 
   function composerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -113,6 +191,49 @@ export function AgentView() {
       void send();
     }
   }
+
+  async function retryMessage(messageId: string) {
+    if (!active || busy || messageId.startsWith("pending-")) return;
+    setBusy(true);
+    setError("");
+    setEditing(null);
+    setActive((current) => rewindConversation(current, messageId));
+    try {
+      const result = await runAgentStream(
+        `/v1/agent/conversations/${active.id}/messages/${messageId}/retry/stream`,
+        { method: "POST" },
+      );
+      setActive(result);
+      await loadList();
+    } catch (reason) {
+      setError((reason as Error).message);
+      try { setActive(await api<AgentConversation>(`/v1/agent/conversations/${active.id}`)); } catch { /* keep current view */ }
+    } finally { setBusy(false); setLive(null); }
+  }
+
+  async function saveEditedMessage() {
+    if (!active || !editing?.content.trim() || busy) return;
+    const editedMessage = { id: editing.id, content: editing.content.trim() };
+    setBusy(true);
+    setError("");
+    setActive((current) => rewindConversation(current, editedMessage.id, editedMessage.content));
+    setEditing(null);
+    try {
+      const result = await runAgentStream(
+        `/v1/agent/conversations/${active.id}/messages/${editedMessage.id}/stream`,
+        { method: "PATCH", body: JSON.stringify({ content: editedMessage.content }) },
+      );
+      setActive(result);
+      await loadList();
+    } catch (reason) {
+      setError((reason as Error).message);
+      try { setActive(await api<AgentConversation>(`/v1/agent/conversations/${active.id}`)); } catch { /* keep current view */ }
+    } finally { setBusy(false); setLive(null); }
+  }
+
+  const lastUserMessageId = active
+    ? visibleMessages(active.messages).filter((message) => message.role === "user").at(-1)?.id
+    : undefined;
 
   return (
     <div className="agent-shell">
@@ -139,7 +260,7 @@ export function AgentView() {
       <section className="agent-chat panel">
         <header className="agent-chat-head">
           <div className="agent-avatar">澄</div>
-          <div><h2>市场分析 Agent</h2><p><i /> 可查询分组、公众号与任意时间段文章</p></div>
+          <div><h2>智能报告助手</h2><p><i /> 可查询分组、公众号与任意时间段文章</p></div>
         </header>
 
         {error && <div className="notice error agent-error">{error}<button onClick={() => setError("")}>×</button></div>}
@@ -159,7 +280,17 @@ export function AgentView() {
             <article className={`agent-message ${message.role}`} key={message.id}>
               <div className="message-author">{message.role === "user" ? "你" : "澄"}</div>
               <div className="message-body">
-                {message.role === "assistant" ? (
+                {message.role === "user" && editing?.id === message.id ? (
+                  <div className="agent-message-editor">
+                    <textarea
+                      value={editing.content}
+                      onChange={(event) => setEditing({ ...editing, content: event.target.value })}
+                      rows={3}
+                      autoFocus
+                    />
+                    <div><button onClick={() => setEditing(null)}>取消</button><button onClick={() => void saveEditedMessage()} disabled={!editing.content.trim() || busy}>保存并重新执行</button></div>
+                  </div>
+                ) : message.role === "assistant" ? (
                   <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
                     a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
                     img: () => null,
@@ -172,10 +303,16 @@ export function AgentView() {
                     ))}
                   </div>
                 ) : null}
+                {editing?.id !== message.id && message.role === "user" && message.id === lastUserMessageId && !message.id.startsWith("pending-") && (
+                  <div className="agent-message-actions">
+                    <button onClick={() => void retryMessage(message.id)} disabled={busy} title="按当前消息内容重新执行">↻ 重试</button>
+                    <button onClick={() => setEditing({ id: message.id, content: message.content })} disabled={busy} title="修改消息后重新执行">✎ 修改</button>
+                  </div>
+                )}
               </div>
             </article>
           ))}
-          {busy && <article className="agent-message assistant thinking"><div className="message-author">澄</div><div className="message-body"><span /><span /><span /><small>正在检索资料并分析…</small></div></article>}
+          {busy && <LiveAgentMessage live={live} />}
           <div ref={messagesEnd} />
         </div>
 
@@ -203,6 +340,74 @@ export function AgentView() {
       <ReportPreview report={active?.active_report ?? null} />
     </div>
   );
+}
+
+function LiveAgentMessage({ live }: { live: LiveAgentState | null }) {
+  const state = live ?? { content: "", statuses: ["正在连接智能报告助手"], steps: [] };
+  return (
+    <article className="agent-message assistant live-response">
+      <div className="message-author">澄</div>
+      <div className="message-body">
+        <div className="agent-live-progress">
+          <div className="agent-live-title"><span className="live-pulse" />分析进度</div>
+          <div className="agent-live-statuses">
+            {state.statuses.map((status, index) => (
+              <div className={index === state.statuses.length - 1 ? "current" : ""} key={`${status}-${index}`}>
+                <i>{index === state.statuses.length - 1 ? "…" : "✓"}</i><span>{status}</span>
+              </div>
+            ))}
+          </div>
+          {state.steps.length > 0 && (
+            <div className="agent-live-tools">
+              {state.steps.map((step) => (
+                <div className={`agent-live-tool ${step.status}`} key={step.callId}>
+                  <i>{step.status === "running" ? "↻" : step.status === "done" ? "✓" : "!"}</i>
+                  <div>
+                    <b>{step.label}<code>{step.name}</code></b>
+                    {Object.keys(step.input).length > 0 && <small>{formatToolInput(step.input)}</small>}
+                    {step.summary && <small>{step.summary}</small>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        {state.content ? (
+          <div className="agent-live-content">
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
+              a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+              img: () => null,
+            }}>{state.content}</ReactMarkdown>
+            <span className="stream-caret" />
+          </div>
+        ) : <div className="agent-live-wait"><span /><span /><span /></div>}
+      </div>
+    </article>
+  );
+}
+
+function formatToolInput(input: Record<string, unknown>) {
+  const labels: Record<string, string> = {
+    groupIds: "分组",
+    sourceIds: "公众号",
+    name: "名称",
+    publishedAfter: "开始",
+    publishedBefore: "结束",
+    keyword: "关键词",
+    limit: "上限",
+    articleId: "文章",
+    reportId: "报告",
+    title: "标题",
+    reportType: "类型",
+    documentIds: "引用文章",
+    editInstruction: "修改要求",
+  };
+  return Object.entries(input).map(([key, value]) => {
+    const display = Array.isArray(value)
+      ? (key === "documentIds" ? `${value.length} 篇` : value.join("、"))
+      : String(value);
+    return `${labels[key] ?? key}：${display}`;
+  }).join(" · ");
 }
 
 function ReportPreview({ report }: { report: Report | null }) {
@@ -241,5 +446,23 @@ function ReportPreview({ report }: { report: Report | null }) {
 }
 
 function visibleMessages(messages: AgentMessage[]) {
-  return messages.filter((message) => message.role !== "tool" && Boolean(message.content.trim()));
+  return messages.filter((message) => message.role !== "tool"
+    && Boolean(message.content.trim())
+    && !(message.role === "assistant" && message.metadata?.tool_calls?.length));
+}
+
+function rewindConversation(
+  conversation: AgentConversation | null,
+  userMessageId: string,
+  replacementContent?: string,
+) {
+  if (!conversation) return conversation;
+  const messageIndex = conversation.messages.findIndex((message) => message.id === userMessageId);
+  if (messageIndex < 0) return conversation;
+  const messages = conversation.messages.slice(0, messageIndex + 1).map((message) =>
+    message.id === userMessageId && replacementContent !== undefined
+      ? { ...message, content: replacementContent }
+      : message,
+  );
+  return { ...conversation, messages };
 }

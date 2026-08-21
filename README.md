@@ -15,6 +15,8 @@
 - OpenAI-compatible LLM 网页配置、连通测试和加密存储；
 - 独立多轮对话式分析 Agent，可按分组、公众号、关键词和任意时间段检索文章，并按定制要求生成日报、周报和专题报告；
 - Agent 可在后续对话中读取原报告并调用编辑工具微调，版本自动留存；报告以 Markdown 预览并支持 `.md` 下载；
+- 最近一条用户消息支持重试或原地修改后重新执行；重试始终基于当前保存的用户消息，操作会清理该轮旧回复与工具轨迹，但不会删除已经归档的报告或报告版本；
+- Agent 回答采用流式输出，实时展示分析阶段、工具名称、安全参数摘要与执行结果，并逐段呈现最终回答；模型隐藏思维链不会输出；
 - API 内部 `ReportsModule` 通过稳定的 `DocumentsService` 读取文章，支持日报/周报/月报手动生成、定时计划和报告归档；
 - SMTP 邮件和通用 JSON Webhook 投递；
 - WeRSS、PostgreSQL、API、Web 一键 Docker Compose 部署。
@@ -61,7 +63,7 @@ docker compose up -d --build
 4. 配置一个 OpenAI-compatible LLM 并执行测试；
 5. 在「公众号管理」创建分组、搜索并添加公众号；首次采集由 WeRSS 后台执行，页面会显示“采集中”并自动刷新状态；
 6. 在「公众号时间线」选择来源查看最近文章与大模型摘要；
-7. 在「分析 Agent」中通过多轮对话生成、微调并下载报告；也可在「报告中心」使用固定模板生成报告或创建邮件/Webhook 定时计划。
+7. 在「智能报告助手」中通过多轮对话生成、微调并下载报告；也可在「报告中心」使用固定模板生成报告或创建邮件/Webhook 定时计划。
 
 > WeRSS 镜像固定到经过验证的 GHCR 多架构摘要（上游未发布与 GitHub Release 同名的容器标签）。其自身全局定时任务默认关闭，由本系统按 Source 独立调度。`THREADS=1`、`MAX_PAGE=1` 仅用于平滑 MVP 负载，不代表能够规避平台限制。遇到授权失效或限频时系统会停止/退避并显示告警。
 
@@ -138,6 +140,9 @@ MVP 按设计文档的规模假设不引入 Redis/Kafka，PostgreSQL 同时承�
 | `GET/POST /v1/agent/conversations` | 查询或创建 Agent 多轮会话 |
 | `GET/DELETE /v1/agent/conversations/:id` | 读取或删除 Agent 会话 |
 | `POST /v1/agent/conversations/:id/messages` | 发送消息并执行文章检索、报告生成或报告编辑工具 |
+| `POST /v1/agent/conversations/:id/messages/stream` | 以 NDJSON 流返回分析进度、工具调用和回答增量 |
+| `POST /v1/agent/conversations/:id/messages/:messageId/retry` | 重试指定轮次并重新执行 Agent 工具链 |
+| `PATCH /v1/agent/conversations/:id/messages/:messageId` | 修改用户消息并从该轮重新执行 |
 | `POST /v1/reports/generate` | 手动生成日报/周报/月报 |
 | `PATCH /v1/reports/:id` | 保存报告的新 Markdown 版本 |
 | `GET /v1/reports/:id/versions` | 查询报告编辑版本 |
