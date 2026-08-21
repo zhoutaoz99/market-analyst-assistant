@@ -11,5 +11,6 @@ import { ReportsService } from "./reports.service";
   imports: [DocumentsModule, SettingsModule, LlmModule],
   controllers: [ReportsController],
   providers: [DeliveryService, ReportsService, ReportsScheduler],
+  exports: [ReportsService],
 })
 export class ReportsModule {}

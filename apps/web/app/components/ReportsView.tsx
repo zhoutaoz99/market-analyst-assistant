@@ -108,6 +108,16 @@ export function ReportsView() {
       ? current[field].filter((item) => item !== value) : [...current[field], value] }));
   }
 
+  function downloadReport(report: Report) {
+    const blob = new Blob([report.content_markdown], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${report.title.replace(/[\\/:*?"<>|]/g, "-")}.md`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="page-stack">
       <section className="section-intro report-intro">
@@ -166,6 +176,7 @@ export function ReportsView() {
             <p className="eyebrow">{reportKickers[selected.report_type]}</p>
             <h2>{selected.title}</h2>
             <div className="drawer-meta"><span>{selected.document_count} 篇文章</span><span>{selected.source_count} 个来源</span><span>{selected.model ?? "—"}</span></div>
+            <div className="report-drawer-actions"><button className="secondary" onClick={() => downloadReport(selected)}>↓ 下载 Markdown</button></div>
             {selected.error && <div className="notice error">{selected.error}</div>}
             <div className="article-markdown report-content">
               <ReactMarkdown

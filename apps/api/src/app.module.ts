@@ -9,6 +9,7 @@ import { IngestionModule } from "./ingestion/ingestion.module";
 import { DashboardModule } from "./dashboard/dashboard.module";
 import { HealthController } from "./health.controller";
 import { ReportsModule } from "./reports/reports.module";
+import { AgentModule } from "./agent/agent.module";
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { ReportsModule } from "./reports/reports.module";
     IngestionModule,
     DashboardModule,
     ReportsModule,
+    AgentModule,
   ],
   controllers: [HealthController],
 })

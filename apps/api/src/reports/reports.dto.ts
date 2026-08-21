@@ -24,3 +24,9 @@ export class GenerateReportDto {
   @IsOptional() @IsArray() @IsIn(["email", "webhook"], { each: true }) channels?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) recipients?: string[];
 }
+
+export class UpdateReportContentDto {
+  @IsOptional() @IsString() title?: string;
+  @IsString() contentMarkdown!: string;
+  @IsOptional() @IsString() editInstruction?: string;
+}

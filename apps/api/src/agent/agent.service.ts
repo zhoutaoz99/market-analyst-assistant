@@ -1,0 +1,232 @@
+import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
+import { createId } from "../common/id";
+import { PostgresService } from "../data/postgres.service";
+import { LlmChatMessage, LlmService, LlmToolCall } from "../llm/llm.service";
+import { ReportsService } from "../reports/reports.service";
+import { AgentToolsService } from "./agent-tools.service";
+
+export interface StoredMessage {
+  id: string;
+  role: "user" | "assistant" | "tool";
+  content: string;
+  tool_name?: string;
+  tool_call_id?: string;
+  metadata: { tool_calls?: LlmToolCall[]; report_id?: string; tool_events?: ToolEvent[] };
+  created_at: string;
+}
+
+interface ToolEvent { name: string; ok: boolean; label: string }
+
+const SYSTEM_PROMPT = `你是“澄明”市场情报分析 Agent。当前日期与时间会由系统另行提供。
+你只能依据工具查到的数据库内容陈述事实，不得编造文章、数字或来源。
+
+工作规则：
+1. 用户提到分组或公众号名称时，先用 list_groups/list_sources 解析为 ID；不得猜 ID。
+2. 用户要求日报、周报或定制报告时，必须先用 search_articles 按准确范围检索，然后生成完整 Markdown，并调用 create_report 保存。日报默认当天 00:00 至当前时间，周报默认本周一 00:00 至当前时间；若用户明确日期则以用户要求为准。没有文章也要如实说明。
+3. 报告需包含标题、统计口径、核心摘要、主题/公司与行业动态、关键信号、风险与不确定性、后续跟踪、文章索引。重要结论附 Markdown 来源链接，并清楚区分事实与判断。
+4. 用户要求编辑或微调报告时，先用 get_report 读取原稿；若目标不明确可用 list_reports 定位。保留未要求修改的部分，完成后必须调用 update_report 保存新版本。
+5. create_report/update_report 的 contentMarkdown 必须是完整正文，不能是补丁。最终答复简洁说明已完成，并告知可以在右侧预览和下载、通过继续对话微调。
+6. 普通检索问答可直接回答，但要附来源链接。工具报错时解释可执行的下一步。`;
+
+@Injectable()
+export class AgentService {
+  private readonly activeConversations = new Set<string>();
+
+  constructor(
+    private readonly db: PostgresService,
+    private readonly llm: LlmService,
+    private readonly tools: AgentToolsService,
+    private readonly reports: ReportsService,
+  ) {}
+
+  async listConversations() {
+    const result = await this.db.query(
+      `SELECT c.id,c.title,c.created_at,c.updated_at,
+              count(m.id)::int AS message_count,
+              (SELECT left(m2.content,100) FROM agent_messages m2
+               WHERE m2.conversation_id=c.id AND m2.role IN ('user','assistant')
+               ORDER BY m2.message_order DESC LIMIT 1) AS last_message
+       FROM agent_conversations c LEFT JOIN agent_messages m ON m.conversation_id=c.id
+       GROUP BY c.id ORDER BY c.updated_at DESC LIMIT 100`,
+    );
+    return { items: result.rows };
+  }
+
+  async createConversation(title?: string) {
+    const id = createId("chat");
+    const result = await this.db.query(
+      `INSERT INTO agent_conversations(id,title) VALUES($1,$2) RETURNING *`,
+      [id, title?.trim().slice(0, 120) || "新对话"],
+    );
+    return { ...result.rows[0], messages: [], active_report: null };
+  }
+
+  async getConversation(id: string) {
+    const conversation = await this.db.query(
+      "SELECT * FROM agent_conversations WHERE id=$1",
+      [id],
+    );
+    if (!conversation.rowCount) throw new NotFoundException("对话不存在");
+    const messages = await this.db.query<StoredMessage>(
+      `SELECT id,role,content,tool_name,tool_call_id,metadata,created_at
+       FROM agent_messages WHERE conversation_id=$1 ORDER BY message_order`,
+      [id],
+    );
+    const reportId = [...messages.rows].reverse().find((message) => message.metadata?.report_id)?.metadata.report_id;
+    let activeReport = null;
+    if (reportId) {
+      try { activeReport = await this.reports.getReport(reportId); } catch { activeReport = null; }
+    }
+    return { ...conversation.rows[0], messages: messages.rows, active_report: activeReport };
+  }
+
+  async deleteConversation(id: string) {
+    const result = await this.db.query("DELETE FROM agent_conversations WHERE id=$1 RETURNING id", [id]);
+    if (!result.rowCount) throw new NotFoundException("对话不存在");
+    return { deleted: true };
+  }
+
+  async sendMessage(conversationId: string, content: string) {
+    if (this.activeConversations.has(conversationId)) throw new ConflictException("该对话正在生成回复，请稍候");
+    this.activeConversations.add(conversationId);
+    try {
+      return await this.run(conversationId, content.trim());
+    } finally {
+      this.activeConversations.delete(conversationId);
+    }
+  }
+
+  private async run(conversationId: string, content: string) {
+    const before = await this.getConversation(conversationId);
+    const isFirstMessage = !before.messages.some((message) => message.role === "user");
+    await this.insertMessage(conversationId, "user", content);
+    if (isFirstMessage) {
+      await this.db.query(
+        "UPDATE agent_conversations SET title=$2,updated_at=now() WHERE id=$1",
+        [conversationId, content.replace(/\s+/g, " ").slice(0, 42)],
+      );
+    }
+
+    const stored = await this.db.query<StoredMessage>(
+      `SELECT id,role,content,tool_name,tool_call_id,metadata,created_at FROM (
+         SELECT * FROM agent_messages WHERE conversation_id=$1 ORDER BY message_order DESC LIMIT 80
+       ) recent ORDER BY message_order`,
+      [conversationId],
+    );
+    const messages: LlmChatMessage[] = [
+      { role: "system", content: `${SYSTEM_PROMPT}\n当前时间（Asia/Shanghai）：${currentTime()}` },
+      ...stored.rows.map((message) => this.toLlmMessage(message)),
+    ];
+    let activeReportId: string | undefined;
+    const toolEvents: ToolEvent[] = [];
+    let model = "";
+
+    for (let turn = 0; turn < 8; turn += 1) {
+      const completion = await this.llm.chat(messages, this.tools.definitions);
+      model = completion.model;
+      if (!completion.toolCalls.length) {
+        const answer = completion.content || "已完成。";
+        await this.insertMessage(conversationId, "assistant", answer, {
+          report_id: activeReportId,
+          tool_events: toolEvents,
+          model,
+        });
+        await this.db.query("UPDATE agent_conversations SET updated_at=now() WHERE id=$1", [conversationId]);
+        return this.getConversation(conversationId);
+      }
+
+      const assistantMessage: LlmChatMessage = {
+        role: "assistant",
+        content: completion.content,
+        tool_calls: completion.toolCalls,
+      };
+      messages.push(assistantMessage);
+      await this.insertMessage(conversationId, "assistant", completion.content ?? "", {
+        tool_calls: completion.toolCalls,
+      });
+
+      for (const call of completion.toolCalls) {
+        let result: unknown;
+        let ok = true;
+        try {
+          const args = parseArguments(call.function.arguments);
+          result = await this.tools.execute(call.function.name, args, completion.model);
+          const candidate = result as { id?: string; report_id?: string };
+          if (call.function.name === "create_report" || call.function.name === "update_report") {
+            activeReportId = candidate.id ?? candidate.report_id;
+          }
+        } catch (error) {
+          ok = false;
+          result = { error: error instanceof Error ? error.message : String(error) };
+        }
+        const toolContent = JSON.stringify(result);
+        const event = { name: call.function.name, ok, label: toolLabel(call.function.name) };
+        toolEvents.push(event);
+        messages.push({ role: "tool", content: toolContent, tool_call_id: call.id, name: call.function.name });
+        await this.insertMessage(conversationId, "tool", toolContent, {}, call.function.name, call.id);
+      }
+    }
+
+    const answer = "这次任务需要的工具步骤过多，已安全停止。请缩小文章范围或拆分要求后重试。";
+    await this.insertMessage(conversationId, "assistant", answer, { tool_events: toolEvents, model });
+    throw new ServiceUnavailableException(answer);
+  }
+
+  private toLlmMessage(message: StoredMessage): LlmChatMessage {
+    if (message.role === "tool") {
+      return { role: "tool", content: message.content, name: message.tool_name, tool_call_id: message.tool_call_id };
+    }
+    if (message.role === "assistant" && message.metadata?.tool_calls?.length) {
+      return { role: "assistant", content: message.content || null, tool_calls: message.metadata.tool_calls };
+    }
+    return { role: message.role, content: message.content };
+  }
+
+  private async insertMessage(
+    conversationId: string,
+    role: StoredMessage["role"],
+    content: string,
+    metadata: Record<string, unknown> = {},
+    toolName?: string,
+    toolCallId?: string,
+  ) {
+    await this.db.query(
+      `INSERT INTO agent_messages(id,conversation_id,role,content,tool_name,tool_call_id,metadata)
+       VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)`,
+      [createId("msg"), conversationId, role, content, toolName ?? null, toolCallId ?? null,
+        JSON.stringify(metadata)],
+    );
+  }
+}
+
+function parseArguments(value: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(value || "{}");
+    if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error();
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new Error("工具参数不是有效的 JSON 对象");
+  }
+}
+
+function toolLabel(name: string) {
+  const labels: Record<string, string> = {
+    list_groups: "查询分组",
+    list_sources: "查询公众号",
+    search_articles: "检索文章",
+    get_article: "读取文章",
+    list_reports: "查询报告",
+    get_report: "读取报告",
+    create_report: "保存报告",
+    update_report: "更新报告",
+  };
+  return labels[name] ?? name;
+}
+
+function currentTime() {
+  return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    dateStyle: "full",
+    timeStyle: "long",
+  }).format(new Date());
+}

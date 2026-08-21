@@ -13,6 +13,8 @@
 - 独立采集游标、错峰轮询、错误分类与退避；
 - `document.created` / `document.updated` Outbox；
 - OpenAI-compatible LLM 网页配置、连通测试和加密存储；
+- 独立多轮对话式分析 Agent，可按分组、公众号、关键词和任意时间段检索文章，并按定制要求生成日报、周报和专题报告；
+- Agent 可在后续对话中读取原报告并调用编辑工具微调，版本自动留存；报告以 Markdown 预览并支持 `.md` 下载；
 - API 内部 `ReportsModule` 通过稳定的 `DocumentsService` 读取文章，支持日报/周报/月报手动生成、定时计划和报告归档；
 - SMTP 邮件和通用 JSON Webhook 投递；
 - WeRSS、PostgreSQL、API、Web 一键 Docker Compose 部署。
@@ -59,7 +61,7 @@ docker compose up -d --build
 4. 配置一个 OpenAI-compatible LLM 并执行测试；
 5. 在「公众号管理」创建分组、搜索并添加公众号；首次采集由 WeRSS 后台执行，页面会显示“采集中”并自动刷新状态；
 6. 在「公众号时间线」选择来源查看最近文章与大模型摘要；
-7. 在「报告中心」生成日报、周报或月报，或创建邮件/Webhook 定时计划。
+7. 在「分析 Agent」中通过多轮对话生成、微调并下载报告；也可在「报告中心」使用固定模板生成报告或创建邮件/Webhook 定时计划。
 
 > WeRSS 镜像固定到经过验证的 GHCR 多架构摘要（上游未发布与 GitHub Release 同名的容器标签）。其自身全局定时任务默认关闭，由本系统按 Source 独立调度。`THREADS=1`、`MAX_PAGE=1` 仅用于平滑 MVP 负载，不代表能够规避平台限制。遇到授权失效或限频时系统会停止/退避并显示告警。
 
@@ -133,7 +135,12 @@ MVP 按设计文档的规模假设不引入 Redis/Kafka，PostgreSQL 同时承�
 | `POST /v1/documents/import` | 按公众号文章 URL 抓取并幂等导入，请求体为 `{"url":"https://mp.weixin.qq.com/s/xxxx"}` |
 | `GET /v1/events` | Document Outbox 事件 |
 | `GET/PUT /v1/settings/*` | Provider、LLM、投递配置 |
+| `GET/POST /v1/agent/conversations` | 查询或创建 Agent 多轮会话 |
+| `GET/DELETE /v1/agent/conversations/:id` | 读取或删除 Agent 会话 |
+| `POST /v1/agent/conversations/:id/messages` | 发送消息并执行文章检索、报告生成或报告编辑工具 |
 | `POST /v1/reports/generate` | 手动生成日报/周报/月报 |
+| `PATCH /v1/reports/:id` | 保存报告的新 Markdown 版本 |
+| `GET /v1/reports/:id/versions` | 查询报告编辑版本 |
 | `GET/POST /v1/report-schedules` | 定时报告计划 |
 
 ## 安全与合规

@@ -9,11 +9,13 @@ import { ArticlesView } from "./components/ArticlesView";
 import { TimelineView } from "./components/TimelineView";
 import { ReportsView } from "./components/ReportsView";
 import { SettingsView } from "./components/SettingsView";
+import { AgentView } from "./components/AgentView";
 
-export type ViewName = "dashboard" | "sources" | "timeline" | "articles" | "reports" | "settings";
+export type ViewName = "dashboard" | "agent" | "sources" | "timeline" | "articles" | "reports" | "settings";
 
 const navigation: Array<{ id: ViewName; label: string; icon: string }> = [
   { id: "dashboard", label: "情报总览", icon: "⌁" },
+  { id: "agent", label: "分析 Agent", icon: "✣" },
   { id: "sources", label: "公众号管理", icon: "◫" },
   { id: "timeline", label: "公众号时间线", icon: "⌇" },
   { id: "articles", label: "文章资料库", icon: "◩" },
@@ -92,6 +94,7 @@ export default function ConsolePage() {
         </header>
         <div className="content">
           {view === "dashboard" && <DashboardView onNavigate={navigate} />}
+          {view === "agent" && <AgentView />}
           {view === "sources" && <SourcesView onOpenTimeline={openTimeline} />}
           {view === "timeline" && <TimelineView initialSourceId={timelineSourceId} onSourceChange={changeTimelineSource} />}
           {view === "articles" && <ArticlesView />}

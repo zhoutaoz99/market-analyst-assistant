@@ -246,6 +246,44 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         delivered_at TIMESTAMPTZ
       );
+
+      CREATE TABLE IF NOT EXISTS report_versions (
+        id VARCHAR(40) PRIMARY KEY,
+        report_id VARCHAR(40) NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        content_markdown TEXT NOT NULL,
+        edit_source VARCHAR(24) NOT NULL DEFAULT 'manual',
+        edit_instruction TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE(report_id, version)
+      );
+      CREATE INDEX IF NOT EXISTS ix_report_versions_report
+        ON report_versions(report_id, version DESC);
+
+      CREATE TABLE IF NOT EXISTS agent_conversations (
+        id VARCHAR(40) PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '新对话',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS ix_agent_conversations_updated
+        ON agent_conversations(updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS agent_messages (
+        id VARCHAR(40) PRIMARY KEY,
+        message_order BIGSERIAL UNIQUE,
+        conversation_id VARCHAR(40) NOT NULL REFERENCES agent_conversations(id) ON DELETE CASCADE,
+        role VARCHAR(16) NOT NULL CHECK (role IN ('user', 'assistant', 'tool')),
+        content TEXT NOT NULL DEFAULT '',
+        tool_name VARCHAR(64),
+        tool_call_id VARCHAR(128),
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS message_order BIGSERIAL;
+      CREATE INDEX IF NOT EXISTS ix_agent_messages_conversation
+        ON agent_messages(conversation_id, message_order);
     `);
     this.logger.log("PostgreSQL schema is ready");
   }

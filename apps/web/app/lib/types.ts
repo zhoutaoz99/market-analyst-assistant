@@ -65,8 +65,43 @@ export interface Report {
   source_count: number;
   model?: string;
   created_at: string;
+  updated_at?: string;
   sent_at?: string;
   error?: string;
+}
+
+export interface AgentToolEvent {
+  name: string;
+  ok: boolean;
+  label: string;
+}
+
+export interface AgentMessage {
+  id: string;
+  role: "user" | "assistant" | "tool";
+  content: string;
+  tool_name?: string;
+  created_at: string;
+  metadata?: {
+    report_id?: string;
+    tool_events?: AgentToolEvent[];
+    tool_calls?: unknown[];
+    model?: string;
+  };
+}
+
+export interface AgentConversationSummary {
+  id: string;
+  title: string;
+  message_count: number;
+  last_message?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentConversation extends AgentConversationSummary {
+  messages: AgentMessage[];
+  active_report: Report | null;
 }
 
 export interface ReportSchedule {

@@ -6,7 +6,12 @@ import { DocumentsService } from "../documents/documents.service";
 import { SettingsService } from "../settings/settings.service";
 import { DeliveryService } from "./delivery.service";
 import { LlmService } from "./llm.service";
-import { CreateReportScheduleDto, GenerateReportDto, UpdateReportScheduleDto } from "./reports.dto";
+import {
+  CreateReportScheduleDto,
+  GenerateReportDto,
+  UpdateReportContentDto,
+  UpdateReportScheduleDto,
+} from "./reports.dto";
 import { REPORT_PERIOD_UNITS, REPORT_TYPE_LABELS, ReportType } from "./reports.types";
 
 interface GenerateOptions {
@@ -92,6 +97,100 @@ export class ReportsService {
     );
     if (!result.rowCount) throw new NotFoundException("报告不存在");
     return result.rows[0];
+  }
+
+  async createAgentReport(input: {
+    title: string;
+    reportType: ReportType;
+    contentMarkdown: string;
+    documentIds?: string[];
+    model?: string;
+  }) {
+    const title = input.title.trim().slice(0, 300);
+    const content = input.contentMarkdown.trim();
+    if (!title || !content) throw new ConflictException("报告标题和正文不能为空");
+    const documentIds = [...new Set(input.documentIds ?? [])].slice(0, 100);
+    let documentCount = 0;
+    let sourceCount = 0;
+    if (documentIds.length) {
+      const counts = await this.db.query<{ document_count: number; source_count: number }>(
+        `SELECT count(d.id)::int AS document_count, count(DISTINCT d.source_id)::int AS source_count
+         FROM documents d WHERE d.id=ANY($1::varchar[])`,
+        [documentIds],
+      );
+      documentCount = Number(counts.rows[0]?.document_count ?? 0);
+      sourceCount = Number(counts.rows[0]?.source_count ?? 0);
+    }
+    const reportId = createId("rpt");
+    await this.db.transaction(async (client) => {
+      await client.query(
+        `INSERT INTO reports(id,report_type,period_key,title,content_markdown,source_count,
+           document_count,status,model,generated_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,'generated',$8,now())`,
+        [reportId, input.reportType, `agent:${new Date().toISOString()}:${reportId}`, title,
+          content, sourceCount, documentCount, input.model ?? null],
+      );
+      await client.query(
+        `INSERT INTO report_versions(id,report_id,version,title,content_markdown,edit_source)
+         VALUES($1,$2,1,$3,$4,'agent')`,
+        [createId("rv"), reportId, title, content],
+      );
+    });
+    return this.getReport(reportId);
+  }
+
+  async updateReport(
+    id: string,
+    dto: UpdateReportContentDto,
+    editSource: "manual" | "agent" = "manual",
+  ) {
+    const content = dto.contentMarkdown.trim();
+    if (!content) throw new ConflictException("报告正文不能为空");
+    await this.db.transaction(async (client) => {
+      const current = await client.query<{ title: string; content_markdown: string }>(
+        "SELECT title,content_markdown FROM reports WHERE id=$1 FOR UPDATE",
+        [id],
+      );
+      if (!current.rowCount) throw new NotFoundException("报告不存在");
+      const nextTitle = dto.title?.trim().slice(0, 300) || current.rows[0].title;
+      const version = await client.query<{ next_version: number }>(
+        `SELECT COALESCE(max(version),0)::int + 1 AS next_version
+         FROM report_versions WHERE report_id=$1`,
+        [id],
+      );
+      const nextVersion = Number(version.rows[0]?.next_version ?? 1);
+      if (nextVersion === 1) {
+        await client.query(
+          `INSERT INTO report_versions(id,report_id,version,title,content_markdown,edit_source)
+           VALUES($1,$2,1,$3,$4,'generated')`,
+          [createId("rv"), id, current.rows[0].title, current.rows[0].content_markdown],
+        );
+      }
+      const savedVersion = nextVersion === 1 ? 2 : nextVersion;
+      await client.query(
+        `INSERT INTO report_versions(
+           id,report_id,version,title,content_markdown,edit_source,edit_instruction
+         ) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+        [createId("rv"), id, savedVersion, nextTitle, content, editSource,
+          dto.editInstruction?.trim() || null],
+      );
+      await client.query(
+        `UPDATE reports SET title=$2,content_markdown=$3,status='generated',error=NULL,
+           updated_at=now() WHERE id=$1`,
+        [id, nextTitle, content],
+      );
+    });
+    return this.getReport(id);
+  }
+
+  async listVersions(id: string) {
+    await this.getReport(id);
+    const result = await this.db.query(
+      `SELECT id,report_id,version,title,content_markdown,edit_source,edit_instruction,created_at
+       FROM report_versions WHERE report_id=$1 ORDER BY version DESC`,
+      [id],
+    );
+    return { items: result.rows };
   }
 
   generateManual(dto: GenerateReportDto) {

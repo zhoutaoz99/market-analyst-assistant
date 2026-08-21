@@ -1,6 +1,11 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from "@nestjs/common";
 import { LlmService } from "./llm.service";
-import { CreateReportScheduleDto, GenerateReportDto, UpdateReportScheduleDto } from "./reports.dto";
+import {
+  CreateReportScheduleDto,
+  GenerateReportDto,
+  UpdateReportContentDto,
+  UpdateReportScheduleDto,
+} from "./reports.dto";
 import { ReportsService } from "./reports.service";
 
 @Controller()
@@ -26,6 +31,14 @@ export class ReportsController {
 
   @Get("reports/:id")
   get(@Param("id") id: string) { return this.reports.getReport(id); }
+
+  @Patch("reports/:id")
+  update(@Param("id") id: string, @Body() dto: UpdateReportContentDto) {
+    return this.reports.updateReport(id, dto, "manual");
+  }
+
+  @Get("reports/:id/versions")
+  versions(@Param("id") id: string) { return this.reports.listVersions(id); }
 
   @Post("reports/generate")
   generate(@Body() dto: GenerateReportDto) { return this.reports.generateManual(dto); }
