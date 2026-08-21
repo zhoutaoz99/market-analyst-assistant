@@ -35,9 +35,9 @@ button { cursor: pointer; }
 .brand small { display: block; margin-top: 2px; color: #91aaa4; font: 9px/1.2 Arial; letter-spacing: .16em; text-transform: uppercase; }
 .sidebar nav { position: relative; z-index: 1; flex: 1; }
 .nav-caption { margin: 0 12px 10px; color: #69847e; font-size: 10px; letter-spacing: .18em; }
-.sidebar nav button { width: 100%; border: 0; border-radius: 9px; padding: 12px 13px; margin: 3px 0; display: flex; align-items: center; gap: 13px; color: #a8bcb7; background: transparent; text-align: left; transition: .2s; }
-.sidebar nav button:hover { color: white; background: rgba(255,255,255,.06); }
-.sidebar nav button.active { color: white; background: rgba(34, 152, 127, .19); box-shadow: inset 2px 0 #52c6aa; }
+.sidebar nav a { width: 100%; border: 0; border-radius: 9px; padding: 12px 13px; margin: 3px 0; display: flex; align-items: center; gap: 13px; color: #a8bcb7; background: transparent; text-align: left; text-decoration: none; transition: .2s; }
+.sidebar nav a:hover { color: white; background: rgba(255,255,255,.06); }
+.sidebar nav a.active { color: white; background: rgba(34, 152, 127, .19); box-shadow: inset 2px 0 #52c6aa; }
 .nav-icon { width: 23px; font-size: 20px; color: #76ad9f; text-align: center; }
 .sidebar-foot { position: relative; z-index: 1; margin: 10px 7px 0; padding: 17px; border: 1px solid rgba(255,255,255,.08); border-radius: 10px; background: rgba(255,255,255,.035); }
 .sidebar-foot .pulse { font-size: 12px; color: #bad0ca; }

@@ -1,6 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { DashboardView } from "./components/DashboardView";
 import { SourcesView } from "./components/SourcesView";
 import { ArticlesView } from "./components/ArticlesView";
@@ -19,11 +21,37 @@ const navigation: Array<{ id: ViewName; label: string; icon: string }> = [
   { id: "settings", label: "系统配置", icon: "⚙" },
 ];
 
+function isViewName(value: string): value is ViewName {
+  return navigation.some((item) => item.id === value);
+}
+
 export default function ConsolePage() {
-  const [view, setView] = useState<ViewName>("dashboard");
+  const pathname = usePathname();
+  const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
   const [timelineSourceId, setTimelineSourceId] = useState("");
+  const pathView = pathname.split("/").filter(Boolean)[0] ?? "dashboard";
+  const view: ViewName = isViewName(pathView) ? pathView : "dashboard";
   const current = navigation.find((item) => item.id === view)!;
+
+  useEffect(() => {
+    if (view !== "timeline") return;
+    setTimelineSourceId(new URLSearchParams(window.location.search).get("source") ?? "");
+  }, [pathname, view]);
+
+  function navigate(nextView: ViewName) {
+    router.push(`/${nextView}`);
+  }
+
+  function openTimeline(sourceId: string) {
+    setTimelineSourceId(sourceId);
+    router.push(`/timeline?source=${encodeURIComponent(sourceId)}`);
+  }
+
+  function changeTimelineSource(sourceId: string) {
+    setTimelineSourceId(sourceId);
+    window.history.replaceState(null, "", `/timeline?source=${encodeURIComponent(sourceId)}`);
+  }
 
   return (
     <div className="app-shell">
@@ -35,13 +63,14 @@ export default function ConsolePage() {
         <nav>
           <p className="nav-caption">工作台</p>
           {navigation.map((item) => (
-            <button
+            <Link
               key={item.id}
+              href={`/${item.id}`}
               className={view === item.id ? "active" : ""}
-              onClick={() => { setView(item.id); setMenuOpen(false); }}
+              onClick={() => setMenuOpen(false)}
             >
               <span className="nav-icon">{item.icon}</span>{item.label}
-            </button>
+            </Link>
           ))}
         </nav>
         <div className="sidebar-foot">
@@ -62,9 +91,9 @@ export default function ConsolePage() {
           </div>
         </header>
         <div className="content">
-          {view === "dashboard" && <DashboardView onNavigate={setView} />}
-          {view === "sources" && <SourcesView onOpenTimeline={(sourceId) => { setTimelineSourceId(sourceId); setView("timeline"); }} />}
-          {view === "timeline" && <TimelineView initialSourceId={timelineSourceId} onSourceChange={setTimelineSourceId} />}
+          {view === "dashboard" && <DashboardView onNavigate={navigate} />}
+          {view === "sources" && <SourcesView onOpenTimeline={openTimeline} />}
+          {view === "timeline" && <TimelineView initialSourceId={timelineSourceId} onSourceChange={changeTimelineSource} />}
           {view === "articles" && <ArticlesView />}
           {view === "reports" && <ReportsView />}
           {view === "settings" && <SettingsView />}
