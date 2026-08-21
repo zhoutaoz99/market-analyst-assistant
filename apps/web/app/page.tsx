@@ -35,6 +35,9 @@ export default function ConsolePage() {
   const pathView = pathname.split("/").filter(Boolean)[0] ?? "dashboard";
   const view: ViewName = isViewName(pathView) ? pathView : "dashboard";
   const current = navigation.find((item) => item.id === view)!;
+  const workspaceClass = view === "agent"
+    ? "agent-workspace"
+    : view === "dashboard" ? "dashboard-workspace" : "";
 
   useEffect(() => {
     if (view !== "timeline") return;
@@ -81,7 +84,7 @@ export default function ConsolePage() {
         </div>
       </aside>
 
-      <main className={`workspace ${view === "agent" ? "agent-workspace" : ""}`}>
+      <main className={`workspace ${workspaceClass}`}>
         <header className="topbar">
           <button className="menu-button" onClick={() => setMenuOpen((value) => !value)}>☰</button>
           <div>

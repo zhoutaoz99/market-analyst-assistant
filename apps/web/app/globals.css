@@ -103,6 +103,28 @@ button:disabled { cursor: wait; opacity: .55; transform: none !important; }
 .alert-strip span { flex: 1; color: #876d59; }
 .alert-strip button { border: 0; color: #986a45; background: transparent; font-weight: 600; }
 
+.workspace.dashboard-workspace { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+.dashboard-workspace .content { height: calc(100vh - 90px); height: calc(100dvh - 90px); padding-top: 18px; padding-bottom: 18px; overflow: hidden; }
+.dashboard-workspace .page-stack { height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+
+@media (min-width: 1060px) and (min-height: 720px) {
+  .dashboard-workspace .page-stack { display: grid; grid-template-rows: minmax(155px, 1fr) minmax(105px, .65fr) minmax(220px, 1.25fr) auto; gap: 14px; overflow: hidden; }
+  .dashboard-workspace .welcome-panel { min-height: 0; padding: 24px 32px; }
+  .dashboard-workspace .welcome-panel h2 { margin-bottom: 8px; font-size: clamp(24px, 2.5vw, 34px); }
+  .dashboard-workspace .welcome-panel p:not(.eyebrow) { line-height: 1.6; }
+  .dashboard-workspace .stat-card { min-height: 0; padding: 17px 20px; }
+  .dashboard-workspace .stat-card p { margin-bottom: 8px; }
+  .dashboard-workspace .stat-card strong { font-size: 30px; }
+  .dashboard-workspace .stat-card small { margin-top: 7px; }
+  .dashboard-workspace .dashboard-grid { min-height: 0; }
+  .dashboard-workspace .activity-panel, .dashboard-workspace .recent-panel { height: 100%; min-height: 0; padding: 18px 20px; }
+  .dashboard-workspace .activity-panel { display: flex; flex-direction: column; }
+  .dashboard-workspace .bars { height: auto; min-height: 0; flex: 1; padding-top: 12px; }
+  .dashboard-workspace .recent-panel { overflow-y: auto; }
+  .dashboard-workspace .recent-row { padding-top: 10px; padding-bottom: 10px; }
+  .dashboard-workspace .alert-strip { min-height: 40px; padding-top: 9px; padding-bottom: 9px; }
+}
+
 .section-intro { display: flex; align-items: flex-end; justify-content: space-between; gap: 25px; }
 .section-intro h2 { margin: 0; font: 400 clamp(27px, 3vw, 38px)/1.25 Georgia, "Songti SC", serif; letter-spacing: .02em; }
 .section-intro > div > p:last-child { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
@@ -487,6 +509,7 @@ input:focus, select:focus, textarea:focus { border-color: #65a99a; box-shadow: 0
   .intro-actions { width: 100%; }.intro-actions button { flex: 1; }
   .agent-shell { height: calc(100vh - 130px); min-height: 560px; grid-template-columns: 1fr; }
   .agent-workspace .content { height: calc(100vh - 74px); height: calc(100dvh - 74px); padding-top: 12px; padding-bottom: 12px; }
+  .dashboard-workspace .content { height: calc(100vh - 74px); height: calc(100dvh - 74px); padding-top: 12px; padding-bottom: 12px; }
   .agent-history { display: none; }
   .agent-chat-head { min-height: 64px; }
   .agent-messages { padding: 18px 12px; }
