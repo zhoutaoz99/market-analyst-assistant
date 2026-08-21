@@ -71,9 +71,18 @@ export interface Report {
 }
 
 export interface AgentToolEvent {
+  callId?: string;
   name: string;
   ok: boolean;
   label: string;
+  input?: Record<string, unknown>;
+  summary?: string;
+}
+
+export interface AgentProcess {
+  statuses: string[];
+  thoughts: Array<{ turn: number; content: string }>;
+  tools: AgentToolEvent[];
 }
 
 export interface AgentMessage {
@@ -87,6 +96,8 @@ export interface AgentMessage {
     report_title?: string;
     tool_events?: AgentToolEvent[];
     tool_calls?: unknown[];
+    reasoning_content?: string;
+    process?: AgentProcess;
     model?: string;
   };
 }
@@ -110,6 +121,7 @@ export type AgentStreamEvent =
   | { type: "status"; message: string }
   | { type: "assistant_start"; turn: number }
   | { type: "assistant_delta"; delta: string }
+  | { type: "assistant_reasoning_delta"; delta: string }
   | {
       type: "tool_start";
       callId: string;

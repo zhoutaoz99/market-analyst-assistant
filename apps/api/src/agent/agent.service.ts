@@ -17,16 +17,37 @@ export interface StoredMessage {
   content: string;
   tool_name?: string;
   tool_call_id?: string;
-  metadata: { tool_calls?: LlmToolCall[]; report_id?: string; report_title?: string; tool_events?: ToolEvent[] };
+  metadata: {
+    tool_calls?: LlmToolCall[];
+    reasoning_content?: string;
+    report_id?: string;
+    report_title?: string;
+    tool_events?: ToolEvent[];
+    process?: AgentProcess;
+  };
   created_at: string;
 }
 
-interface ToolEvent { name: string; ok: boolean; label: string }
+interface ToolEvent {
+  callId?: string;
+  name: string;
+  ok: boolean;
+  label: string;
+  input?: Record<string, unknown>;
+  summary?: string;
+}
+
+interface AgentProcess {
+  statuses: string[];
+  thoughts: Array<{ turn: number; content: string }>;
+  tools: ToolEvent[];
+}
 
 export type AgentProgressEvent =
   | { type: "status"; message: string }
   | { type: "assistant_start"; turn: number }
   | { type: "assistant_delta"; delta: string }
+  | { type: "assistant_reasoning_delta"; delta: string }
   | { type: "tool_start"; callId: string; name: string; label: string; input: Record<string, unknown> }
   | { type: "tool_result"; callId: string; name: string; label: string; ok: boolean; summary: string };
 
@@ -153,7 +174,13 @@ export class AgentService {
   }
 
   private async run(conversationId: string, content: string, emit?: ProgressEmitter) {
-    safeEmit(emit, { type: "status", message: "正在读取对话上下文" });
+    const toolEvents: ToolEvent[] = [];
+    const process: AgentProcess = { statuses: [], thoughts: [], tools: toolEvents };
+    const updateStatus = (message: string) => {
+      if (process.statuses.at(-1) !== message) process.statuses.push(message);
+      safeEmit(emit, { type: "status", message });
+    };
+    updateStatus("正在读取对话上下文");
     const before = await this.getConversation(conversationId);
     const isFirstMessage = !before.messages.some((message) => message.role === "user");
     await this.insertMessage(conversationId, "user", content);
@@ -176,27 +203,32 @@ export class AgentService {
     ];
     let activeReportId: string | undefined;
     let activeReportTitle: string | undefined;
-    const toolEvents: ToolEvent[] = [];
     let model = "";
 
     for (let turn = 0; turn < 8; turn += 1) {
       safeEmit(emit, { type: "assistant_start", turn });
-      safeEmit(emit, {
-        type: "status",
-        message: turn === 0 ? "正在理解需求并规划检索步骤" : "正在结合工具结果继续分析",
-      });
+      updateStatus(turn === 0 ? "正在理解需求并规划检索步骤" : "正在结合工具结果继续分析");
       const completion = emit
         ? await this.llm.chatStream(messages, this.tools.definitions, (delta) => {
             safeEmit(emit, { type: "assistant_delta", delta });
+          }, (delta) => {
+            safeEmit(emit, { type: "assistant_reasoning_delta", delta });
           })
         : await this.llm.chat(messages, this.tools.definitions);
       model = completion.model;
+      const thought = distinctText([
+        completion.reasoning,
+        completion.toolCalls.length ? completion.content : null,
+      ]).join("\n\n");
+      if (thought) process.thoughts.push({ turn, content: thought });
       if (!completion.toolCalls.length) {
         const answer = completion.content || "已完成。";
         await this.insertMessage(conversationId, "assistant", answer, {
+          reasoning_content: completion.reasoning,
           report_id: activeReportId,
           report_title: activeReportTitle,
           tool_events: toolEvents,
+          process,
           model,
         });
         await this.db.query("UPDATE agent_conversations SET updated_at=now() WHERE id=$1", [conversationId]);
@@ -206,26 +238,30 @@ export class AgentService {
       const assistantMessage: LlmChatMessage = {
         role: "assistant",
         content: completion.content,
+        ...(completion.reasoning ? { reasoning_content: completion.reasoning } : {}),
         tool_calls: completion.toolCalls,
       };
       messages.push(assistantMessage);
       await this.insertMessage(conversationId, "assistant", completion.content ?? "", {
         tool_calls: completion.toolCalls,
+        reasoning_content: completion.reasoning,
       });
 
       for (const call of completion.toolCalls) {
         let result: unknown;
         let ok = true;
         let args: Record<string, unknown> = {};
+        let publicInput: Record<string, unknown> = {};
         const label = toolLabel(call.function.name);
         try {
           args = parseArguments(call.function.arguments);
+          publicInput = publicToolInput(call.function.name, args);
           safeEmit(emit, {
             type: "tool_start",
             callId: call.id,
             name: call.function.name,
             label,
-            input: publicToolInput(call.function.name, args),
+            input: publicInput,
           });
           result = await this.tools.execute(call.function.name, args, completion.model);
           const candidate = result as { id?: string; report_id?: string };
@@ -240,7 +276,8 @@ export class AgentService {
           result = { error: error instanceof Error ? error.message : String(error) };
         }
         const toolContent = JSON.stringify(result);
-        const event = { name: call.function.name, ok, label };
+        const summary = toolResultSummary(call.function.name, result, ok);
+        const event = { callId: call.id, name: call.function.name, ok, label, input: publicInput, summary };
         toolEvents.push(event);
         safeEmit(emit, {
           type: "tool_result",
@@ -248,7 +285,7 @@ export class AgentService {
           name: call.function.name,
           label,
           ok,
-          summary: toolResultSummary(call.function.name, result, ok),
+          summary,
         });
         messages.push({ role: "tool", content: toolContent, tool_call_id: call.id, name: call.function.name });
         await this.insertMessage(conversationId, "tool", toolContent, {}, call.function.name, call.id);
@@ -256,7 +293,7 @@ export class AgentService {
     }
 
     const answer = "这次任务需要的工具步骤过多，已安全停止。请缩小文章范围或拆分要求后重试。";
-    await this.insertMessage(conversationId, "assistant", answer, { tool_events: toolEvents, model });
+    await this.insertMessage(conversationId, "assistant", answer, { tool_events: toolEvents, process, model });
     throw new ServiceUnavailableException(answer);
   }
 
@@ -265,9 +302,22 @@ export class AgentService {
       return { role: "tool", content: message.content, name: message.tool_name, tool_call_id: message.tool_call_id };
     }
     if (message.role === "assistant" && message.metadata?.tool_calls?.length) {
-      return { role: "assistant", content: message.content || null, tool_calls: message.metadata.tool_calls };
+      return {
+        role: "assistant",
+        content: message.content || null,
+        ...(message.metadata.reasoning_content
+          ? { reasoning_content: message.metadata.reasoning_content }
+          : {}),
+        tool_calls: message.metadata.tool_calls,
+      };
     }
-    return { role: message.role, content: message.content };
+    return {
+      role: message.role,
+      content: message.content,
+      ...(message.role === "assistant" && message.metadata?.reasoning_content
+        ? { reasoning_content: message.metadata.reasoning_content }
+        : {}),
+    };
   }
 
   private async insertMessage(
@@ -295,6 +345,11 @@ function parseArguments(value: string): Record<string, unknown> {
   } catch {
     throw new Error("工具参数不是有效的 JSON 对象");
   }
+}
+
+function distinctText(values: Array<string | null | undefined>) {
+  return values.map((value) => value?.trim()).filter((value, index, all): value is string =>
+    Boolean(value) && all.indexOf(value) === index);
 }
 
 function toolLabel(name: string) {

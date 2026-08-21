@@ -10,6 +10,7 @@ export interface LlmToolCall {
 export interface LlmChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string | null;
+  reasoning_content?: string;
   name?: string;
   tool_call_id?: string;
   tool_calls?: LlmToolCall[];
@@ -26,9 +27,16 @@ export interface LlmToolDefinition {
 
 interface ChatCompletionBody {
   choices?: Array<{
-    message?: { content?: string | null; tool_calls?: LlmToolCall[] };
+    message?: {
+      content?: string | null;
+      reasoning?: string | null;
+      reasoning_content?: string | null;
+      tool_calls?: LlmToolCall[];
+    };
     delta?: {
       content?: string | null;
+      reasoning?: string | null;
+      reasoning_content?: string | null;
       tool_calls?: Array<{
         index: number;
         id?: string;
@@ -77,9 +85,10 @@ export class LlmService {
       const body = JSON.parse(text) as ChatCompletionBody;
       const message = body.choices?.[0]?.message;
       const content = message?.content?.trim() || null;
+      const reasoning = explicitReasoning(message)?.trim() || null;
       const toolCalls = message?.tool_calls ?? [];
       if (!content && !toolCalls.length) throw new Error("empty completion");
-      return { content, toolCalls, model: config.model };
+      return { content, reasoning, toolCalls, model: config.model };
     } catch {
       throw new BadGatewayException("LLM 未返回有效的总结内容");
     }
@@ -89,6 +98,7 @@ export class LlmService {
     messages: LlmChatMessage[],
     tools: LlmToolDefinition[] | undefined,
     onContent: (delta: string) => void,
+    onReasoning?: (delta: string) => void,
   ) {
     const config = await this.settings.get("llm");
     if (!config.apiKey) throw new BadRequestException("请先在控制台配置 LLM API Key");
@@ -121,10 +131,12 @@ export class LlmService {
         const body = JSON.parse(text) as ChatCompletionBody;
         const message = body.choices?.[0]?.message;
         const content = message?.content?.trim() || null;
+        const reasoning = explicitReasoning(message)?.trim() || null;
         if (content) onContent(content);
+        if (reasoning) onReasoning?.(reasoning);
         const toolCalls = message?.tool_calls ?? [];
         if (!content && !toolCalls.length) throw new Error("empty completion");
-        return { content, toolCalls, model: config.model };
+        return { content, reasoning, toolCalls, model: config.model };
       } catch {
         throw new BadGatewayException("LLM 未返回有效的流式内容");
       }
@@ -135,6 +147,7 @@ export class LlmService {
     const calls = new Map<number, LlmToolCall>();
     let buffer = "";
     let content = "";
+    let reasoning = "";
 
     const consumeLine = (line: string) => {
       const trimmed = line.trim();
@@ -147,6 +160,11 @@ export class LlmService {
       if (delta?.content) {
         content += delta.content;
         onContent(delta.content);
+      }
+      const reasoningDelta = explicitReasoning(delta);
+      if (reasoningDelta) {
+        reasoning += reasoningDelta;
+        onReasoning?.(reasoningDelta);
       }
       for (const part of delta?.tool_calls ?? []) {
         const current = calls.get(part.index) ?? {
@@ -174,11 +192,15 @@ export class LlmService {
     const toolCalls = [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => call);
     const finalContent = content.trim() || null;
     if (!finalContent && !toolCalls.length) throw new BadGatewayException("LLM 未返回有效的流式内容");
-    return { content: finalContent, toolCalls, model: config.model };
+    return { content: finalContent, reasoning: reasoning.trim() || null, toolCalls, model: config.model };
   }
 
   async test() {
     const result = await this.complete("你是连通性测试助手，只返回一句简短中文。", "请回复：市场分析助手连接成功。");
     return { status: "ok", message: result.content, model: result.model };
   }
+}
+
+function explicitReasoning(value: { reasoning?: string | null; reasoning_content?: string | null } | undefined) {
+  return value?.reasoning_content || value?.reasoning || null;
 }

@@ -32,16 +32,20 @@ describe("LlmService streaming chat", () => {
     } as unknown as SettingsService;
     const service = new LlmService(settings);
     const deltas: string[] = [];
+    const reasoningDeltas: string[] = [];
 
     const result = await service.chatStream(
       [{ role: "user", content: "生成周报" }],
       [],
       (delta) => deltas.push(delta),
+      (delta) => reasoningDeltas.push(delta),
     );
 
     expect(deltas).toEqual(["正在分析"]);
+    expect(reasoningDeltas).toEqual(["internal reasoning"]);
     expect(result).toEqual({
       content: "正在分析",
+      reasoning: "internal reasoning",
       model: "test-model",
       toolCalls: [{
         id: "call-1",

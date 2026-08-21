@@ -8,7 +8,9 @@ import {
   AgentConversation,
   AgentConversationSummary,
   AgentMessage,
+  AgentProcess,
   AgentStreamEvent,
+  AgentToolEvent,
   Report,
 } from "../lib/types";
 
@@ -34,6 +36,8 @@ interface LiveToolStep {
 
 interface LiveAgentState {
   content: string;
+  reasoning: string;
+  thoughts: string[];
   statuses: string[];
   steps: LiveToolStep[];
 }
@@ -69,7 +73,7 @@ export function AgentView() {
 
   useEffect(() => {
     messagesEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [active?.messages, busy, live?.content.length, live?.steps.length]);
+  }, [active?.messages, busy, live?.content.length, live?.reasoning.length, live?.steps.length]);
 
   useEffect(() => () => stopHistoryResize.current?.(), []);
 
@@ -104,7 +108,7 @@ export function AgentView() {
 
   async function runAgentStream(path: string, init: RequestInit) {
     let completed: AgentConversation | null = null;
-    setLive({ content: "", statuses: ["正在连接智能报告助手"], steps: [] });
+    setLive({ content: "", reasoning: "", thoughts: [], statuses: ["正在连接智能报告助手"], steps: [] });
     await streamApi<AgentStreamEvent>(path, init, (streamEvent) => {
       if (streamEvent.type === "status") {
         setLive((current) => current ? {
@@ -114,9 +118,22 @@ export function AgentView() {
             : [...current.statuses, streamEvent.message].slice(-8),
         } : current);
       } else if (streamEvent.type === "assistant_start") {
-        setLive((current) => current ? { ...current, content: "" } : current);
+        setLive((current) => {
+          if (!current) return current;
+          const thought = distinctText([current.reasoning, current.content]).join("\n\n");
+          return {
+            ...current,
+            content: "",
+            reasoning: "",
+            thoughts: thought ? [...current.thoughts, thought] : current.thoughts,
+          };
+        });
       } else if (streamEvent.type === "assistant_delta") {
         setLive((current) => current ? { ...current, content: current.content + streamEvent.delta } : current);
+      } else if (streamEvent.type === "assistant_reasoning_delta") {
+        setLive((current) => current
+          ? { ...current, reasoning: current.reasoning + streamEvent.delta }
+          : current);
       } else if (streamEvent.type === "tool_start") {
         setLive((current) => current ? {
           ...current,
@@ -364,18 +381,17 @@ export function AgentView() {
                     <div><button onClick={() => setEditing(null)}>取消</button><button onClick={() => void saveEditedMessage()} disabled={!editing.content.trim() || busy}>保存并重新执行</button></div>
                   </div>
                 ) : message.role === "assistant" ? (
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-                    a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
-                    img: () => null,
-                  }}>{message.content}</ReactMarkdown>
+                  <>
+                    <AgentProcessDetails
+                      process={message.metadata?.process}
+                      legacyTools={message.metadata?.tool_events}
+                    />
+                    <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
+                      a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+                      img: () => null,
+                    }}>{message.content}</ReactMarkdown>
+                  </>
                 ) : <p>{message.content}</p>}
-                {message.metadata?.tool_events?.length ? (
-                  <div className="agent-tool-events">
-                    {message.metadata.tool_events.map((tool, index) => (
-                      <span className={tool.ok ? "" : "failed"} key={`${tool.name}-${index}`}>{tool.ok ? "✓" : "!"} {tool.label}</span>
-                    ))}
-                  </div>
-                ) : null}
                 {message.role === "assistant" && message.metadata?.report_id && (
                   <button className="agent-report-link" onClick={() => void openReport(message.metadata!.report_id!)}>
                     <span>▤</span>
@@ -423,8 +439,87 @@ export function AgentView() {
   );
 }
 
+function AgentProcessDetails({
+  process,
+  legacyTools = [],
+}: {
+  process?: AgentProcess;
+  legacyTools?: AgentToolEvent[];
+}) {
+  const statuses = process?.statuses ?? [];
+  const thoughts = process?.thoughts ?? [];
+  const tools = process?.tools ?? legacyTools;
+  if (!statuses.length && !thoughts.length && !tools.length) return null;
+  const failedCount = tools.filter((tool) => !tool.ok).length;
+  const detail = [
+    thoughts.length ? `${thoughts.length} 段思考` : "",
+    tools.length ? `${tools.length} 次工具调用` : "",
+  ].filter(Boolean).join(" · ") || "查看分析过程";
+
+  return (
+    <details className="agent-process">
+      <summary>
+        <span className={failedCount ? "has-failure" : ""}>{failedCount ? "!" : "✓"}</span>
+        <b>思考与调用过程</b>
+        <small>{detail}</small>
+        <i>⌄</i>
+      </summary>
+      <div className="agent-process-body">
+        {statuses.length > 0 && (
+          <section className="agent-process-section">
+            <b>执行阶段</b>
+            <div className="agent-process-statuses">
+              {statuses.map((status, index) => (
+                <div key={`${status}-${index}`}><i>✓</i><span>{status}</span></div>
+              ))}
+            </div>
+          </section>
+        )}
+        {thoughts.length > 0 && (
+          <section className="agent-process-section">
+            <b>思考内容</b>
+            <div className="agent-process-thoughts">
+              {thoughts.map((thought, index) => (
+                <div className="agent-process-thought" key={`${thought.turn}-${index}`}>
+                  <small>第 {thought.turn + 1} 轮</small>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: () => null }}>
+                    {thought.content}
+                  </ReactMarkdown>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+        {tools.length > 0 && (
+          <section className="agent-process-section">
+            <b>工具调用链</b>
+            <div className="agent-live-tools">
+              {tools.map((tool, index) => (
+                <div className={`agent-live-tool ${tool.ok ? "done" : "failed"}`} key={tool.callId ?? `${tool.name}-${index}`}>
+                  <i>{tool.ok ? "✓" : "!"}</i>
+                  <div>
+                    <b>{tool.label}<code>{tool.name}</code></b>
+                    {tool.input && Object.keys(tool.input).length > 0 && <small>{formatToolInput(tool.input)}</small>}
+                    {tool.summary && <small>{tool.summary}</small>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    </details>
+  );
+}
+
 function LiveAgentMessage({ live }: { live: LiveAgentState | null }) {
-  const state = live ?? { content: "", statuses: ["正在连接智能报告助手"], steps: [] };
+  const state = live ?? {
+    content: "",
+    reasoning: "",
+    thoughts: [],
+    statuses: ["正在连接智能报告助手"],
+    steps: [],
+  };
   return (
     <article className="agent-message assistant live-response">
       <div className="message-author">澄</div>
@@ -438,6 +533,14 @@ function LiveAgentMessage({ live }: { live: LiveAgentState | null }) {
               </div>
             ))}
           </div>
+          {(state.thoughts.length > 0 || state.reasoning) && (
+            <div className="agent-live-reasoning">
+              <b>思考中</b>
+              {[...state.thoughts, state.reasoning].filter(Boolean).map((thought, index) => (
+                <p key={index}>{thought}</p>
+              ))}
+            </div>
+          )}
           {state.steps.length > 0 && (
             <div className="agent-live-tools">
               {state.steps.map((step) => (
@@ -489,6 +592,11 @@ function formatToolInput(input: Record<string, unknown>) {
       : String(value);
     return `${labels[key] ?? key}：${display}`;
   }).join(" · ");
+}
+
+function distinctText(values: string[]) {
+  return values.map((value) => value.trim()).filter((value, index, all) =>
+    Boolean(value) && all.indexOf(value) === index);
 }
 
 function ReportPreview({ report, onClose }: { report: Report; onClose: () => void }) {
