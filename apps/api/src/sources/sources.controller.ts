@@ -48,7 +48,7 @@ export class SourcesController {
   }
 
   @Delete("sources/:id")
-  archiveSource(@Param("id") id: string) {
-    return this.sources.archiveSource(id);
+  deleteSource(@Param("id") id: string) {
+    return this.sources.deleteSource(id);
   }
 }

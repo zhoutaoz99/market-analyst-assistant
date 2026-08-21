@@ -16,10 +16,23 @@ interface SyncResult {
   created: number;
   updated: number;
   duplicated: number;
+  ignored?: number;
   message?: string;
 }
 
+interface DeleteSourceResult {
+  deleted: true;
+  deleted_documents: number;
+  provider_deleted: boolean | null;
+  provider_warning?: string;
+}
+
 type HistorySyncRange = "week" | "month";
+
+function syncCounts(result: SyncResult) {
+  const counts = `新增 ${result.created}，更新 ${result.updated}，去重 ${result.duplicated}`;
+  return result.ignored ? `${counts}，保留已删除 ${result.ignored}` : counts;
+}
 
 const statusLabels: Record<string, string> = {
   active: "同步正常",
@@ -108,6 +121,31 @@ export function SourcesView() {
     catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
   }
 
+  async function deleteSource(source: Source) {
+    const deleteTarget = source.provider ? `订阅「${source.name}」` : `来源「${source.name}」`;
+    const articleWarning = source.document_count
+      ? `，并永久删除其下 ${source.document_count} 篇本地文章`
+      : "";
+    const providerWarning = source.provider ? "\n\n该公众号也会从 WeRSS 中取消订阅。" : "";
+    if (!window.confirm(`确定删除${deleteTarget}${articleWarning}吗？${providerWarning}`)) return;
+
+    setBusy(`${source.id}:delete`); setMessage(null);
+    try {
+      const result = await api<DeleteSourceResult>(`/v1/sources/${source.id}`, { method: "DELETE" });
+      setMessage({
+        type: result.provider_warning ? "warning" : "ok",
+        text: result.provider_warning
+          ? `已删除本地${deleteTarget}${result.deleted_documents ? `及 ${result.deleted_documents} 篇文章` : ""}；${result.provider_warning}，请稍后在 WeRSS 管理端清理。`
+          : `已删除${deleteTarget}${result.deleted_documents ? `及 ${result.deleted_documents} 篇文章` : ""}。`,
+      });
+      await load();
+    } catch (error) {
+      setMessage({ type: "error", text: (error as Error).message });
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function syncSource(source: Source) {
     setBusy(`${source.id}:latest`); setMessage(null);
     setSources((current) => current.map((item) => item.id === source.id
@@ -115,7 +153,7 @@ export function SourcesView() {
       : item));
     try {
       const result = await api<SyncResult>(`/v1/sources/${source.id}/sync`, { method: "POST" });
-      const counts = `新增 ${result.created}，更新 ${result.updated}，去重 ${result.duplicated}`;
+      const counts = syncCounts(result);
       setMessage(result.status === "rate_limited"
         ? { type: "warning", text: `${source.name} 已同步缓存（${counts}），但微信正在限流，已冷却 2 小时。` }
         : { type: "ok", text: `${source.name} 同步完成：${counts}。` });
@@ -135,7 +173,7 @@ export function SourcesView() {
         method: "POST",
         body: JSON.stringify({ range }),
       });
-      const counts = `新增 ${result.created}，更新 ${result.updated}，去重 ${result.duplicated}`;
+      const counts = syncCounts(result);
       setMessage(result.status === "rate_limited"
         ? { type: "warning", text: `${source.name} 已导入现有历史缓存（${counts}），但微信正在限流，已冷却 2 小时。` }
         : { type: "ok", text: `${source.name} ${rangeLabel}历史同步完成：${counts}。` });
@@ -206,7 +244,10 @@ export function SourcesView() {
               <span>{manualOnly ? "按 URL 导入" : relativeTime(source.last_success_at)}</span>
               <span><button className={`status-pill ${(source.provider_status === "active" || manualOnly) && source.enabled ? "active" : source.provider_status === "syncing" ? "syncing" : "warning"}`} title={source.last_error}>{source.enabled ? statusLabels[source.provider_status] ?? source.provider_status : "已暂停"}</button></span>
               <span className="row-actions">
-                {manualOnly ? <span className="manual-source-hint">由文章导入创建</span> : <>
+                {manualOnly ? <>
+                  <span className="manual-source-hint">由文章导入创建</span>
+                  <button className="danger-action" onClick={() => void deleteSource(source)} disabled={Boolean(busy)}>删除来源</button>
+                </> : <>
                   <button onClick={() => void syncSource(source)} disabled={Boolean(busy) || initialCollectionPending || coolingDown}>{(syncingHere && !historySyncing) || initialCollectionPending ? "采集中" : coolingDown ? "冷却中" : source.provider_status === "syncing" ? "检查结果" : "同步"}</button>
                   <select
                     className="history-sync-select"
@@ -220,6 +261,7 @@ export function SourcesView() {
                     <option value="month">近一个月</option>
                   </select>
                   <button onClick={() => void patchSource(source.id, { enabled: !source.enabled })}>{source.enabled ? "暂停" : "启用"}</button>
+                  <button className="danger-action" onClick={() => void deleteSource(source)} disabled={Boolean(busy)}>删除订阅</button>
                 </>}
               </span>
             </div>

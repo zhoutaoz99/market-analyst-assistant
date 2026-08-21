@@ -134,12 +134,69 @@ export class SourcesService {
     return result.rows[0];
   }
 
-  async archiveSource(id: string) {
-    const result = await this.db.query(
-      `UPDATE sources SET enabled=false, updated_at=now() WHERE id=$1 RETURNING id`,
+  async deleteSource(id: string) {
+    const current = await this.db.query<{
+      id: string;
+      name: string;
+      provider: string | null;
+      provider_source_id: string | null;
+    }>(
+      `SELECT s.id, s.name, b.provider, b.provider_source_id
+       FROM sources s
+       LEFT JOIN LATERAL (
+         SELECT provider, provider_source_id
+         FROM source_provider_bindings b0
+         WHERE b0.source_id=s.id AND b0.enabled
+         ORDER BY b0.priority LIMIT 1
+       ) b ON true
+       WHERE s.id=$1`,
       [id],
     );
-    if (!result.rowCount) throw new NotFoundException("公众号不存在");
-    return { archived: true };
+    if (!current.rowCount) throw new NotFoundException("公众号不存在");
+
+    const binding = current.rows[0];
+    let providerDeleted: boolean | null = null;
+    let providerWarning: string | undefined;
+    if (binding.provider === "werss" && binding.provider_source_id) {
+      try {
+        await this.werss.unregisterSource(binding.provider_source_id);
+        providerDeleted = true;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/不存在|not found|404/i.test(message)) {
+          providerDeleted = true;
+        } else {
+          providerDeleted = false;
+          providerWarning = `WeRSS 取消订阅失败：${message}`;
+        }
+      }
+    }
+
+    const deleted = await this.db.transaction(async (client) => {
+      const source = await client.query<{ id: string; name: string }>(
+        "SELECT id, name FROM sources WHERE id=$1 FOR UPDATE",
+        [id],
+      );
+      if (!source.rowCount) throw new NotFoundException("公众号不存在");
+
+      const documents = await client.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM documents WHERE source_id=$1",
+        [id],
+      );
+      await client.query(
+        `DELETE FROM outbox_events
+         WHERE aggregate_id IN (SELECT id FROM documents WHERE source_id=$1)`,
+        [id],
+      );
+      await client.query("DELETE FROM sources WHERE id=$1", [id]);
+
+      return {
+        deleted: true,
+        id,
+        name: source.rows[0].name,
+        deleted_documents: Number(documents.rows[0]?.count ?? 0),
+      };
+    });
+    return { ...deleted, provider_deleted: providerDeleted, provider_warning: providerWarning };
   }
 }

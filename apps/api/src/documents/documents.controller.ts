@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Post, Query } from "@nestjs/common";
 import { DocumentsService } from "./documents.service";
 import { ImportWechatDocumentDto, ListDocumentsDto } from "./documents.dto";
 
@@ -14,6 +14,11 @@ export class DocumentsController {
   @Get("documents/:id")
   get(@Param("id") id: string) {
     return this.documents.get(id);
+  }
+
+  @Delete("documents/:id")
+  delete(@Param("id") id: string) {
+    return this.documents.delete(id);
   }
 
   @Post("documents/import")

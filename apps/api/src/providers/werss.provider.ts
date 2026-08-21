@@ -79,6 +79,10 @@ export class WeRssProvider implements ContentProvider {
     return registeredId;
   }
 
+  async unregisterSource(providerSourceId: string): Promise<void> {
+    await this.request(`/mps/${encodeURIComponent(providerSourceId.trim())}`, { method: "DELETE" });
+  }
+
   async listLatest(
     providerSourceId: string,
     limit = 30,
@@ -319,7 +323,7 @@ export class WeRssProvider implements ContentProvider {
 
   private async request(
     path: string,
-    options: { method?: "GET" | "POST"; body?: JsonObject } = {},
+    options: { method?: "GET" | "POST" | "DELETE"; body?: JsonObject } = {},
   ): Promise<unknown> {
     const config = await this.settings.get("werss");
     const base = config.baseUrl.replace(/\/$/, "");

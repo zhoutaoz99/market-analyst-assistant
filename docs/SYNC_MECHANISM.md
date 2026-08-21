@@ -284,10 +284,11 @@ Controller 会把 Provider 错误转换为 HTTP `502 Bad Gateway`；并发冲突
 3. URL 不存在时创建文章，记为 `created`。
 4. URL 已存在但内容哈希变化时更新文章并增加 `content_version`，记为 `updated`。
 5. URL 和内容都相同时记为 `duplicated`。
-6. 无正文文章以 `partial` 状态保存；有正文时为 `ready`。
-7. `provider_receipts` 按 Binding 和 Provider Item ID 幂等更新原始回执。
-8. 新建或更新文章时写入 `document.created` / `document.updated` Outbox 事件。
-9. 成功提交后推进 `last_seen_published_at`、`last_successful_poll_at`、Binding 状态和 `next_poll_at`。
+6. URL 命中 `document_tombstones` 时记为 `ignored`，不会重新导入用户已经删除的文章。
+7. 无正文文章以 `partial` 状态保存；有正文时为 `ready`。
+8. `provider_receipts` 按 Binding 和 Provider Item ID 幂等更新原始回执。
+9. 新建或更新文章时写入 `document.created` / `document.updated` Outbox 事件。
+10. 成功提交后推进 `last_seen_published_at`、`last_successful_poll_at`、Binding 状态和 `next_poll_at`。
 
 文章写入、Cursor、Binding 状态和下次调度时间位于同一个 PostgreSQL 事务中；其中任何一步失败都会回滚本次同步的数据库变更。
 
@@ -299,6 +300,7 @@ Controller 会把 Provider 错误转换为 HTTP `502 Bad Gateway`；并发冲突
 | `created` | 新建文章数 |
 | `updated` | 内容变化并升级版本的文章数 |
 | `duplicated` | 已存在且内容未变化的文章数 |
+| `ignored` | 用户已删除并由删除标记阻止重新导入的文章数 |
 
 ## 9. 配置参数
 

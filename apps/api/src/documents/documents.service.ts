@@ -59,6 +59,7 @@ export class DocumentsService {
       const sourceId = source.rows[0].id;
 
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [article.canonicalUrl]);
+      await client.query("DELETE FROM document_tombstones WHERE canonical_url=$1", [article.canonicalUrl]);
       const existing = await client.query<{
         id: string;
         content_hash: string | null;
@@ -214,6 +215,56 @@ export class DocumentsService {
     );
     if (!result.rowCount) throw new NotFoundException("文章不存在");
     return result.rows[0];
+  }
+
+  async delete(id: string) {
+    return this.db.transaction(async (client) => {
+      const candidate = await client.query<{
+        id: string;
+        source_id: string;
+        title: string;
+        canonical_url: string;
+      }>(
+        "SELECT id, source_id, title, canonical_url FROM documents WHERE id=$1",
+        [id],
+      );
+      if (!candidate.rowCount) throw new NotFoundException("文章不存在");
+
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [candidate.rows[0].canonical_url]);
+      const document = await client.query<{
+        id: string;
+        source_id: string;
+        title: string;
+        canonical_url: string;
+      }>(
+        "SELECT id, source_id, title, canonical_url FROM documents WHERE id=$1 FOR UPDATE",
+        [id],
+      );
+      if (!document.rowCount) throw new NotFoundException("文章不存在");
+
+      const { source_id: sourceId, title, canonical_url: canonicalUrl } = document.rows[0];
+      await client.query(
+        `INSERT INTO document_tombstones(canonical_url, source_id, deleted_document_id)
+         VALUES($1,$2,$3)
+         ON CONFLICT(canonical_url) DO UPDATE SET
+           source_id=EXCLUDED.source_id,
+           deleted_document_id=EXCLUDED.deleted_document_id,
+           deleted_at=now()`,
+        [canonicalUrl, sourceId, id],
+      );
+      await client.query("DELETE FROM provider_receipts WHERE document_id=$1", [id]);
+      await client.query("DELETE FROM outbox_events WHERE aggregate_id=$1", [id]);
+      await client.query("DELETE FROM documents WHERE id=$1", [id]);
+      await client.query(
+        `UPDATE sources SET
+           last_document_at=(SELECT max(published_at) FROM documents WHERE source_id=$1),
+           updated_at=now()
+         WHERE id=$1`,
+        [sourceId],
+      );
+
+      return { deleted: true, id, title };
+    });
   }
 
   async listEvents(limit = 100) {

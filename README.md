@@ -5,10 +5,10 @@
 ## 已实现能力
 
 - 独立 Web 控制台（Next.js 16）；
-- 公众号搜索、添加、启停、手动同步、近一周/近一个月历史同步和按研究主题分组；
+- 公众号搜索、添加、启停、删除订阅、手动同步、近一周/近一个月历史同步和按研究主题分组；
 - WeRSS Provider Adapter，业务与报告模块不依赖 WeRSS 字段；
 - 公众号文章 URL 手动导入，独立 HTTP/DOM 解析并按需使用 Playwright 回退，不依赖 WeRSS；
-- 标准化 Article Store、URL/内容哈希去重、正文更新版本；
+- 标准化 Article Store、URL/内容哈希去重、正文更新版本和可持续删除文章；
 - 独立采集游标、错峰轮询、错误分类与退避；
 - `document.created` / `document.updated` Outbox；
 - OpenAI-compatible LLM 网页配置、连通测试和加密存储；

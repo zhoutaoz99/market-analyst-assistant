@@ -82,6 +82,20 @@ describe("WeRssProvider", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("deletes a subscription from WeRSS", async () => {
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      code: 0,
+      data: { id: "MP_WXS_3091682607" },
+    })));
+
+    await new WeRssProvider(settings).unregisterSource("MP_WXS_3091682607");
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://werss:8001/api/v1/wx/mps/MP_WXS_3091682607",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
   it("reads cached articles when WeRSS throttles a refresh", async () => {
     const fetchMock = jest.spyOn(global, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({

@@ -109,6 +109,14 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       CREATE INDEX IF NOT EXISTS ix_documents_source_published ON documents(source_id, published_at DESC);
       CREATE INDEX IF NOT EXISTS ix_documents_published ON documents(published_at DESC);
 
+      CREATE TABLE IF NOT EXISTS document_tombstones (
+        canonical_url TEXT PRIMARY KEY,
+        source_id VARCHAR(40) NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        deleted_document_id VARCHAR(40) NOT NULL,
+        deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS ix_document_tombstones_source ON document_tombstones(source_id);
+
       ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_html TEXT;
       DO $migration$
       BEGIN

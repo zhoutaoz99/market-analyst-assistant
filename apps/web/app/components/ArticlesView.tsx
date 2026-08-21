@@ -46,6 +46,11 @@ interface ImportResult {
   document: DocumentDetail;
 }
 
+interface DeleteDocumentResult {
+  deleted: true;
+  title: string;
+}
+
 export function ArticlesView() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [items, setItems] = useState<DocumentSummary[]>([]);
@@ -60,6 +65,7 @@ export function ArticlesView() {
   const [error, setError] = useState("");
   const [importUrl, setImportUrl] = useState("");
   const [importing, setImporting] = useState(false);
+  const [deletingId, setDeletingId] = useState("");
   const [importNotice, setImportNotice] = useState<{ type: "ok" | "warning" | "error"; text: string } | null>(null);
   const limit = 20;
 
@@ -134,6 +140,27 @@ export function ArticlesView() {
     }
   }
 
+  async function deleteDocument(document: DocumentSummary) {
+    if (!window.confirm(`确定永久删除文章「${document.title}」吗？此操作无法撤销。`)) return;
+
+    setDeletingId(document.id); setError("");
+    try {
+      const result = await api<DeleteDocumentResult>(`/v1/documents/${document.id}`, { method: "DELETE" });
+      const isOnlyItemOnPage = items.length === 1 && items[0].id === document.id;
+      setSelected((current) => current?.id === document.id ? null : current);
+      setImportNotice({ type: "ok", text: `已删除文章「${result.title}」。` });
+      if (isOnlyItemOnPage && offset > 0) {
+        setOffset(Math.max(0, offset - limit));
+      } else {
+        await load();
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDeletingId("");
+    }
+  }
+
   return (
     <div className="page-stack">
       <section className="section-intro">
@@ -185,7 +212,19 @@ export function ArticlesView() {
               <div className="article-meta"><span>{document.group_name ?? "未分组"}</span><i />{document.source_name}<i />{formatDate(document.published_at)}</div>
               <h3>{document.title}</h3>
               <p>{document.excerpt || "正文尚未补全，下一轮同步会继续尝试。"}</p>
-              <div className="article-foot"><span>内容版本 v{document.content_version}</span><button>阅读全文 →</button></div>
+              <div className="article-foot">
+                <span>内容版本 v{document.content_version}</span>
+                <div className="article-foot-actions">
+                  <button
+                    className="danger-action"
+                    type="button"
+                    disabled={deletingId === document.id}
+                    aria-label={`删除文章 ${document.title}`}
+                    onClick={(event) => { event.stopPropagation(); void deleteDocument(document); }}
+                  >{deletingId === document.id ? "删除中…" : "删除"}</button>
+                  <button type="button">阅读全文 →</button>
+                </div>
+              </div>
             </div>
           </article>
         ))}
@@ -216,6 +255,12 @@ export function ArticlesView() {
                       <button className={contentMode === "markdown" ? "active" : ""} onClick={() => setContentMode("markdown")}>Markdown</button>
                     </div>
                   )}
+                  <button
+                    className="secondary link-button danger-action"
+                    type="button"
+                    disabled={deletingId === selected.id}
+                    onClick={() => void deleteDocument(selected)}
+                  >{deletingId === selected.id ? "删除中…" : "删除文章"}</button>
                   <a className="primary link-button" href={selected.canonical_url} target="_blank" rel="noreferrer">打开原文 ↗</a>
                 </div>
               </header>

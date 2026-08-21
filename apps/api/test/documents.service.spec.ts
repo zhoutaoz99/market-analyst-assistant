@@ -42,6 +42,10 @@ describe("DocumentsService manual import", () => {
     });
     expect(fetcher.fetch).toHaveBeenCalledWith(article.canonicalUrl);
     expect(clientQuery).toHaveBeenCalledWith(
+      "DELETE FROM document_tombstones WHERE canonical_url=$1",
+      [article.canonicalUrl],
+    );
+    expect(clientQuery).toHaveBeenCalledWith(
       expect.stringContaining("INSERT INTO documents"),
       expect.arrayContaining(["source-1", article.title, article.canonicalUrl]),
     );
@@ -82,5 +86,50 @@ describe("DocumentsService manual import", () => {
     });
     expect(clientQuery.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO documents"))).toBe(false);
     expect(clientQuery.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO outbox_events"))).toBe(false);
+  });
+
+  it("deletes a document, its receipts and outbox events, then refreshes source metadata", async () => {
+    const clientQuery = jest.fn(async (sql: string) => {
+      if (sql.includes("SELECT id, source_id, title, canonical_url FROM documents")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: "document-1",
+            source_id: "source-1",
+            title: article.title,
+            canonical_url: article.canonicalUrl,
+          }],
+        };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+    const db = {
+      transaction: jest.fn(async (callback: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        callback({ query: clientQuery })),
+    } as unknown as PostgresService;
+    const service = new DocumentsService(
+      db,
+      { fetch: jest.fn() } as unknown as WechatArticleFetcher,
+    );
+
+    await expect(service.delete("document-1")).resolves.toEqual({
+      deleted: true,
+      id: "document-1",
+      title: article.title,
+    });
+    expect(clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("INSERT INTO document_tombstones"),
+      [article.canonicalUrl, "source-1", "document-1"],
+    );
+    expect(clientQuery).toHaveBeenCalledWith(
+      "DELETE FROM provider_receipts WHERE document_id=$1",
+      ["document-1"],
+    );
+    expect(clientQuery).toHaveBeenCalledWith(
+      "DELETE FROM outbox_events WHERE aggregate_id=$1",
+      ["document-1"],
+    );
+    expect(clientQuery).toHaveBeenCalledWith("DELETE FROM documents WHERE id=$1", ["document-1"]);
+    expect(clientQuery).toHaveBeenCalledWith(expect.stringContaining("UPDATE sources SET"), ["source-1"]);
   });
 });

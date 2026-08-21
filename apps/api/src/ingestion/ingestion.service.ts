@@ -136,12 +136,14 @@ export class IngestionService implements OnApplicationBootstrap {
         let created = 0;
         let updated = 0;
         let duplicated = 0;
+        let ignored = 0;
         let latestPublishedAt: Date | undefined;
         for (const item of items) {
           const outcome = await this.ingestOne(client, binding, item);
           if (outcome === "created") created += 1;
           else if (outcome === "updated") updated += 1;
-          else duplicated += 1;
+          else if (outcome === "duplicated") duplicated += 1;
+          else ignored += 1;
           if (item.publishedAt && (!latestPublishedAt || item.publishedAt > latestPublishedAt)) {
             latestPublishedAt = item.publishedAt;
           }
@@ -174,7 +176,7 @@ export class IngestionService implements OnApplicationBootstrap {
              updated_at=now() WHERE id=$1`,
           [sourceId, nextPollSeconds, latestPublishedAt ?? null],
         );
-        return { discovered: items.length, created, updated, duplicated };
+        return { discovered: items.length, created, updated, duplicated, ignored };
       });
       return {
         sourceId,
@@ -236,6 +238,12 @@ export class IngestionService implements OnApplicationBootstrap {
     const contentMarkdown = stripMarkdownImages(item.contentMarkdown?.trim() || "");
     const contentHash = `sha256:${createHash("sha256")
       .update(`${title}\n${contentHtml}\n${contentMarkdown}`).digest("hex")}`;
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [canonicalUrl]);
+    const tombstone = await client.query(
+      "SELECT 1 FROM document_tombstones WHERE canonical_url=$1",
+      [canonicalUrl],
+    );
+    if (tombstone.rowCount) return "ignored" as const;
     const existing = await client.query<{ id: string; content_hash: string | null; content_version: number }>(
       "SELECT id, content_hash, content_version FROM documents WHERE canonical_url=$1 FOR UPDATE",
       [canonicalUrl],

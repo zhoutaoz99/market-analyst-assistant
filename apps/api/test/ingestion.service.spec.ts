@@ -137,6 +137,57 @@ describe("IngestionService", () => {
     expect(since.getTime()).toBeLessThanOrEqual(Date.now() - 30 * 24 * 60 * 60 * 1000 + 50);
   });
 
+  it("keeps a deleted article ignored on later provider syncs", async () => {
+    const binding = {
+      source_id: "source-1",
+      source_name: "测试公众号",
+      platform: "wechat_mp",
+      poll_interval_sec: 3600,
+      binding_id: "binding-1",
+      provider: "werss",
+      provider_source_id: "MP_WXS_1",
+      provider_status: "active",
+      last_success_at: new Date(),
+      has_documents: true,
+    };
+    const clientQuery = jest.fn(async (sql: string) => sql.includes("SELECT 1 FROM document_tombstones")
+      ? { rowCount: 1, rows: [{ "?column?": 1 }] }
+      : { rowCount: 1, rows: [] });
+    const db = {
+      query: jest.fn(async (sql: string) => sql.includes("SELECT s.id AS source_id")
+        ? { rowCount: 1, rows: [binding] }
+        : { rowCount: 1, rows: [] }),
+      transaction: jest.fn(async (callback: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        callback({ query: clientQuery })),
+    } as unknown as PostgresService;
+    const werss = {
+      listLatest: jest.fn().mockResolvedValue({
+        refreshStatus: "completed" as const,
+        documents: [{
+          providerItemId: "article-1",
+          providerSourceId: "MP_WXS_1",
+          title: "已删除文章",
+          url: "https://mp.weixin.qq.com/s/deleted-article",
+          contentHtml: "<p>不会重新入库</p>",
+          contentMarkdown: "不会重新入库",
+          raw: {},
+        }],
+      }),
+    } as unknown as WeRssProvider;
+    const service = new IngestionService(db, werss);
+
+    await expect(service.syncSource("source-1")).resolves.toMatchObject({
+      status: "success",
+      discovered: 1,
+      created: 0,
+      updated: 0,
+      duplicated: 0,
+      ignored: 1,
+    });
+    expect(clientQuery.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO documents"))).toBe(false);
+    expect(clientQuery.mock.calls.some(([sql]) => String(sql).includes("provider_receipts"))).toBe(false);
+  });
+
   it("maps a no-content result to degraded with a 15-minute retry", async () => {
     const binding = {
       source_id: "source-1",
