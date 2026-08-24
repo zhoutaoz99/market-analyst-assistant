@@ -90,7 +90,10 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     try {
       const items = await api<SearchResult[]>(`/v1/providers/werss/search?q=${encodeURIComponent(keyword)}`);
       setResults(items);
-      if (!items.length) setMessage({ type: "error", text: "未找到公众号，请确认 WeRSS 已扫码授权。" });
+      if (!items.length) setMessage({
+        type: "error",
+        text: "未找到匹配的公众号。请检查名称或关键词；若 WeRSS 尚未完成微信扫码授权，请先在 WeRSS 管理端完成授权。",
+      });
     } catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
     finally { setBusy(""); }
   }

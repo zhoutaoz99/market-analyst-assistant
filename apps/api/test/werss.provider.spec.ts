@@ -18,6 +18,27 @@ describe("WeRssProvider", () => {
     jest.restoreAllMocks();
   });
 
+  it("explains how to configure missing API credentials without sending a request", async () => {
+    const fetchMock = jest.spyOn(global, "fetch");
+    const unconfiguredSettings = {
+      get: jest.fn().mockResolvedValue({ ...config, accessKey: "", secretKey: "" }),
+    } as unknown as SettingsService;
+
+    await expect(new WeRssProvider(unconfiguredSettings).resolveSource("测试"))
+      .rejects.toThrow("尚未配置 WeRSS API 凭据");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("turns a rejected AK/SK into an actionable authentication error", async () => {
+    jest.spyOn(global, "fetch").mockResolvedValue(new Response(
+      JSON.stringify({ detail: "Could not validate credentials" }),
+      { status: 401 },
+    ));
+
+    await expect(new WeRssProvider(settings).resolveSource("测试"))
+      .rejects.toThrow("扫码授权成功不能替代 AK/SK 配置");
+  });
+
   it("maps the fakeid and WeRSS search avatar", async () => {
     jest.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({
       code: 0,

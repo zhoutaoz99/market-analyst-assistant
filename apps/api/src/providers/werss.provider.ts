@@ -331,11 +331,16 @@ export class WeRssProvider implements ContentProvider {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), config.requestTimeoutMs);
     try {
+      if (!config.accessKey || !config.secretKey) {
+        throw new ProviderError(
+          "auth_required",
+          "尚未配置 WeRSS API 凭据。请先在 WeRSS 的 Access Key 管理中创建 AK/SK，再到本系统“系统配置 → WeRSS 数据源”填写并保存。",
+          401,
+        );
+      }
       const headers: Record<string, string> = { Accept: "application/json" };
       if (options.body) headers["Content-Type"] = "application/json";
-      if (config.accessKey && config.secretKey) {
-        headers.Authorization = `AK-SK ${config.accessKey}:${config.secretKey}`;
-      }
+      headers.Authorization = `AK-SK ${config.accessKey}:${config.secretKey}`;
       const response = await fetch(`${base}${prefix}${path}`, {
         method: options.method ?? "GET",
         body: options.body ? JSON.stringify(options.body) : undefined,
@@ -345,7 +350,13 @@ export class WeRssProvider implements ContentProvider {
       const text = await response.text();
       if (!response.ok) {
         const message = `WeRSS HTTP ${response.status}: ${text.slice(0, 240)}`;
-        if (response.status === 401 || response.status === 403) throw new ProviderError("auth_required", message, response.status);
+        if (response.status === 401 || response.status === 403) {
+          throw new ProviderError(
+            "auth_required",
+            "WeRSS 拒绝了 API 凭据。请确认本系统中填写的 Access Key 和 Secret Key 来自同一组且仍然有效；扫码授权成功不能替代 AK/SK 配置。",
+            response.status,
+          );
+        }
         if (response.status === 429) throw new ProviderError("rate_limited", message, response.status);
         if (response.status >= 500) throw new ProviderError("transient", message, response.status);
         throw new ProviderError("invalid_response", message, response.status);
