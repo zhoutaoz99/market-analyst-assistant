@@ -10,6 +10,8 @@ import {
   UpdateSourceDto,
 } from "./sources.dto";
 
+const DEFAULT_RSS_POLL_INTERVAL_SEC = 300;
+
 @Injectable()
 export class SourcesService {
   constructor(
@@ -111,7 +113,14 @@ export class SourcesService {
           `INSERT INTO sources(
              id, group_id, platform, name, canonical_key, priority, poll_interval_sec, next_poll_at
            ) VALUES($1,$2,'wechat_mp',$3,$4,$5,$6,now()) RETURNING *`,
-          [id, dto.groupId || null, name, `rss_feed:${feedUrl}`, dto.priority ?? 100, dto.pollIntervalSec ?? 3600],
+          [
+            id,
+            dto.groupId || null,
+            name,
+            `rss_feed:${feedUrl}`,
+            dto.priority ?? 100,
+            dto.pollIntervalSec ?? DEFAULT_RSS_POLL_INTERVAL_SEC,
+          ],
         );
         await client.query(
           `INSERT INTO source_provider_bindings(

@@ -57,7 +57,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         canonical_key TEXT,
         enabled BOOLEAN NOT NULL DEFAULT TRUE,
         priority INTEGER NOT NULL DEFAULT 100,
-        poll_interval_sec INTEGER NOT NULL DEFAULT 3600,
+        poll_interval_sec INTEGER NOT NULL DEFAULT 300,
         next_poll_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         last_document_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -66,6 +66,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       CREATE UNIQUE INDEX IF NOT EXISTS ux_sources_canonical_key
         ON sources(canonical_key) WHERE canonical_key IS NOT NULL;
       CREATE INDEX IF NOT EXISTS ix_sources_due ON sources(enabled, next_poll_at);
+      ALTER TABLE sources ALTER COLUMN poll_interval_sec SET DEFAULT 300;
 
       CREATE TABLE IF NOT EXISTS source_provider_bindings (
         id VARCHAR(40) PRIMARY KEY,

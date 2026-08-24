@@ -6,6 +6,26 @@ import { SourcesService } from "../src/sources/sources.service";
 describe("SourcesService", () => {
   const rss = {} as RssProvider;
 
+  it("uses a five-minute interval for new RSS subscriptions by default", async () => {
+    const rssWithSource = {
+      resolveSource: jest.fn().mockResolvedValue([{
+        providerSourceId: "https://example.com/feed.xml",
+        name: "Test feed",
+      }]),
+    } as unknown as RssProvider;
+    const clientQuery = jest.fn()
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: "rss-source", poll_interval_sec: 300 }] })
+      .mockResolvedValue({ rowCount: 1, rows: [] });
+    const db = {
+      transaction: jest.fn(async (callback: (client: { query: jest.Mock }) => Promise<unknown>) => callback({ query: clientQuery })),
+    } as unknown as PostgresService;
+
+    await expect(new SourcesService(db, rssWithSource).createRssSource({
+      feedUrl: "https://example.com/feed.xml",
+    })).resolves.toEqual(expect.objectContaining({ poll_interval_sec: 300 }));
+    expect(clientQuery.mock.calls[0][1][5]).toBe(300);
+  });
+
   it("deletes an RSS source and its local documents", async () => {
     const clientQuery = jest.fn(async (sql: string) => {
       if (sql.includes("SELECT id, name FROM sources")) return { rowCount: 1, rows: [{ id: "source-1", name: "测试公众号" }] };

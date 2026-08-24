@@ -116,7 +116,7 @@ next_poll_at = 当前时间 + poll_interval_sec + jitter
 jitter = 0 ～ min(300, poll_interval_sec × 10%) 之间的随机整数
 ```
 
-默认间隔为 3600 秒，正常情况下约每 60～65 分钟更新一次。来源从暂停切换为启用时，会把 `next_poll_at` 提前到不晚于当前时间。
+默认间隔为 300 秒，正常情况下约每 5～5.5 分钟更新一次。来源从暂停切换为启用时，会把 `next_poll_at` 提前到不晚于当前时间。
 
 ## 6. 并发与资源限制
 
@@ -174,7 +174,7 @@ jitter = 0 ～ min(300, poll_interval_sec × 10%) 之间的随机整数
 | --- | ---: | --- |
 | `SCHEDULER_ENABLED` | `true` | 是否启用定时同步 |
 | `SCHEDULER_TICK_MS` | `60000` | 到期来源扫描周期 |
-| `poll_interval_sec` | `3600` | 单来源同步间隔，可设 300～86400 秒 |
+| `poll_interval_sec` | `300` | 单来源同步间隔，可设 300～86400 秒 |
 | `RSS_FETCH_TIMEOUT_MS` | `20000` | 单次 Feed HTTP 请求超时 |
 | `RSS_MAX_BYTES` | `5242880` | Feed 最大字节数 |
 | `RSS_ARTICLE_CONCURRENCY` | `3` | 单个 Feed 内的原文抓取并发数 |

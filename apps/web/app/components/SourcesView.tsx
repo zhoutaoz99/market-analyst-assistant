@@ -96,7 +96,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
           feedUrl: rssUrl.trim(),
           name: rssName.trim() || undefined,
           groupId: selectedGroup || undefined,
-          pollIntervalSec: 3600,
+          pollIntervalSec: 300,
         }),
       });
       setRssUrl(""); setRssName("");
@@ -206,7 +206,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               <span className="source-cell rss-name"><i style={{ background: subscription.group_color ?? "#477c70" }}>R</i><b>{subscription.name}</b></span>
               <span className="rss-url" title={redactFeedUrl(subscription.provider_source_id)}>{redactFeedUrl(subscription.provider_source_id)}</span>
               <span className="rss-field rss-group" data-label="分组"><select value={subscription.group_id ?? ""} onChange={(event) => void patchSource(subscription.id, { groupId: event.target.value || null })}><option value="">未分组</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></span>
-              <span className="rss-field rss-interval" data-label="同步频率"><select value={subscription.poll_interval_sec} onChange={(event) => void patchSource(subscription.id, { pollIntervalSec: Number(event.target.value) })}><option value={900}>15 分钟</option><option value={1800}>30 分钟</option><option value={3600}>1 小时</option><option value={21600}>6 小时</option><option value={86400}>每天</option></select></span>
+              <span className="rss-field rss-interval" data-label="同步频率"><select value={subscription.poll_interval_sec} onChange={(event) => void patchSource(subscription.id, { pollIntervalSec: Number(event.target.value) })}><option value={300}>5 分钟</option><option value={900}>15 分钟</option><option value={1800}>30 分钟</option><option value={3600}>1 小时</option><option value={21600}>6 小时</option><option value={86400}>每天</option></select></span>
               <span className="rss-field rss-stats" data-label="公众号 / 文章"><b>{subscription.source_count}</b> / {subscription.document_count}</span>
               <span className="rss-field rss-time" data-label="最近同步">{relativeTime(subscription.last_success_at)}</span>
               <span className="rss-status"><button className={`status-pill ${subscription.provider_status === "active" && subscription.enabled ? "active" : subscription.provider_status === "syncing" ? "syncing" : "warning"}`} title={subscription.last_error}>{subscription.enabled ? statusLabels[subscription.provider_status] ?? subscription.provider_status : "已暂停"}</button></span>
