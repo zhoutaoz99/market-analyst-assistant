@@ -6,13 +6,11 @@ import { IngestionService } from "../src/ingestion/ingestion.service";
 describe("IngestionScheduler", () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it("skips the tick while another provider refresh is running", async () => {
+  it("skips the tick while another scheduled sync is running", async () => {
     const db = { query: jest.fn() } as unknown as PostgresService;
-    const ingestion = {
-      isProviderRefreshRunning: jest.fn().mockReturnValue(true),
-      syncSource: jest.fn(),
-    } as unknown as IngestionService;
+    const ingestion = { syncSource: jest.fn() } as unknown as IngestionService;
     const scheduler = new IngestionScheduler(db, ingestion);
+    (scheduler as unknown as { running: boolean }).running = true;
 
     await scheduler.tick();
 
