@@ -1,12 +1,15 @@
-import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { ConflictException, Injectable, NotFoundException, Optional } from "@nestjs/common";
 import { PostgresService } from "../data/postgres.service";
 import { createId } from "../common/id";
 import { WeRssProvider } from "../providers/werss.provider";
+import { RssProvider } from "../providers/rss.provider";
 import {
   BindWeRssSourceDto,
   CreateGroupDto,
+  CreateRssSourceDto,
   CreateSourceDto,
   UpdateGroupDto,
+  UpdateRssBindingDto,
   UpdateSourceDto,
 } from "./sources.dto";
 
@@ -15,6 +18,7 @@ export class SourcesService {
   constructor(
     private readonly db: PostgresService,
     private readonly werss: WeRssProvider,
+    @Optional() private readonly rss?: RssProvider,
   ) {}
 
   async listGroups() {
@@ -115,6 +119,66 @@ export class SourcesService {
       if ((error as { code?: string }).code === "23505") {
         throw new ConflictException("该公众号已添加");
       }
+      throw error;
+    }
+  }
+
+  async createRssSource(dto: CreateRssSourceDto) {
+    if (!this.rss) throw new NotFoundException("RSS Provider 不可用");
+    const resolved = (await this.rss.resolveSource(dto.feedUrl))[0];
+    const feedUrl = resolved.providerSourceId;
+    const name = dto.name?.trim() || resolved.name;
+    try {
+      return await this.db.transaction(async (client) => {
+        const id = createId("src");
+        const bindingId = createId("bind");
+        const source = await client.query(
+          `INSERT INTO sources(
+             id, group_id, platform, name, canonical_key, priority, poll_interval_sec, next_poll_at
+           ) VALUES($1,$2,'wechat_mp',$3,$4,$5,$6,now()) RETURNING *`,
+          [id, dto.groupId || null, name, `rss_feed:${feedUrl}`, dto.priority ?? 100, dto.pollIntervalSec ?? 3600],
+        );
+        await client.query(
+          `INSERT INTO source_provider_bindings(
+             id, source_id, provider, provider_source_id, priority, status, provider_config
+           ) VALUES($1,$2,'rss',$3,10,'active',$4::jsonb)`,
+          [bindingId, id, feedUrl, JSON.stringify({ feed_title: resolved.name })],
+        );
+        await client.query(
+          `INSERT INTO ingestion_cursors(binding_id, cursor_type) VALUES($1,'published_at')`,
+          [bindingId],
+        );
+        return { ...source.rows[0], binding_id: bindingId, provider: "rss", provider_source_id: feedUrl };
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") throw new ConflictException("该 RSS 订阅源已添加");
+      throw error;
+    }
+  }
+
+  async updateRssBinding(id: string, dto: UpdateRssBindingDto) {
+    if (!this.rss) throw new NotFoundException("RSS Provider 不可用");
+    const resolved = (await this.rss.resolveSource(dto.feedUrl))[0];
+    try {
+      return await this.db.transaction(async (client) => {
+        const result = await client.query(
+          `UPDATE source_provider_bindings b SET provider_source_id=$2,
+             provider_config=jsonb_set(provider_config, '{feed_title}', to_jsonb($3::text), true),
+             status='active', last_error=NULL, updated_at=now()
+           FROM sources s
+           WHERE b.source_id=s.id AND b.source_id=$1 AND b.provider='rss'
+           RETURNING b.id AS binding_id, b.source_id, b.provider, b.provider_source_id, b.status`,
+          [id, resolved.providerSourceId, resolved.name],
+        );
+        if (!result.rowCount) throw new NotFoundException("RSS 订阅不存在");
+        await client.query(
+          "UPDATE sources SET canonical_key=$2, next_poll_at=now(), updated_at=now() WHERE id=$1",
+          [id, `rss_feed:${resolved.providerSourceId}`],
+        );
+        return result.rows[0];
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") throw new ConflictException("该 RSS 订阅源已被其他来源使用");
       throw error;
     }
   }
@@ -236,7 +300,7 @@ export class SourcesService {
     if (!current.rowCount) throw new NotFoundException("公众号不存在");
 
     const binding = current.rows[0];
-    let providerDeleted: boolean | null = null;
+    let providerDeleted: boolean | null = binding.provider === "rss" ? true : null;
     let providerWarning: string | undefined;
     if (binding.provider === "werss" && binding.provider_source_id) {
       try {

@@ -7,6 +7,7 @@
 - 独立 Web 控制台（Next.js 16）；
 - 公众号搜索、添加、启停、删除订阅、手动同步、近一周/近一个月历史同步和按研究主题分组；按 URL 导入创建的手动来源可原地关联为 WeRSS 订阅；
 - WeRSS Provider Adapter，业务与报告模块不依赖 WeRSS 字段；
+- 标准 RSS/Atom 订阅 Adapter：Feed 仅负责发现微信公众号原文链接，正文始终复用现有微信文章解析器；每个来源可配置独立 Feed URL，支持替换 WeChatRSS 或其他 RSS 服务；
 - 公众号文章 URL 手动导入，独立 HTTP/DOM 解析并按需使用 Playwright 回退，不依赖 WeRSS；
 - 单公众号文章时间线；手动导入和自动同步后由已配置的大模型生成时间线摘要；
 - 标准化 Article Store、URL/内容哈希去重、正文更新版本和可持续删除文章；
@@ -128,6 +129,8 @@ MVP 按设计文档的规模假设不引入 Redis/Kafka，PostgreSQL 同时承�
 | --- | --- |
 | `GET/POST /v1/groups` | 公众号分组 |
 | `GET/POST/PATCH /v1/sources` | 来源管理 |
+| `POST /v1/sources/rss` | 添加 RSS/Atom 订阅，请求体包含 `feedUrl`，可选 `name`、`groupId`、`pollIntervalSec` |
+| `PATCH /v1/sources/:id/bindings/rss` | 为已有 RSS 来源切换 Feed URL；保留已入库文章并立即安排下一次轮询 |
 | `POST /v1/sources/:id/sync` | 手动同步 |
 | `POST /v1/sources/:id/history-sync` | 同步历史数据，请求体为 `{"range":"week"}` 或 `{"range":"month"}` |
 | `POST /v1/sources/:id/bindings/werss` | 将手动来源原地关联为 WeRSS 订阅并保留已有文章 |

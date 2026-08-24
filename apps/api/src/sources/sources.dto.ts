@@ -26,6 +26,18 @@ export class BindWeRssSourceDto {
   @IsOptional() @IsString() avatarUrl?: string;
 }
 
+export class CreateRssSourceDto {
+  @IsString() @IsNotEmpty() feedUrl!: string;
+  @IsOptional() @IsString() name?: string;
+  @IsOptional() @IsString() groupId?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(300) @Max(86400) pollIntervalSec?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1000) priority?: number;
+}
+
+export class UpdateRssBindingDto {
+  @IsString() @IsNotEmpty() feedUrl!: string;
+}
+
 export class UpdateSourceDto {
   @IsOptional() @IsString() name?: string;
   @IsOptional() @IsString() groupId?: string | null;

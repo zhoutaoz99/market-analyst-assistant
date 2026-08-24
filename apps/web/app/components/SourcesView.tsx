@@ -57,6 +57,8 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   const [linkingSource, setLinkingSource] = useState<Source | null>(null);
   const [selectedGroup, setSelectedGroup] = useState("");
   const [groupName, setGroupName] = useState("");
+  const [rssUrl, setRssUrl] = useState("");
+  const [rssName, setRssName] = useState("");
   const [showGroupForm, setShowGroupForm] = useState(false);
   const [busy, setBusy] = useState("");
   const [now, setNow] = useState(() => Date.now());
@@ -164,6 +166,27 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     } catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
   }
 
+  async function addRssSource(event: FormEvent) {
+    event.preventDefault();
+    if (!rssUrl.trim()) return;
+    setBusy("add-rss"); setMessage(null);
+    try {
+      await api("/v1/sources/rss", {
+        method: "POST",
+        body: JSON.stringify({
+          feedUrl: rssUrl.trim(),
+          name: rssName.trim() || undefined,
+          groupId: selectedGroup || undefined,
+          pollIntervalSec: 3600,
+        }),
+      });
+      setRssUrl(""); setRssName("");
+      setMessage({ type: "ok", text: "RSS 订阅已添加；系统只读取文章原链接，并通过现有微信文章解析链路入库。" });
+      await load();
+    } catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
+    finally { setBusy(""); }
+  }
+
   async function patchSource(id: string, body: Record<string, unknown>) {
     try { await api(`/v1/sources/${id}`, { method: "PATCH", body: JSON.stringify(body) }); await load(); }
     catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
@@ -255,6 +278,20 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
       <section className="group-ribbon">
         <div className="group-chip all"><i />全部来源 <b>{sources.length}</b></div>
         {groups.map((group) => <div className="group-chip" key={group.id}><i style={{ background: group.color }} />{group.name}<b>{group.source_count}</b></div>)}
+      </section>
+
+      <section className="panel add-source-panel rss-source-panel">
+        <div className="panel-heading">
+          <div><p className="eyebrow">RSS DISCOVERY</p><h3>通过 RSS 订阅公众号</h3></div>
+          <span className="step-badge">RSS 仅用于发现原文链接</span>
+        </div>
+        <form className="rss-source-form" onSubmit={addRssSource}>
+          <label><span>RSS / Atom 地址</span><input type="url" required value={rssUrl} onChange={(event) => setRssUrl(event.target.value)} placeholder="https://example.com/api/rss/公众号ID" /></label>
+          <label><span>显示名称（可选）</span><input value={rssName} onChange={(event) => setRssName(event.target.value)} placeholder="默认使用 Feed 标题" /></label>
+          <label><span>归入分组</span><select value={selectedGroup} onChange={(event) => setSelectedGroup(event.target.value)}><option value="">未分组</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
+          <button className="primary" disabled={busy === "add-rss"}>{busy === "add-rss" ? "验证并添加中…" : "添加 RSS 订阅"}</button>
+        </form>
+        <p className="rss-source-help">可为每个公众号填写不同 RSS 地址，也可使用聚合 Feed。RSS 正文不会入库；系统会重新访问每条微信原文并沿用当前解析、去重和摘要流程。</p>
       </section>
 
       <section className="panel add-source-panel" id="source-link-panel">

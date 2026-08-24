@@ -3,8 +3,10 @@ import { ProviderError } from "../providers/provider.types";
 import {
   BindWeRssSourceDto,
   CreateGroupDto,
+  CreateRssSourceDto,
   CreateSourceDto,
   UpdateGroupDto,
+  UpdateRssBindingDto,
   UpdateSourceDto,
 } from "./sources.dto";
 import { SourcesService } from "./sources.service";
@@ -48,6 +50,16 @@ export class SourcesController {
     }
   }
 
+  @Post("sources/rss")
+  async createRssSource(@Body() dto: CreateRssSourceDto) {
+    try {
+      return await this.sources.createRssSource(dto);
+    } catch (error) {
+      if (error instanceof ProviderError) throw new BadGatewayException(error.message);
+      throw error;
+    }
+  }
+
   @Patch("sources/:id")
   updateSource(@Param("id") id: string, @Body() dto: UpdateSourceDto) {
     return this.sources.updateSource(id, dto);
@@ -57,6 +69,16 @@ export class SourcesController {
   async bindWeRss(@Param("id") id: string, @Body() dto: BindWeRssSourceDto) {
     try {
       return await this.sources.bindWeRss(id, dto);
+    } catch (error) {
+      if (error instanceof ProviderError) throw new BadGatewayException(error.message);
+      throw error;
+    }
+  }
+
+  @Patch("sources/:id/bindings/rss")
+  async updateRssBinding(@Param("id") id: string, @Body() dto: UpdateRssBindingDto) {
+    try {
+      return await this.sources.updateRssBinding(id, dto);
     } catch (error) {
       if (error instanceof ProviderError) throw new BadGatewayException(error.message);
       throw error;

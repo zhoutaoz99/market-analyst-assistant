@@ -147,6 +147,8 @@ input:focus, select:focus, textarea:focus { border-color: #65a99a; box-shadow: 0
 .step-badge { padding: 6px 10px; border-radius: 14px; color: #7f6c49 !important; background: #faf5e9; }
 .compact-action { min-height: 31px; padding: 0 11px; font-size: 9px; }
 .source-search { margin-top: 20px; display: flex; gap: 9px; }
+.rss-source-form { margin-top: 20px; display: grid; grid-template-columns: minmax(260px, 1.5fr) minmax(180px, .8fr) minmax(140px, .6fr) auto; align-items: end; gap: 9px; }
+.rss-source-help { margin: 10px 0 0; color: var(--muted); font-size: 9px; line-height: 1.6; }
 .source-search input { min-height: 44px; }
 .search-results { margin-top: 13px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: #f9faf9; }
 .search-results-head { min-height: 31px; padding: 2px 8px 7px; display: flex; align-items: center; justify-content: space-between; color: #84908c; font-size: 9px; }
