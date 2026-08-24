@@ -18,7 +18,6 @@ export class IngestionScheduler {
     if (
       process.env.SCHEDULER_ENABLED === "false"
       || this.running
-      || this.ingestion.isProviderRefreshRunning()
     ) return;
     this.running = true;
     try {

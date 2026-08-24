@@ -1,10 +1,8 @@
 import { BadGatewayException, Body, Controller, Delete, Get, Param, Patch, Post, Query } from "@nestjs/common";
 import { ProviderError } from "../providers/provider.types";
 import {
-  BindWeRssSourceDto,
   CreateGroupDto,
   CreateRssSourceDto,
-  CreateSourceDto,
   UpdateGroupDto,
   UpdateRssBindingDto,
   UpdateSourceDto,
@@ -40,16 +38,6 @@ export class SourcesController {
     return this.sources.listSources(groupId);
   }
 
-  @Post("sources")
-  async createSource(@Body() dto: CreateSourceDto) {
-    try {
-      return await this.sources.createSource(dto);
-    } catch (error) {
-      if (error instanceof ProviderError) throw new BadGatewayException(error.message);
-      throw error;
-    }
-  }
-
   @Post("sources/rss")
   async createRssSource(@Body() dto: CreateRssSourceDto) {
     try {
@@ -63,16 +51,6 @@ export class SourcesController {
   @Patch("sources/:id")
   updateSource(@Param("id") id: string, @Body() dto: UpdateSourceDto) {
     return this.sources.updateSource(id, dto);
-  }
-
-  @Post("sources/:id/bindings/werss")
-  async bindWeRss(@Param("id") id: string, @Body() dto: BindWeRssSourceDto) {
-    try {
-      return await this.sources.bindWeRss(id, dto);
-    } catch (error) {
-      if (error instanceof ProviderError) throw new BadGatewayException(error.message);
-      throw error;
-    }
   }
 
   @Patch("sources/:id/bindings/rss")

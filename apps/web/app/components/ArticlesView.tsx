@@ -174,7 +174,7 @@ export function ArticlesView() {
   return (
     <div className="page-stack">
       <section className="section-intro">
-        <div><p className="eyebrow">CANONICAL ARTICLE STORE</p><h2>文章资料库</h2><p>这里展示自有数据库中的标准化文章；WeRSS 停机也不影响历史查询。</p></div>
+        <div><p className="eyebrow">CANONICAL ARTICLE STORE</p><h2>文章资料库</h2><p>这里展示通过 RSS 同步或手动导入并标准化保存的文章。</p></div>
         <div className="count-emblem"><b>{total}</b><span>篇文章</span></div>
       </section>
 

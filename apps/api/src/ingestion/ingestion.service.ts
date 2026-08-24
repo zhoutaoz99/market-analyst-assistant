@@ -5,7 +5,6 @@ import {
   Logger,
   NotFoundException,
   OnApplicationBootstrap,
-  Optional,
 } from "@nestjs/common";
 import { PoolClient } from "pg";
 import { PostgresService } from "../data/postgres.service";
@@ -16,7 +15,6 @@ import { stripMarkdownImages } from "../documents/content-formats";
 import { ArticleSummaryCandidate, ArticleSummaryService } from "../documents/article-summary.service";
 import { ContentProvider, ProviderDocument, ProviderError } from "../providers/provider.types";
 import { RssProvider } from "../providers/rss.provider";
-import { WeRssProvider } from "../providers/werss.provider";
 import { HistorySyncRange } from "./ingestion.dto";
 
 interface SourceBinding {
@@ -27,8 +25,6 @@ interface SourceBinding {
   binding_id: string;
   provider: string;
   provider_source_id: string;
-  provider_status: string;
-  last_success_at: Date | null;
   has_documents: boolean;
 }
 
@@ -42,13 +38,11 @@ interface HistorySyncOptions {
 export class IngestionService implements OnApplicationBootstrap {
   private readonly logger = new Logger(IngestionService.name);
   private readonly syncingSourceIds = new Set<string>();
-  private refreshOwnerSourceId: string | null = null;
 
   constructor(
     private readonly db: PostgresService,
-    private readonly werss: WeRssProvider,
     private readonly articleSummaries: ArticleSummaryService,
-    @Optional() private readonly rss?: RssProvider,
+    private readonly rss: RssProvider,
   ) {}
 
   async onApplicationBootstrap() {
@@ -76,10 +70,6 @@ export class IngestionService implements OnApplicationBootstrap {
     return this.runSync(sourceId, true, { range, since, maxPages });
   }
 
-  isProviderRefreshRunning() {
-    return this.refreshOwnerSourceId !== null;
-  }
-
   private async runSync(sourceId: string, refresh: boolean, history?: HistorySyncOptions) {
     if (this.syncingSourceIds.has(sourceId)) {
       throw new ConflictException("该公众号正在采集中，请等待当前任务完成");
@@ -88,34 +78,6 @@ export class IngestionService implements OnApplicationBootstrap {
     try {
       const binding = await this.getBinding(sourceId);
       const provider = this.providerFor(binding.provider);
-      let initialCollection = binding.provider === "werss" && binding.provider_status === "syncing" && !binding.last_success_at;
-      if (binding.provider === "werss" && !binding.provider_source_id.startsWith("MP_WXS_")) {
-        const registeredId = await this.werss.registerSource({
-          providerSourceId: binding.provider_source_id,
-          name: binding.source_name,
-        });
-        if (registeredId !== binding.provider_source_id) {
-          await this.db.query(
-            "UPDATE source_provider_bindings SET provider_source_id=$2, updated_at=now() WHERE id=$1",
-            [binding.binding_id, registeredId],
-          );
-          binding.provider_source_id = registeredId;
-        }
-        initialCollection = true;
-      }
-
-      if (history && initialCollection) {
-        throw new ConflictException("该公众号首次采集尚未完成，请完成首次采集后再同步历史数据");
-      }
-
-      const providerRefresh = Boolean(history) || (refresh && !initialCollection);
-      if (binding.provider === "werss" && providerRefresh) {
-        if (this.refreshOwnerSourceId && this.refreshOwnerSourceId !== sourceId) {
-          throw new ConflictException("另一个公众号正在调用微信采集，请等待其完成后再同步");
-        }
-        this.refreshOwnerSourceId = sourceId;
-      }
-
       await this.db.query(
         `UPDATE source_provider_bindings SET status='syncing', last_error=NULL,
            provider_config=jsonb_set(provider_config, '{sync_started_at}', to_jsonb(now()), true),
@@ -123,9 +85,6 @@ export class IngestionService implements OnApplicationBootstrap {
         [binding.binding_id],
       );
 
-      const waitForContentMs = initialCollection
-        ? Number(process.env.WERSS_INITIAL_IMPORT_WAIT_MS ?? 60000)
-        : Number(process.env.WERSS_SYNC_WAIT_MS ?? 240000);
       const fetched = history
         ? await provider.listHistory(
             binding.provider_source_id,
@@ -133,9 +92,8 @@ export class IngestionService implements OnApplicationBootstrap {
             history.maxPages,
           )
         : await provider.listLatest(binding.provider_source_id, 50, {
-            refresh: providerRefresh,
+            refresh,
             requireContent: !binding.has_documents,
-            waitForContentMs,
           });
       const items = fetched.documents;
       const stats = await this.db.transaction(async (client) => {
@@ -229,7 +187,6 @@ export class IngestionService implements OnApplicationBootstrap {
       });
       throw error;
     } finally {
-      if (this.refreshOwnerSourceId === sourceId) this.refreshOwnerSourceId = null;
       this.syncingSourceIds.delete(sourceId);
     }
   }
@@ -237,8 +194,7 @@ export class IngestionService implements OnApplicationBootstrap {
   private async getBinding(sourceId: string): Promise<SourceBinding> {
     const result = await this.db.query<SourceBinding>(
       `SELECT s.id AS source_id, s.name AS source_name, s.platform, s.poll_interval_sec,
-              b.id AS binding_id, b.provider, b.provider_source_id, b.status AS provider_status,
-              b.last_success_at,
+              b.id AS binding_id, b.provider, b.provider_source_id,
               EXISTS(SELECT 1 FROM documents d WHERE d.source_id=s.id) AS has_documents
        FROM sources s JOIN source_provider_bindings b ON b.source_id=s.id
        WHERE s.id=$1 AND b.enabled ORDER BY b.priority LIMIT 1`,
@@ -250,8 +206,7 @@ export class IngestionService implements OnApplicationBootstrap {
   }
 
   private providerFor(name: string): ContentProvider {
-    if (name === "werss") return this.werss;
-    if (name === "rss" && this.rss) return this.rss;
+    if (name === "rss") return this.rss;
     throw new NotFoundException(`Provider ${name} 尚未实现`);
   }
 

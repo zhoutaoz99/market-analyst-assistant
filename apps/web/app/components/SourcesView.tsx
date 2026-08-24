@@ -4,13 +4,6 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, relativeTime } from "../lib/api";
 import { Group, Source } from "../lib/types";
 
-interface SearchResult {
-  providerSourceId: string;
-  name: string;
-  description?: string;
-  avatarUrl?: string;
-}
-
 interface SyncResult {
   status: "success" | "rate_limited";
   created: number;
@@ -26,7 +19,6 @@ interface DeleteSourceResult {
   deleted: true;
   deleted_documents: number;
   provider_deleted: boolean | null;
-  provider_warning?: string;
 }
 
 type HistorySyncRange = "week" | "month";
@@ -51,10 +43,6 @@ const statusLabels: Record<string, string> = {
 export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: string) => void }) {
   const [groups, setGroups] = useState<Group[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [selected, setSelected] = useState<SearchResult | null>(null);
-  const [linkingSource, setLinkingSource] = useState<Source | null>(null);
   const [selectedGroup, setSelectedGroup] = useState("");
   const [groupName, setGroupName] = useState("");
   const [rssUrl, setRssUrl] = useState("");
@@ -85,76 +73,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     const timer = window.setInterval(() => void load(), 5000);
     return () => window.clearInterval(timer);
   }, [load, sources]);
-
-  async function searchWeRss(keyword: string) {
-    if (!keyword.trim()) return;
-    setBusy("search"); setMessage(null); setSelected(null);
-    try {
-      const items = await api<SearchResult[]>(`/v1/providers/werss/search?q=${encodeURIComponent(keyword)}`);
-      setResults(items);
-      if (!items.length) setMessage({
-        type: "error",
-        text: "未找到匹配的公众号。请检查名称或关键词；若 WeRSS 尚未完成微信扫码授权，请先在 WeRSS 管理端完成授权。",
-      });
-    } catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
-    finally { setBusy(""); }
-  }
-
-  async function search(event: FormEvent) {
-    event.preventDefault();
-    await searchWeRss(query);
-  }
-
-  async function beginLinking(source: Source) {
-    setLinkingSource(source);
-    setQuery(source.name);
-    setResults([]);
-    setSelected(null);
-    setMessage(null);
-    window.setTimeout(() => document.getElementById("source-link-panel")?.scrollIntoView({ behavior: "smooth" }), 0);
-    await searchWeRss(source.name);
-  }
-
-  function cancelLinking() {
-    setLinkingSource(null);
-    setQuery("");
-    setResults([]);
-    setSelected(null);
-  }
-
-  async function addSource() {
-    if (!selected) return;
-    setBusy(linkingSource ? "link" : "add");
-    try {
-      if (linkingSource) {
-        await api(`/v1/sources/${linkingSource.id}/bindings/werss`, {
-          method: "POST",
-          body: JSON.stringify({
-            providerSourceId: selected.providerSourceId,
-            description: selected.description,
-            avatarUrl: selected.avatarUrl,
-          }),
-        });
-      } else {
-        await api("/v1/sources", { method: "POST", body: JSON.stringify({
-          name: selected.name, providerSourceId: selected.providerSourceId,
-          description: selected.description, avatarUrl: selected.avatarUrl,
-          groupId: selectedGroup || undefined, pollIntervalSec: 3600,
-        }) });
-      }
-      const completedLink = linkingSource;
-      setResults([]); setSelected(null); setQuery("");
-      setLinkingSource(null);
-      setMessage({
-        type: "ok",
-        text: completedLink
-          ? `已将「${completedLink.name}」关联到 WeRSS，原有 ${completedLink.document_count} 篇文章已保留，调度器将自动开始同步。`
-          : `已添加「${selected.name}」，调度器将自动同步文章。`,
-      });
-      await load();
-    } catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
-    finally { setBusy(""); }
-  }
 
   async function createGroup(event: FormEvent) {
     event.preventDefault();
@@ -197,17 +115,14 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     const articleWarning = source.document_count
       ? `，并永久删除其下 ${source.document_count} 篇本地文章`
       : "";
-    const providerWarning = source.provider ? "\n\n该公众号也会从 WeRSS 中取消订阅。" : "";
-    if (!window.confirm(`确定删除${deleteTarget}${articleWarning}吗？${providerWarning}`)) return;
+    if (!window.confirm(`确定删除${deleteTarget}${articleWarning}吗？`)) return;
 
     setBusy(`${source.id}:delete`); setMessage(null);
     try {
       const result = await api<DeleteSourceResult>(`/v1/sources/${source.id}`, { method: "DELETE" });
       setMessage({
-        type: result.provider_warning ? "warning" : "ok",
-        text: result.provider_warning
-          ? `已删除本地${deleteTarget}${result.deleted_documents ? `及 ${result.deleted_documents} 篇文章` : ""}；${result.provider_warning}，请稍后在 WeRSS 管理端清理。`
-          : `已删除${deleteTarget}${result.deleted_documents ? `及 ${result.deleted_documents} 篇文章` : ""}。`,
+        type: "ok",
+        text: `已删除${deleteTarget}${result.deleted_documents ? `及 ${result.deleted_documents} 篇文章` : ""}。`,
       });
       await load();
     } catch (error) {
@@ -294,44 +209,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
         <p className="rss-source-help">可为每个公众号填写不同 RSS 地址，也可使用聚合 Feed。RSS 正文不会入库；系统会重新访问每条微信原文并沿用当前解析、去重和摘要流程。</p>
       </section>
 
-      <section className="panel add-source-panel" id="source-link-panel">
-        <div className="panel-heading">
-          <div>
-            <p className="eyebrow">{linkingSource ? "LINK SUBSCRIPTION" : "ADD SOURCE"}</p>
-            <h3>{linkingSource ? `将「${linkingSource.name}」关联到 WeRSS` : "从 WeRSS 添加公众号"}</h3>
-          </div>
-          {linkingSource
-            ? <button className="secondary compact-action" type="button" onClick={cancelLinking}>取消关联</button>
-            : <span className="step-badge">扫码授权需在 localhost:8001 完成</span>}
-        </div>
-        <form className="source-search" onSubmit={search}>
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="输入公众号名称或关键词" />
-          <button className="primary" disabled={busy === "search"}>{busy === "search" ? "搜索中…" : "搜索公众号"}</button>
-        </form>
-        {results.length > 0 && (
-          <div className="search-results">
-            <div className="search-results-head">
-              <span>找到 {results.length} 个公众号</span>
-              <button type="button" onClick={() => { setResults([]); setSelected(null); }}>收起结果</button>
-            </div>
-            {results.map((item) => (
-              <button key={item.providerSourceId} className={selected?.providerSourceId === item.providerSourceId ? "selected" : ""} onClick={() => setSelected(item)}>
-                <span className="avatar">{item.avatarUrl ? <img src={item.avatarUrl} alt="" /> : item.name.slice(0, 1)}</span>
-                <span><b>{item.name}</b><small>{item.description || item.providerSourceId}</small></span><i>✓</i>
-              </button>
-            ))}
-            {selected && (
-              <div className="selection-action">
-                {linkingSource
-                  ? <p className="link-source-note">将保留该来源现有文章和分组，只增加 WeRSS 自动同步能力。</p>
-                  : <label><span>归入分组</span><select value={selectedGroup} onChange={(event) => setSelectedGroup(event.target.value)}><option value="">未分组</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}
-                <button className="primary" onClick={addSource} disabled={busy === "add" || busy === "link"}>{linkingSource ? "确认关联" : "确认添加"}</button>
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-
       <section className="panel table-panel">
         <div className="panel-heading"><div><p className="eyebrow">MONITORING</p><h3>已管理公众号</h3></div><span>{sources.filter((item) => item.enabled).length} 个启用</span></div>
         <div className="data-table source-table">
@@ -352,7 +229,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               <span className="row-actions">
                 <button onClick={() => onOpenTimeline?.(source.id)}>时间线</button>
                 {manualOnly ? <>
-                  <button onClick={() => void beginLinking(source)} disabled={Boolean(busy)}>关联订阅</button>
                   <button className="danger-action" onClick={() => void deleteSource(source)} disabled={Boolean(busy)}>删除来源</button>
                 </> : <>
                   <button onClick={() => void syncSource(source)} disabled={Boolean(busy) || initialCollectionPending || coolingDown}>{(syncingHere && !historySyncing) || initialCollectionPending ? "采集中" : coolingDown ? "冷却中" : source.provider_status === "syncing" ? "检查结果" : "同步"}</button>
@@ -373,7 +249,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               </span>
             </div>
           })}
-          {!sources.length && <div className="table-empty">还没有公众号。请先在 WeRSS 扫码授权，然后从上方搜索添加。</div>}
+          {!sources.length && <div className="table-empty">还没有公众号。请从上方添加 RSS / Atom 订阅。</div>}
         </div>
       </section>
     </div>

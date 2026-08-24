@@ -3,10 +3,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "../lib/api";
 
-interface WeRssConfig {
-  baseUrl: string; apiBasePath: string; accessKey: string; secretKey: string;
-  requestTimeoutMs: number; hasAccessKey?: boolean; hasSecretKey?: boolean;
-}
 interface LlmConfig {
   baseUrl: string; apiKey: string; model: string; temperature: number;
   maxDocuments: number; hasApiKey?: boolean;
@@ -18,7 +14,6 @@ interface DeliveryConfig {
 }
 
 export function SettingsView() {
-  const [werss, setWerss] = useState<WeRssConfig>({ baseUrl: "http://werss:8001", apiBasePath: "/api/v1/wx", accessKey: "", secretKey: "", requestTimeoutMs: 30000 });
   const [llm, setLlm] = useState<LlmConfig>({ baseUrl: "https://api.openai.com/v1", apiKey: "", model: "gpt-5-mini", temperature: 0.2, maxDocuments: 40 });
   const [delivery, setDelivery] = useState<DeliveryConfig>({ smtpHost: "", smtpPort: 465, smtpSecure: true, smtpUser: "", smtpPassword: "", mailFrom: "", webhookUrl: "", webhookBearerToken: "" });
   const [busy, setBusy] = useState("");
@@ -26,10 +21,9 @@ export function SettingsView() {
 
   useEffect(() => {
     Promise.all([
-      api<WeRssConfig>("/v1/settings/werss"),
       api<LlmConfig>("/v1/settings/llm"),
       api<DeliveryConfig>("/v1/settings/delivery"),
-    ]).then(([w, l, d]) => { setWerss(w); setLlm(l); setDelivery(d); })
+    ]).then(([l, d]) => { setLlm(l); setDelivery(d); })
       .catch((error: Error) => setMessage({ type: "error", text: error.message }));
   }, []);
 
@@ -37,7 +31,7 @@ export function SettingsView() {
     event.preventDefault(); setBusy(key); setMessage(null);
     try {
       const next = await api<T>(`/v1/settings/${key}`, { method: "PUT", body: JSON.stringify(value) });
-      setter(next); setMessage({ type: "ok", text: `${key === "llm" ? "LLM" : key === "werss" ? "WeRSS" : "投递"}配置已安全保存。` });
+      setter(next); setMessage({ type: "ok", text: `${key === "llm" ? "LLM" : "投递"}配置已安全保存。` });
     } catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
     finally { setBusy(""); }
   }
@@ -69,18 +63,6 @@ export function SettingsView() {
           <label><span>单次最多文章</span><input type="number" min="1" max="100" value={llm.maxDocuments} onChange={(event) => setLlm({ ...llm, maxDocuments: Number(event.target.value) })} /></label>
         </div>
         <div className="settings-actions"><small>保存后再测试连接，模型将用于后续日报、周报与月报。</small><button className="primary" disabled={busy === "llm"}>{busy === "llm" ? "保存中…" : "保存 LLM 配置"}</button></div>
-      </form>
-
-      <form className="settings-card panel" onSubmit={(event) => void save(event, "werss", werss, setWerss)}>
-        <div className="settings-card-head"><span className="settings-icon source">微</span><div><p className="eyebrow">CONTENT PROVIDER</p><h3>WeRSS 数据源</h3><p>WeRSS 只负责发现与获取，文章会标准化保存到本系统 PostgreSQL。</p></div><button type="button" className="secondary" onClick={() => void test("/v1/providers/werss/health", "WeRSS 测试")} disabled={Boolean(busy)}>健康检查</button></div>
-        <div className="settings-grid">
-          <label className="wide"><span>服务地址</span><input value={werss.baseUrl} onChange={(event) => setWerss({ ...werss, baseUrl: event.target.value })} /></label>
-          <label><span>API Base Path</span><input value={werss.apiBasePath} onChange={(event) => setWerss({ ...werss, apiBasePath: event.target.value })} /></label>
-          <label><span>请求超时（毫秒）</span><input type="number" value={werss.requestTimeoutMs} onChange={(event) => setWerss({ ...werss, requestTimeoutMs: Number(event.target.value) })} /></label>
-          <label><span>Access Key {werss.hasAccessKey && <i className="configured">已配置</i>}</span><input type="password" value={werss.accessKey} onChange={(event) => setWerss({ ...werss, accessKey: event.target.value })} placeholder={werss.hasAccessKey ? "留空则保持不变" : "Access Key"} /></label>
-          <label><span>Secret Key {werss.hasSecretKey && <i className="configured">已配置</i>}</span><input type="password" value={werss.secretKey} onChange={(event) => setWerss({ ...werss, secretKey: event.target.value })} placeholder={werss.hasSecretKey ? "留空则保持不变" : "Secret Key"} /></label>
-        </div>
-        <div className="settings-actions"><small>首次启动请访问 <a href="http://localhost:8001" target="_blank" rel="noreferrer">localhost:8001 ↗</a> 扫码并创建 AK/SK。</small><button className="primary" disabled={busy === "werss"}>保存 WeRSS 配置</button></div>
       </form>
 
       <form className="settings-card panel" onSubmit={(event) => void save(event, "delivery", delivery, setDelivery)}>

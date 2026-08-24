@@ -1,11 +1,3 @@
-export interface WeRssSettings {
-  baseUrl: string;
-  apiBasePath: string;
-  accessKey: string;
-  secretKey: string;
-  requestTimeoutMs: number;
-}
-
 export interface LlmSettings {
   baseUrl: string;
   apiKey: string;

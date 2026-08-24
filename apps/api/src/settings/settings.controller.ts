@@ -3,28 +3,11 @@ import { SettingsService } from "./settings.service";
 import {
   UpdateDeliverySettingsDto,
   UpdateLlmSettingsDto,
-  UpdateWeRssSettingsDto,
 } from "./settings.dto";
 
 @Controller("settings")
 export class SettingsController {
   constructor(private readonly settings: SettingsService) {}
-
-  @Get("werss")
-  async getWeRss() {
-    return this.settings.publicView("werss", await this.settings.get("werss"));
-  }
-
-  @Put("werss")
-  async updateWeRss(@Body() dto: UpdateWeRssSettingsDto) {
-    const current = await this.settings.get("werss");
-    const next = await this.settings.update("werss", {
-      ...dto,
-      accessKey: dto.accessKey || current.accessKey,
-      secretKey: dto.secretKey || current.secretKey,
-    });
-    return this.settings.publicView("werss", next);
-  }
 
   @Get("llm")
   async getLlm() {

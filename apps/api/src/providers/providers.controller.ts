@@ -1,28 +1,18 @@
-import { BadGatewayException, Controller, Get, Query } from "@nestjs/common";
-import { WeRssProvider } from "./werss.provider";
-import { ProviderError } from "./provider.types";
+import { Controller, Get } from "@nestjs/common";
+import { RssProvider } from "./rss.provider";
 
 @Controller("providers")
 export class ProvidersController {
-  constructor(private readonly werss: WeRssProvider) {}
+  constructor(private readonly rss: RssProvider) {}
 
-  @Get("werss/capabilities")
+  @Get("rss/capabilities")
   capabilities() {
-    return this.werss.capabilities();
+    return this.rss.capabilities();
   }
 
-  @Get("werss/health")
+  @Get("rss/health")
   health() {
-    return this.werss.healthCheck();
-  }
-
-  @Get("werss/search")
-  search(@Query("q") query = "") {
-    if (!query.trim()) return [];
-    return this.werss.resolveSource(query.trim()).catch((error: unknown) => {
-      if (error instanceof ProviderError) throw new BadGatewayException(error.message);
-      throw error;
-    });
+    return this.rss.healthCheck();
   }
 }
 

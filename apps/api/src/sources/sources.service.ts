@@ -1,13 +1,10 @@
-import { ConflictException, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import { PostgresService } from "../data/postgres.service";
 import { createId } from "../common/id";
-import { WeRssProvider } from "../providers/werss.provider";
 import { RssProvider } from "../providers/rss.provider";
 import {
-  BindWeRssSourceDto,
   CreateGroupDto,
   CreateRssSourceDto,
-  CreateSourceDto,
   UpdateGroupDto,
   UpdateRssBindingDto,
   UpdateSourceDto,
@@ -17,8 +14,7 @@ import {
 export class SourcesService {
   constructor(
     private readonly db: PostgresService,
-    private readonly werss: WeRssProvider,
-    @Optional() private readonly rss?: RssProvider,
+    private readonly rss: RssProvider,
   ) {}
 
   async listGroups() {
@@ -81,50 +77,7 @@ export class SourcesService {
     return result.rows;
   }
 
-  async createSource(dto: CreateSourceDto) {
-    try {
-      const configuredDelay = Number(process.env.INITIAL_SOURCE_SYNC_DELAY_SEC ?? 240);
-      const initialSyncDelaySec = Number.isFinite(configuredDelay) ? Math.max(60, configuredDelay) : 240;
-      const externalSourceId = dto.providerSourceId.trim();
-      const providerSourceId = await this.werss.registerSource({
-        providerSourceId: externalSourceId,
-        name: dto.name,
-        description: dto.description,
-        avatarUrl: dto.avatarUrl,
-      });
-      return await this.db.transaction(async (client) => {
-        const id = createId("src");
-        const bindingId = createId("bind");
-        const canonicalKey = dto.canonicalKey?.trim() || `wechat_mp:${externalSourceId}`;
-        const source = await client.query(
-          `INSERT INTO sources(
-             id, group_id, platform, name, canonical_key, priority, poll_interval_sec, next_poll_at
-           ) VALUES ($1,$2,'wechat_mp',$3,$4,$5,$6,now() + ($7 * interval '1 second')) RETURNING *`,
-          [id, dto.groupId || null, dto.name.trim(), canonicalKey, dto.priority ?? 100,
-            dto.pollIntervalSec ?? 3600, initialSyncDelaySec],
-        );
-        await client.query(
-          `INSERT INTO source_provider_bindings(
-             id, source_id, provider, provider_source_id, priority, status
-           ) VALUES ($1,$2,'werss',$3,10,'syncing')`,
-          [bindingId, id, providerSourceId],
-        );
-        await client.query(
-          `INSERT INTO ingestion_cursors(binding_id, cursor_type) VALUES ($1, 'published_at')`,
-          [bindingId],
-        );
-        return { ...source.rows[0], binding_id: bindingId, provider: "werss" };
-      });
-    } catch (error) {
-      if ((error as { code?: string }).code === "23505") {
-        throw new ConflictException("该公众号已添加");
-      }
-      throw error;
-    }
-  }
-
   async createRssSource(dto: CreateRssSourceDto) {
-    if (!this.rss) throw new NotFoundException("RSS Provider 不可用");
     const resolved = (await this.rss.resolveSource(dto.feedUrl))[0];
     const feedUrl = resolved.providerSourceId;
     const name = dto.name?.trim() || resolved.name;
@@ -157,7 +110,6 @@ export class SourcesService {
   }
 
   async updateRssBinding(id: string, dto: UpdateRssBindingDto) {
-    if (!this.rss) throw new NotFoundException("RSS Provider 不可用");
     const resolved = (await this.rss.resolveSource(dto.feedUrl))[0];
     try {
       return await this.db.transaction(async (client) => {
@@ -179,81 +131,6 @@ export class SourcesService {
       });
     } catch (error) {
       if ((error as { code?: string }).code === "23505") throw new ConflictException("该 RSS 订阅源已被其他来源使用");
-      throw error;
-    }
-  }
-
-  async bindWeRss(id: string, dto: BindWeRssSourceDto) {
-    const candidate = await this.db.query<{ id: string; name: string; has_binding: boolean }>(
-      `SELECT s.id, s.name,
-              EXISTS(SELECT 1 FROM source_provider_bindings b WHERE b.source_id=s.id) AS has_binding
-       FROM sources s WHERE s.id=$1`,
-      [id],
-    );
-    if (!candidate.rowCount) throw new NotFoundException("公众号不存在");
-    if (candidate.rows[0].has_binding) throw new ConflictException("该公众号已经关联了同步订阅");
-
-    const externalSourceId = dto.providerSourceId.trim();
-    const providerSourceId = await this.werss.registerSource({
-      providerSourceId: externalSourceId,
-      name: candidate.rows[0].name,
-      description: dto.description,
-      avatarUrl: dto.avatarUrl,
-    });
-    const configuredDelay = Number(process.env.INITIAL_SOURCE_SYNC_DELAY_SEC ?? 240);
-    const initialSyncDelaySec = Number.isFinite(configuredDelay) ? Math.max(60, configuredDelay) : 240;
-
-    try {
-      return await this.db.transaction(async (client) => {
-        const source = await client.query<{ id: string; name: string }>(
-          "SELECT id, name FROM sources WHERE id=$1 FOR UPDATE",
-          [id],
-        );
-        if (!source.rowCount) throw new NotFoundException("公众号不存在");
-
-        const existingBinding = await client.query<{ source_id: string }>(
-          `SELECT source_id FROM source_provider_bindings
-           WHERE source_id=$1 OR (provider='werss' AND provider_source_id=$2)
-           LIMIT 1`,
-          [id, providerSourceId],
-        );
-        if (existingBinding.rowCount) {
-          if (existingBinding.rows[0].source_id === id) {
-            throw new ConflictException("该公众号已经关联了同步订阅");
-          }
-          throw new ConflictException("该 WeRSS 订阅已关联到其他公众号");
-        }
-
-        const bindingId = createId("bind");
-        await client.query(
-          `INSERT INTO source_provider_bindings(
-             id, source_id, provider, provider_source_id, priority, status
-           ) VALUES($1,$2,'werss',$3,10,'syncing')`,
-          [bindingId, id, providerSourceId],
-        );
-        await client.query(
-          `INSERT INTO ingestion_cursors(binding_id, cursor_type) VALUES($1,'published_at')`,
-          [bindingId],
-        );
-        const updated = await client.query(
-          `UPDATE sources SET enabled=true,
-             next_poll_at=now() + ($2 * interval '1 second'), updated_at=now()
-           WHERE id=$1 RETURNING *`,
-          [id, initialSyncDelaySec],
-        );
-        return {
-          ...updated.rows[0],
-          binding_id: bindingId,
-          provider: "werss",
-          provider_source_id: providerSourceId,
-          provider_status: "syncing",
-          upgraded_from_manual: true,
-        };
-      });
-    } catch (error) {
-      if ((error as { code?: string }).code === "23505") {
-        throw new ConflictException("该 WeRSS 订阅已关联到其他公众号");
-      }
       throw error;
     }
   }
@@ -300,23 +177,6 @@ export class SourcesService {
     if (!current.rowCount) throw new NotFoundException("公众号不存在");
 
     const binding = current.rows[0];
-    let providerDeleted: boolean | null = binding.provider === "rss" ? true : null;
-    let providerWarning: string | undefined;
-    if (binding.provider === "werss" && binding.provider_source_id) {
-      try {
-        await this.werss.unregisterSource(binding.provider_source_id);
-        providerDeleted = true;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (/不存在|not found|404/i.test(message)) {
-          providerDeleted = true;
-        } else {
-          providerDeleted = false;
-          providerWarning = `WeRSS 取消订阅失败：${message}`;
-        }
-      }
-    }
-
     const deleted = await this.db.transaction(async (client) => {
       const source = await client.query<{ id: string; name: string }>(
         "SELECT id, name FROM sources WHERE id=$1 FOR UPDATE",
@@ -342,6 +202,6 @@ export class SourcesService {
         deleted_documents: Number(documents.rows[0]?.count ?? 0),
       };
     });
-    return { ...deleted, provider_deleted: providerDeleted, provider_warning: providerWarning };
+    return { ...deleted, provider_deleted: binding.provider === "rss" ? true : null };
   }
 }

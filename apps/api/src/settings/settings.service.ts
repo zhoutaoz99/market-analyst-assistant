@@ -1,20 +1,12 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { PostgresService } from "../data/postgres.service";
-import { DeliverySettings, LlmSettings, WeRssSettings } from "./settings.types";
+import { DeliverySettings, LlmSettings } from "./settings.types";
 
 const defaults: {
-  werss: WeRssSettings;
   llm: LlmSettings;
   delivery: DeliverySettings;
 } = {
-  werss: {
-    baseUrl: process.env.WERSS_BASE_URL ?? "http://localhost:8001",
-    apiBasePath: "/api/v1/wx",
-    accessKey: "",
-    secretKey: "",
-    requestTimeoutMs: 30000,
-  } satisfies WeRssSettings,
   llm: {
     baseUrl: "https://api.openai.com/v1",
     apiKey: "",
@@ -49,12 +41,12 @@ export class SettingsService {
       "SELECT value FROM app_settings WHERE key = $1",
       [key],
     );
-    if (!result.rowCount) return this.applyRuntimeOverrides(key, { ...defaults[key] });
+    if (!result.rowCount) return { ...defaults[key] };
     try {
       const parsed = JSON.parse(this.decrypt(result.rows[0].value.sealed ?? ""));
-      return this.applyRuntimeOverrides(key, { ...defaults[key], ...parsed });
+      return { ...defaults[key], ...parsed };
     } catch {
-      return this.applyRuntimeOverrides(key, { ...defaults[key] });
+      return { ...defaults[key] };
     }
   }
 
@@ -73,7 +65,6 @@ export class SettingsService {
   publicView<K extends SettingKey>(key: K, value: (typeof defaults)[K]) {
     const copy = { ...value } as Record<string, unknown>;
     const secretFields: Record<SettingKey, string[]> = {
-      werss: ["accessKey", "secretKey"],
       llm: ["apiKey"],
       delivery: ["smtpPassword", "webhookBearerToken"],
     };
@@ -83,13 +74,6 @@ export class SettingsService {
       copy[field] = "";
     }
     return copy;
-  }
-
-  private applyRuntimeOverrides<K extends SettingKey>(key: K, value: (typeof defaults)[K]): (typeof defaults)[K] {
-    if (key === "werss" && process.env.WERSS_BASE_URL) {
-      return { ...value, baseUrl: process.env.WERSS_BASE_URL } as (typeof defaults)[K];
-    }
-    return value;
   }
 
   private encrypt(plainText: string) {
