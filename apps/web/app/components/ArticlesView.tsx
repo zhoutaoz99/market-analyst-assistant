@@ -47,6 +47,18 @@ interface ImportResult {
   document: DocumentDetail;
 }
 
+interface BatchImportResult {
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: Array<({ url: string; success: true } & ImportResult) | {
+    url: string;
+    success: false;
+    status_code: number;
+    error: string;
+  }>;
+}
+
 interface DeleteDocumentResult {
   deleted: true;
   title: string;
@@ -64,7 +76,7 @@ export function ArticlesView() {
   const [contentMode, setContentMode] = useState<ContentMode>("html");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [importUrl, setImportUrl] = useState("");
+  const [importUrls, setImportUrls] = useState("");
   const [importing, setImporting] = useState(false);
   const [deletingId, setDeletingId] = useState("");
   const [importNotice, setImportNotice] = useState<{ type: "ok" | "warning" | "error"; text: string } | null>(null);
@@ -114,28 +126,22 @@ export function ArticlesView() {
 
   async function importArticle(event: FormEvent) {
     event.preventDefault();
-    const url = importUrl.trim();
-    if (!url) return;
+    const urls = Array.from(new Set(importUrls.split(/[\r\n]+/).map((url) => url.trim()).filter(Boolean)));
+    if (!urls.length) return;
     setImporting(true); setImportNotice(null);
     try {
-      const result = await api<ImportResult>("/v1/documents/import", {
+      const result = await api<BatchImportResult>("/v1/documents/import/batch", {
         method: "POST",
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ urls }),
       });
-      const outcomeLabel = result.outcome === "created"
-        ? "已导入"
-        : result.outcome === "updated" ? "已更新" : "已存在，无需重复导入";
-      const methodLabel = result.fetch_method === "http" ? "直接抓取" : "浏览器回退";
-      const summaryLabel = result.document.summary_status === "ready"
-        ? `大模型摘要已生成${result.document.summary_model ? `（${result.document.summary_model}）` : ""}`
-        : `文章已保存，但大模型摘要生成失败${result.document.summary_error ? `：${result.document.summary_error}` : ""}`;
+      const failures = result.results.filter((item) => !item.success);
       setImportNotice({
-        type: result.document.summary_status === "failed" || result.outcome === "duplicated" ? "warning" : "ok",
-        text: `${outcomeLabel}「${result.document.title}」（${methodLabel}）；${summaryLabel}。`,
+        type: result.failed ? "warning" : "ok",
+        text: result.failed
+          ? `批量导入完成：成功 ${result.succeeded} 篇，失败 ${result.failed} 篇。${failures.slice(0, 3).map((item) => `${item.url}：${item.error}`).join("；")}`
+          : `批量导入完成，共成功处理 ${result.succeeded} 篇文章。`,
       });
-      setImportUrl("");
-      setSelected(result.document);
-      setContentMode(result.document.content_html ? "html" : "markdown");
+      setImportUrls(result.failed ? failures.map((item) => item.url).join("\n") : "");
       await load();
     } catch (err) {
       setImportNotice({ type: "error", text: (err as Error).message });
@@ -174,26 +180,25 @@ export function ArticlesView() {
 
       <section className="panel article-import-panel">
         <div className="article-import-copy">
-          <p className="eyebrow">IMPORT BY URL</p>
-          <h3>手动导入公众号文章</h3>
-          <p>粘贴公开文章链接，系统会解析并保存正文，同时调用已配置的大模型生成时间线摘要。</p>
+          <p className="eyebrow">BATCH IMPORT BY URL</p>
+          <h3>批量导入公众号文章</h3>
+          <p>每行粘贴一个公开文章链接，系统会批量解析、去重入库并生成摘要；单批最多 50 篇。</p>
         </div>
         <form onSubmit={importArticle}>
-          <label htmlFor="wechat-article-url"><span>公众号文章 URL</span></label>
+          <label htmlFor="wechat-article-urls"><span>公众号文章 URL（每行一个）</span></label>
           <div>
-            <input
-              id="wechat-article-url"
-              type="url"
-              inputMode="url"
+            <textarea
+              id="wechat-article-urls"
               required
-              value={importUrl}
-              onChange={(event) => setImportUrl(event.target.value)}
-              placeholder="https://mp.weixin.qq.com/s/xxxx"
+              rows={4}
+              value={importUrls}
+              onChange={(event) => setImportUrls(event.target.value)}
+              placeholder={"https://mp.weixin.qq.com/s/xxxx\nhttps://mp.weixin.qq.com/s/yyyy"}
               aria-describedby="wechat-import-hint"
             />
-            <button className="primary" type="submit" disabled={importing}>{importing ? "解析并导入中…" : "导入文章"}</button>
+            <button className="primary" type="submit" disabled={importing}>{importing ? "批量导入中…" : "批量导入"}</button>
           </div>
-          <small id="wechat-import-hint">仅支持公开可访问的 mp.weixin.qq.com 文章；遇到微信验证页时不会尝试绕过限制。</small>
+          <small id="wechat-import-hint">仅支持公开可访问的 mp.weixin.qq.com 文章；失败链接会保留在输入框中，便于重试。</small>
         </form>
       </section>
 

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { BadRequestException } from "@nestjs/common";
 import { PostgresService } from "../src/data/postgres.service";
 import { DocumentsService } from "../src/documents/documents.service";
 import { ArticleSummaryService } from "../src/documents/article-summary.service";
@@ -20,6 +21,29 @@ describe("DocumentsService manual import", () => {
   const summaries = {
     generateAndStore: jest.fn().mockResolvedValue("ready"),
   } as unknown as ArticleSummaryService;
+
+  it("imports a batch with partial failures and preserves input order", async () => {
+    const service = new DocumentsService(
+      {} as PostgresService,
+      {} as WechatArticleFetcher,
+      summaries,
+    );
+    jest.spyOn(service, "importWechatArticle")
+      .mockResolvedValueOnce({ outcome: "created" } as never)
+      .mockRejectedValueOnce(new BadRequestException("无效链接"))
+      .mockResolvedValueOnce({ outcome: "duplicated" } as never);
+
+    await expect(service.importWechatArticles(["url-1", "url-2", "url-3"])).resolves.toEqual({
+      total: 3,
+      succeeded: 2,
+      failed: 1,
+      results: [
+        { url: "url-1", success: true, outcome: "created" },
+        { url: "url-2", success: false, status_code: 400, error: "无效链接" },
+        { url: "url-3", success: true, outcome: "duplicated" },
+      ],
+    });
+  });
 
   it("creates a canonical document and outbox event without a provider binding", async () => {
     const clientQuery = jest.fn(async (sql: string) => {

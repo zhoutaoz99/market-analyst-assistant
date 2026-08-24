@@ -1,6 +1,11 @@
 import { Body, Controller, Delete, Get, Param, Post, Query } from "@nestjs/common";
 import { DocumentsService } from "./documents.service";
-import { ImportWechatDocumentDto, ListDocumentsDto, ListTimelineDto } from "./documents.dto";
+import {
+  ImportWechatDocumentDto,
+  ImportWechatDocumentsDto,
+  ListDocumentsDto,
+  ListTimelineDto,
+} from "./documents.dto";
 
 @Controller()
 export class DocumentsController {
@@ -29,6 +34,11 @@ export class DocumentsController {
   @Post("documents/import")
   importWechatArticle(@Body() dto: ImportWechatDocumentDto) {
     return this.documents.importWechatArticle(dto.url);
+  }
+
+  @Post("documents/import/batch")
+  importWechatArticles(@Body() dto: ImportWechatDocumentsDto) {
+    return this.documents.importWechatArticles(dto.urls);
   }
 
   @Get("events")

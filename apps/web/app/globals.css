@@ -192,6 +192,8 @@ input:focus, select:focus, textarea:focus { border-color: #65a99a; box-shadow: 0
 .article-import-panel form > div { display: grid; grid-template-columns: 1fr auto; gap: 9px; }
 .article-import-panel form small { display: block; margin-top: 7px; color: #929d9a; font-size: 9px; line-height: 1.5; }
 .article-import-panel form .primary { min-width: 104px; }
+.article-import-panel textarea { min-height: 92px; padding: 9px 12px; resize: vertical; line-height: 1.55; }
+.article-import-panel form > div { align-items: stretch; }
 .filter-bar { padding: 14px; }
 .filter-bar form { display: grid; grid-template-columns: 1fr 180px auto; gap: 9px; }
 .search-box { position: relative; }

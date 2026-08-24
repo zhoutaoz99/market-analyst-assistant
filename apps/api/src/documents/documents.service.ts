@@ -3,6 +3,7 @@ import {
   BadGatewayException,
   BadRequestException,
   ForbiddenException,
+  HttpException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
@@ -21,6 +22,44 @@ export class DocumentsService {
     private readonly wechatFetcher: WechatArticleFetcher,
     private readonly articleSummaries: ArticleSummaryService,
   ) {}
+
+  async importWechatArticles(urls: string[]) {
+    const results: Array<Record<string, unknown>> = new Array(urls.length);
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < urls.length) {
+        const index = nextIndex++;
+        const url = urls[index];
+        try {
+          const result = await this.importWechatArticle(url);
+          results[index] = { url, success: true, ...result };
+        } catch (error) {
+          const response = error instanceof HttpException ? error.getResponse() : null;
+          const responseMessage = typeof response === "string"
+            ? response
+            : response && typeof response === "object" && "message" in response
+              ? (response as { message?: string | string[] }).message
+              : null;
+          results[index] = {
+            url,
+            success: false,
+            status_code: error instanceof HttpException ? error.getStatus() : 500,
+            error: Array.isArray(responseMessage)
+              ? responseMessage.join("；")
+              : responseMessage || (error instanceof Error ? error.message : "导入失败"),
+          };
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, urls.length) }, worker));
+    const succeeded = results.filter((result) => result.success).length;
+    return {
+      total: urls.length,
+      succeeded,
+      failed: urls.length - succeeded,
+      results,
+    };
+  }
 
   async importWechatArticle(url: string) {
     let article;

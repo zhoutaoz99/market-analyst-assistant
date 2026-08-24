@@ -1,9 +1,28 @@
 import { Type } from "class-transformer";
-import { IsDateString, IsInt, IsOptional, IsString, IsUrl, Max, Min } from "class-validator";
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsDateString,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUrl,
+  Max,
+  Min,
+} from "class-validator";
 
 export class ImportWechatDocumentDto {
   @IsUrl({ protocols: ["https"], require_protocol: true })
   url!: string;
+}
+
+export class ImportWechatDocumentsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @IsUrl({ protocols: ["https"], require_protocol: true }, { each: true })
+  urls!: string[];
 }
 
 export class ListDocumentsDto {

@@ -135,6 +135,7 @@ MVP 按设计文档的规模假设不引入 Redis/Kafka，PostgreSQL 同时承�
 | `GET /v1/documents` | 稳定文章列表 API |
 | `GET /v1/documents/:id` | 文章完整正文 |
 | `POST /v1/documents/import` | 按公众号文章 URL 抓取并幂等导入，请求体为 `{"url":"https://mp.weixin.qq.com/s/xxxx"}` |
+| `POST /v1/documents/import/batch` | 批量抓取并幂等导入公众号文章，单批最多 50 条，请求体为 `{"urls":["https://mp.weixin.qq.com/s/xxxx"]}`；逐条返回成功或失败结果 |
 | `GET /v1/events` | Document Outbox 事件 |
 | `GET/PUT /v1/settings/*` | Provider、LLM、投递配置 |
 | `GET/POST /v1/agent/conversations` | 查询或创建 Agent 多轮会话 |
