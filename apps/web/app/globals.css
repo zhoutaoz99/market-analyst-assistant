@@ -227,14 +227,14 @@ input:focus, select:focus, textarea:focus { border-color: #65a99a; box-shadow: 0
 .timeline-source-picker label + select { grid-column: 1; }
 .timeline-group-badge { align-self: center; justify-self: start; padding: 6px 10px; border: 1px solid #cbd8d4; border-radius: 14px; color: #5f716c; background: #f7faf8; font-size: 9px; }
 .timeline-stream { display: flex; flex-direction: column; gap: 28px; }
-.timeline-day { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 24px; }
-.timeline-day-label { position: relative; padding-top: 3px; color: #667571; font: 600 12px/1.5 Georgia, "Songti SC", serif; text-align: right; }
-.timeline-day-label i { position: absolute; top: 31px; right: -14px; bottom: -29px; width: 1px; background: #cfd9d6; }
+.timeline-day { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 32px; }
+.timeline-day-label { position: relative; padding: 3px 8px 0 0; color: #667571; font: 600 12px/1.5 Georgia, "Songti SC", serif; text-align: right; }
+.timeline-day-label i { position: absolute; top: 31px; right: -16px; bottom: -29px; width: 1px; background: #cfd9d6; }
 .timeline-day:last-child .timeline-day-label i { bottom: 0; }
 .timeline-day-items { display: flex; flex-direction: column; gap: 12px; }
 .timeline-card { position: relative; padding: 21px 23px 17px; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 7px 25px rgba(28,53,47,.035); }
 .timeline-card:hover { border-color: #b5cbc5; box-shadow: var(--shadow); }
-.timeline-node { position: absolute; left: -31px; top: 9px; width: 13px; height: 13px; border: 3px solid var(--paper); border-radius: 50%; background: var(--teal); box-shadow: 0 0 0 1px #9ebdb5; }
+.timeline-node { position: absolute; left: -23px; top: 9px; width: 13px; height: 13px; border: 3px solid var(--paper); border-radius: 50%; background: var(--teal); box-shadow: 0 0 0 1px #9ebdb5; }
 .timeline-card-meta { min-height: 22px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: #8c9894; font-size: 9px; }
 .timeline-card-meta > span { padding: 4px 8px; border-radius: 11px; }
 .ai-summary-badge { color: #2d7464; background: #eaf6f2; }
