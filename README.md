@@ -1,10 +1,11 @@
 # Market Analyst Assistant
 
-面向公众号研究场景的私有化市场情报助手。系统通过标准 RSS / Atom Feed 发现文章，将正文标准化保存到 PostgreSQL，并提供检索、时间线、报告与定时投递能力。
+面向公众号研究场景的私有化市场情报助手。系统通过聚合 RSS Feed 发现文章，将正文标准化保存到 PostgreSQL，并提供检索、时间线、报告与定时投递能力。
 
 ## 功能
 
-- 使用任意可访问的 RSS / Atom URL 添加、启停、删除和定时同步订阅
+- 使用任意可访问的聚合 RSS URL 添加、编辑、启停、删除和定时同步订阅
+- 每个 `item > author` 作为公众号名称和稳定匹配键
 - Feed 负责发现文章链接；公众号原文继续由内置解析器抓取和标准化
 - 支持按来源分组、单来源时间线、近一周和近一个月历史同步
 - 支持公众号文章 URL 单条或批量手动导入
@@ -22,7 +23,7 @@ npm run dev
 
 默认地址：Web `http://localhost:3000`，API `http://localhost:3001`，PostgreSQL 仅绑定本机 `5432`。
 
-首次使用时，在“公众号管理”中填写 RSS / Atom 地址。Feed 可以来自任意服务，只要其条目链接指向 `https://mp.weixin.qq.com/` 文章。系统不会使用 Feed 内的正文，而会重新访问原文并沿用统一的解析、去重和摘要流程。
+首次使用时，在“公众号管理”中填写聚合 RSS 地址。Feed 可以来自任意服务，但每个 `item` 都必须包含 `author`，且文章链接必须指向 `https://mp.weixin.qq.com/`。系统不会使用 Feed 内的正文，而会重新访问原文并沿用统一的解析、去重和摘要流程。
 
 手动导入普通 HTTP 请求失败时可回退到 Playwright；本地首次使用需执行：
 
@@ -45,7 +46,8 @@ npm test
 | --- | --- |
 | `GET/POST /v1/groups` | 来源分组 |
 | `GET /v1/sources` | 来源列表 |
-| `POST /v1/sources/rss` | 添加 RSS / Atom 订阅 |
+| `GET /v1/sources/rss` | RSS 订阅管理列表 |
+| `POST /v1/sources/rss` | 添加聚合 RSS 订阅 |
 | `PATCH /v1/sources/:id/bindings/rss` | 替换 Feed URL |
 | `PATCH /v1/sources/:id` | 修改来源、分组或启停状态 |
 | `DELETE /v1/sources/:id` | 删除来源及其本地文章 |

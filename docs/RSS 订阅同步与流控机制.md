@@ -1,6 +1,6 @@
 # RSS 订阅同步与流控机制
 
-本文档描述当前代码中已经实现的 RSS / Atom 首次同步、手动同步、历史同步、定时同步、并发控制、错误退避和数据入库机制。文档以当前实现为准。
+本文档描述当前代码中已经实现的聚合 RSS 首次同步、手动同步、历史同步、定时同步、并发控制、错误退避和数据入库机制。文档以当前实现为准。
 
 ## 1. 机制总览
 
@@ -14,7 +14,8 @@
 所有入口最终进入同一条链路：
 
 ```text
-读取 RSS / Atom Feed
+读取聚合 RSS Feed
+  → 以每个 item > author 创建或匹配公众号
   → 提取并规范化 mp.weixin.qq.com 原文链接
   → 使用 WechatArticleFetcher 获取正文
   → URL 去重、内容版本判断
@@ -22,15 +23,15 @@
   → Binding 进入 active 或 degraded
 ```
 
-Feed 只承担 Article Discovery。标题、作者、规范 URL 和正文以原文解析结果为准，不直接采用 Feed 正文。
+Feed 只承担 Article Discovery；`item > author` 作为公众号名称和稳定匹配键。文章标题、署名、规范 URL 和正文以原文解析结果为准，不直接采用 Feed 正文。
 
 ## 2. 添加订阅与首次同步
 
-控制台提交 RSS / Atom URL 后，`SourcesService.createRssSource()` 会：
+控制台提交聚合 RSS URL 后，`SourcesService.createRssSource()` 会：
 
 1. 校验 URL 仅使用 HTTP 或 HTTPS。
-2. 请求并解析 Feed，确认其中存在 RSS `item` 或 Atom `entry`。
-3. 读取 Feed 标题作为默认来源名称，也允许用户指定显示名称。
+2. 请求并解析 Feed，确认其中存在 RSS `item`，且每个 `item` 都包含非空 `author`。
+3. 读取 Feed 标题作为订阅容器的默认名称，也允许用户指定订阅名称；该名称不会作为公众号名称。
 4. 创建 `sources`、`source_provider_bindings` 和 `ingestion_cursors`。
 5. Binding 初始状态写为 `active`，`next_poll_at` 设置为当前时间。
 

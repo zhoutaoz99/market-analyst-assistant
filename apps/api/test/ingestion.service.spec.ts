@@ -38,4 +38,34 @@ describe("IngestionService", () => {
     releaseFetch();
     await expect(first).resolves.toMatchObject({ status: "success" });
   });
+
+  it("resolves an aggregate item to a source keyed by item author", async () => {
+    const db = {} as PostgresService;
+    const service = new IngestionService(db, summaries, {} as RssProvider);
+    const client = {
+      query: jest.fn().mockResolvedValue({ rowCount: 1, rows: [{ id: "source-from-author" }] }),
+    };
+
+    const sourceId = await (service as any).resolveDocumentSource(
+      client,
+      {
+        source_id: "aggregate-source", source_name: "聚合订阅", group_id: "group-1",
+        platform: "wechat_mp", poll_interval_sec: 3600,
+      },
+      {
+        sourceIdentifier: "account-from-item-author",
+        sourceName: "公众号名称",
+      },
+    );
+
+    expect(sourceId).toBe("source-from-author");
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining("ON CONFLICT (canonical_key)"),
+      expect.arrayContaining(["公众号名称", "wechat_mp:account-from-item-author"]),
+    );
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining("name=EXCLUDED.name"),
+      expect.any(Array),
+    );
+  });
 });

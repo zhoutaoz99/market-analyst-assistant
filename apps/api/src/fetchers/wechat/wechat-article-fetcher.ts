@@ -77,7 +77,11 @@ export class WechatArticleFetcher {
     if (!(url.pathname === "/s" || url.pathname.startsWith("/s/"))) {
       throw new WechatArticleFetchError("invalid_url", "该链接不是有效的公众号文章 URL");
     }
-    return canonicalizeUrl(url.toString());
+    // Keep request-time parameters such as `chksm`. Some WeChat article URLs
+    // return an HTTP 200 shell without title/content when that signature is
+    // removed. The parser still canonicalizes the URL used for persistence.
+    url.hash = "";
+    return url.toString();
   }
 
   private async fetchHtml(url: string) {

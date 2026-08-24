@@ -18,6 +18,8 @@ export interface ProviderSource {
 export interface ProviderDocument {
   providerItemId: string;
   providerSourceId: string;
+  sourceIdentifier?: string;
+  sourceName?: string;
   title: string;
   author?: string;
   url: string;

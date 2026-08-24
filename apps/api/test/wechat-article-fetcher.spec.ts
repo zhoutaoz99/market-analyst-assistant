@@ -36,6 +36,24 @@ describe("WechatArticleFetcher", () => {
     expect(browser.fetch).not.toHaveBeenCalled();
   });
 
+  it("keeps chksm while requesting an article and removes it from the stored URL", async () => {
+    global.fetch = jest.fn().mockResolvedValue(new Response(completeHtml, {
+      status: 200,
+      headers: { "Content-Type": "text/html" },
+    })) as typeof fetch;
+    const browser = { fetch: jest.fn() } as unknown as WechatBrowserFetcher;
+    const fetcher = new WechatArticleFetcher(new WechatHtmlParser(), browser);
+    const url = "https://mp.weixin.qq.com/s?__biz=abc&mid=12&idx=1&sn=xyz&chksm=signed";
+
+    await expect(fetcher.fetch(url)).resolves.toMatchObject({
+      canonicalUrl: "https://mp.weixin.qq.com/s?__biz=abc&idx=1&mid=12&sn=xyz",
+    });
+    expect(global.fetch).toHaveBeenCalledWith(
+      url,
+      expect.objectContaining({ redirect: "follow" }),
+    );
+  });
+
   it("uses the browser fallback only for an incomplete HTTP page", async () => {
     global.fetch = jest.fn().mockResolvedValue(new Response("<html><body>loading</body></html>")) as typeof fetch;
     const browser = { fetch: jest.fn().mockResolvedValue(completeHtml) } as unknown as WechatBrowserFetcher;

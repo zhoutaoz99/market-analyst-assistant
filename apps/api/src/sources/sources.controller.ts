@@ -1,5 +1,6 @@
 import { BadGatewayException, Body, Controller, Delete, Get, Param, Patch, Post, Query } from "@nestjs/common";
 import { ProviderError } from "../providers/provider.types";
+import { IngestionService } from "../ingestion/ingestion.service";
 import {
   CreateGroupDto,
   CreateRssSourceDto,
@@ -11,7 +12,10 @@ import { SourcesService } from "./sources.service";
 
 @Controller()
 export class SourcesController {
-  constructor(private readonly sources: SourcesService) {}
+  constructor(
+    private readonly sources: SourcesService,
+    private readonly ingestion: IngestionService,
+  ) {}
 
   @Get("groups")
   listGroups() {
@@ -38,10 +42,27 @@ export class SourcesController {
     return this.sources.listSources(groupId);
   }
 
+  @Get("sources/rss")
+  listRssSources() {
+    return this.sources.listRssSources();
+  }
+
   @Post("sources/rss")
   async createRssSource(@Body() dto: CreateRssSourceDto) {
     try {
-      return await this.sources.createRssSource(dto);
+      const source = await this.sources.createRssSource(dto);
+      try {
+        const initialSync = await this.ingestion.syncSource(source.id, true);
+        return { ...source, initial_sync: initialSync };
+      } catch (error) {
+        return {
+          ...source,
+          initial_sync: {
+            status: "failed",
+            message: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
     } catch (error) {
       if (error instanceof ProviderError) throw new BadGatewayException(error.message);
       throw error;

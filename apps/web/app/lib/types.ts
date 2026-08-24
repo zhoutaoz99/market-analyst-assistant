@@ -23,6 +23,10 @@ export interface Source {
   document_count: number;
 }
 
+export interface RssSubscription extends Source {
+  source_count: number;
+}
+
 export interface DocumentSummary {
   id: string;
   source_id?: string;

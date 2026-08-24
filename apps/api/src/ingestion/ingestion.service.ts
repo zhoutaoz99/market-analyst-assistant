@@ -20,6 +20,7 @@ import { HistorySyncRange } from "./ingestion.dto";
 interface SourceBinding {
   source_id: string;
   source_name: string;
+  group_id: string | null;
   platform: string;
   poll_interval_sec: number;
   binding_id: string;
@@ -57,6 +58,12 @@ export class IngestionService implements OnApplicationBootstrap {
     if (interrupted.rowCount) {
       this.logger.warn(`Recovered ${interrupted.rowCount} interrupted sync task(s)`);
     }
+    // Re-run aggregate collectors after a deployment so legacy documents are
+    // reassigned from the feed container to their item/author source.
+    await this.db.query(
+      `UPDATE sources SET next_poll_at=now(), updated_at=now()
+       WHERE canonical_key LIKE 'rss_feed:%' AND enabled`,
+    );
   }
 
   async syncSource(sourceId: string, refresh = true) {
@@ -193,7 +200,7 @@ export class IngestionService implements OnApplicationBootstrap {
 
   private async getBinding(sourceId: string): Promise<SourceBinding> {
     const result = await this.db.query<SourceBinding>(
-      `SELECT s.id AS source_id, s.name AS source_name, s.platform, s.poll_interval_sec,
+      `SELECT s.id AS source_id, s.name AS source_name, s.group_id, s.platform, s.poll_interval_sec,
               b.id AS binding_id, b.provider, b.provider_source_id,
               EXISTS(SELECT 1 FROM documents d WHERE d.source_id=s.id) AS has_documents
        FROM sources s JOIN source_provider_bindings b ON b.source_id=s.id
@@ -217,6 +224,7 @@ export class IngestionService implements OnApplicationBootstrap {
     const contentMarkdown = stripMarkdownImages(item.contentMarkdown?.trim() || "");
     const contentHash = `sha256:${createHash("sha256")
       .update(`${title}\n${contentHtml}\n${contentMarkdown}`).digest("hex")}`;
+    const targetSourceId = await this.resolveDocumentSource(client, binding, item);
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [canonicalUrl]);
     const tombstone = await client.query(
       "SELECT 1 FROM document_tombstones WHERE canonical_url=$1",
@@ -248,7 +256,7 @@ export class IngestionService implements OnApplicationBootstrap {
          ) VALUES($1,$2,'article',$3,$4,$5,$6,$7,$8,$9,$10,1,'zh-CN',$11,$12::jsonb)`,
         [
           documentId,
-          binding.source_id,
+          targetSourceId,
           binding.platform,
           title,
           item.author || binding.source_name,
@@ -268,17 +276,21 @@ export class IngestionService implements OnApplicationBootstrap {
       if (existing.rows[0].content_hash !== contentHash) {
         contentVersion += 1;
         await client.query(
-          `UPDATE documents SET title=$2, author=$3, published_at=COALESCE($4,published_at),
-             content_html=$5, content_markdown=$6, content_hash=$7, content_version=$8,
-             status=$9, summary=NULL, summary_status='pending', summary_model=NULL,
+          `UPDATE documents SET source_id=$2, title=$3, author=$4, published_at=COALESCE($5,published_at),
+             content_html=$6, content_markdown=$7, content_hash=$8, content_version=$9,
+             status=$10, summary=NULL, summary_status='pending', summary_model=NULL,
              summary_generated_at=NULL, summary_content_version=NULL, summary_error=NULL,
              ingested_at=now(), updated_at=now() WHERE id=$1`,
-          [documentId, title, item.author || binding.source_name, item.publishedAt ?? null,
+          [documentId, targetSourceId, title, item.author || item.sourceName || binding.source_name, item.publishedAt ?? null,
             contentHtml, contentMarkdown, contentHash, contentVersion,
             contentHtml || contentMarkdown ? "ready" : "partial"],
         );
         outcome = "updated";
       } else {
+        await client.query(
+          "UPDATE documents SET source_id=$2, updated_at=now() WHERE id=$1 AND source_id<>$2",
+          [documentId, targetSourceId],
+        );
         outcome = "duplicated";
       }
     }
@@ -306,7 +318,7 @@ export class IngestionService implements OnApplicationBootstrap {
           event_id: eventId,
           event_type: eventType,
           document_id: documentId,
-          source_id: binding.source_id,
+          source_id: targetSourceId,
           content_version: contentVersion,
           occurred_at: new Date().toISOString(),
         })],
@@ -328,5 +340,28 @@ export class IngestionService implements OnApplicationBootstrap {
         },
       } : {}),
     };
+  }
+
+  private async resolveDocumentSource(
+    client: PoolClient,
+    binding: SourceBinding,
+    item: ProviderDocument,
+  ): Promise<string> {
+    const sourceIdentifier = item.sourceIdentifier?.trim();
+    if (!sourceIdentifier) return binding.source_id;
+    const canonicalKey = `wechat_mp:${sourceIdentifier}`;
+    const sourceName = item.sourceName?.trim() || item.author?.trim() || sourceIdentifier;
+    const sourceId = createId("src");
+    const result = await client.query<{ id: string }>(
+      `INSERT INTO sources(
+         id, group_id, platform, name, canonical_key, enabled, priority, poll_interval_sec, next_poll_at
+       ) VALUES($1,$2,'wechat_mp',$3,$4,true,100,$5,now())
+       ON CONFLICT (canonical_key) WHERE canonical_key IS NOT NULL DO UPDATE SET
+         name=EXCLUDED.name,
+         group_id=COALESCE(sources.group_id, EXCLUDED.group_id), updated_at=now()
+       RETURNING id`,
+      [sourceId, binding.group_id, sourceName, canonicalKey, binding.poll_interval_sec],
+    );
+    return result.rows[0].id;
   }
 }

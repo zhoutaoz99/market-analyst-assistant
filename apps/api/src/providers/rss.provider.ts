@@ -19,6 +19,7 @@ interface FeedLink {
   url: string;
   feedTitle?: string;
   feedPublishedAt?: Date;
+  feedSourceIdentifier?: string;
 }
 
 /**
@@ -62,7 +63,8 @@ export class RssProvider implements ContentProvider {
   ): Promise<ProviderFetchResult> {
     const feedUrl = this.validateFeedUrl(providerSourceId);
     const feed = await this.fetchFeed(feedUrl);
-    return { documents: await this.fetchArticles(feedUrl, feed.links.slice(0, Math.max(1, limit))), refreshStatus: "completed" };
+    const fetched = await this.fetchArticles(feedUrl, feed.links.slice(0, Math.max(1, limit)));
+    return { ...fetched, refreshStatus: "completed" };
   }
 
   async listHistory(
@@ -77,11 +79,16 @@ export class RssProvider implements ContentProvider {
     const links = feed.links
       .filter((item) => !item.feedPublishedAt || item.feedPublishedAt >= since)
       .slice(0, limit);
-    return { documents: await this.fetchArticles(feedUrl, links), refreshStatus: "completed" };
+    const fetched = await this.fetchArticles(feedUrl, links);
+    return { ...fetched, refreshStatus: "completed" };
   }
 
-  private async fetchArticles(feedUrl: string, links: FeedLink[]): Promise<ProviderDocument[]> {
+  private async fetchArticles(
+    feedUrl: string,
+    links: FeedLink[],
+  ): Promise<{ documents: ProviderDocument[]; message?: string }> {
     const documents: Array<ProviderDocument | undefined> = new Array(links.length);
+    const failures = new Map<string, number>();
     const concurrency = Math.max(1, Math.min(8, Number(process.env.RSS_ARTICLE_CONCURRENCY ?? 3) || 3));
     let next = 0;
     const worker = async () => {
@@ -93,6 +100,8 @@ export class RssProvider implements ContentProvider {
           documents[index] = {
             providerItemId: link.id || article.canonicalUrl,
             providerSourceId: feedUrl,
+            sourceIdentifier: link.feedSourceIdentifier,
+            sourceName: link.feedSourceIdentifier,
             title: article.title,
             author: article.author || article.sourceName,
             url: article.canonicalUrl,
@@ -104,17 +113,35 @@ export class RssProvider implements ContentProvider {
               feed_title: link.feedTitle,
               original_url: link.url,
               fetch_method: article.fetchMethod,
-              source_identifier: article.sourceIdentifier ?? null,
+              // Aggregate feeds use item/author as the public-account ID.
+              source_identifier: link.feedSourceIdentifier ?? null,
             },
           };
         } catch (error) {
           // A single deleted or temporarily restricted article must not block the feed.
           if (!(error instanceof WechatArticleFetchError)) throw error;
+          failures.set(error.kind, (failures.get(error.kind) ?? 0) + 1);
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, links.length) }, worker));
-    return documents.filter((item): item is ProviderDocument => Boolean(item));
+    const successful = documents.filter((item): item is ProviderDocument => Boolean(item));
+    const failureCount = [...failures.values()].reduce((total, count) => total + count, 0);
+    const failureSummary = [...failures.entries()]
+      .map(([kind, count]) => `${kind}: ${count}`)
+      .join("，");
+    if (links.length && !successful.length) {
+      throw new ProviderError(
+        "no_content",
+        `RSS 中 ${links.length} 篇候选文章均抓取失败${failureSummary ? `（${failureSummary}）` : ""}`,
+      );
+    }
+    return {
+      documents: successful,
+      ...(failureCount ? {
+        message: `${failureCount} 篇候选文章抓取失败${failureSummary ? `（${failureSummary}）` : ""}`,
+      } : {}),
+    };
   }
 
   private async fetchFeed(url: string) {
@@ -134,21 +161,24 @@ export class RssProvider implements ContentProvider {
       const channel = $("channel").first();
       const title = channel.children("title").first().text().trim() || $("feed > title").first().text().trim();
       const description = channel.children("description").first().text().trim() || $("feed > subtitle").first().text().trim();
-      const nodes = $("item, entry").toArray();
+      const nodes = $("item").toArray();
       const seen = new Set<string>();
       const links: FeedLink[] = [];
       for (const node of nodes) {
         const item = $(node);
+        const feedSourceIdentifier = item.children("author").first().text().trim();
+        if (!feedSourceIdentifier) continue;
         const rawLink = item.children("link").first().attr("href") || item.children("link").first().text().trim();
         const guid = item.children("guid, id").first().text().trim();
         const candidate = rawLink || (/^https?:\/\//i.test(guid) ? guid : "");
         if (!candidate) continue;
         let articleUrl: string;
-        try { articleUrl = canonicalizeUrl(new URL(candidate, url).toString()); }
+        try { articleUrl = new URL(candidate, url).toString(); }
         catch { continue; }
         if (new URL(articleUrl).hostname.toLowerCase() !== "mp.weixin.qq.com") continue;
-        if (seen.has(articleUrl)) continue;
-        seen.add(articleUrl);
+        const dedupeUrl = canonicalizeUrl(articleUrl);
+        if (seen.has(dedupeUrl)) continue;
+        seen.add(dedupeUrl);
         const dateText = item.children("pubDate, published, updated").first().text().trim();
         const date = dateText ? new Date(dateText) : undefined;
         links.push({
@@ -156,9 +186,16 @@ export class RssProvider implements ContentProvider {
           url: articleUrl,
           feedTitle: item.children("title").first().text().trim() || undefined,
           feedPublishedAt: date && !Number.isNaN(date.getTime()) ? date : undefined,
+          feedSourceIdentifier,
         });
       }
-      if (!nodes.length) throw new ProviderError("invalid_response", "未找到 RSS item 或 Atom entry");
+      if (!nodes.length) throw new ProviderError("invalid_response", "未找到 RSS item");
+      if (!nodes.every((node) => Boolean($(node).children("author").first().text().trim()))) {
+        throw new ProviderError("invalid_response", "聚合 RSS 的每个 item 都必须包含 author");
+      }
+      if (!links.length) {
+        throw new ProviderError("invalid_response", "聚合 RSS 中未找到有效的微信公众号文章链接");
+      }
       return { title, description, links };
     } catch (error) {
       if (error instanceof ProviderError) throw error;

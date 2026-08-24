@@ -64,7 +64,8 @@ export class AgentToolsService {
   private async listGroups() {
     const result = await this.db.query(
       `SELECT g.id,g.name,g.description,g.color,count(s.id)::int AS source_count
-       FROM source_groups g LEFT JOIN sources s ON s.group_id=g.id
+       FROM source_groups g LEFT JOIN sources s
+         ON s.group_id=g.id AND COALESCE(s.canonical_key, '') NOT LIKE 'rss_feed:%'
        GROUP BY g.id ORDER BY g.name`,
     );
     return { groups: result.rows };
@@ -74,7 +75,7 @@ export class AgentToolsService {
     const groupIds = stringArray(input.groupIds, 50);
     const name = optionalString(input.name);
     const values: unknown[] = [];
-    const where: string[] = [];
+    const where: string[] = ["COALESCE(s.canonical_key, '') NOT LIKE 'rss_feed:%'"];
     if (groupIds.length) {
       values.push(groupIds);
       where.push(`s.group_id=ANY($${values.length}::varchar[])`);

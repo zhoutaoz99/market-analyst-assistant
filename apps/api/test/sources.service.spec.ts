@@ -27,4 +27,15 @@ describe("SourcesService", () => {
     const db = { query: jest.fn().mockResolvedValue({ rowCount: 0, rows: [] }) } as unknown as PostgresService;
     await expect(new SourcesService(db, rss).deleteSource("missing")).rejects.toBeInstanceOf(NotFoundException);
   });
+
+  it("lists RSS subscriptions separately from public-account sources", async () => {
+    const rows = [{
+      id: "rss-source", provider: "rss", provider_source_id: "https://example.com/all.xml",
+      source_count: 2, document_count: 5,
+    }];
+    const db = { query: jest.fn().mockResolvedValue({ rowCount: 1, rows }) } as unknown as PostgresService;
+
+    await expect(new SourcesService(db, rss).listRssSources()).resolves.toEqual(rows);
+    expect(db.query).toHaveBeenCalledWith(expect.stringContaining("s.canonical_key LIKE 'rss_feed:%'"));
+  });
 });

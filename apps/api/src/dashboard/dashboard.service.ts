@@ -10,7 +10,8 @@ export class DashboardService {
       this.db.query(`
         SELECT
           (SELECT count(*)::int FROM source_groups) AS group_count,
-          (SELECT count(*)::int FROM sources WHERE enabled) AS source_count,
+          (SELECT count(*)::int FROM sources
+           WHERE enabled AND COALESCE(canonical_key, '') NOT LIKE 'rss_feed:%') AS source_count,
           (SELECT count(*)::int FROM documents) AS document_count,
           (SELECT count(*)::int FROM documents WHERE first_seen_at >= now() - interval '24 hours') AS new_24h,
           (SELECT count(*)::int FROM source_provider_bindings WHERE status <> 'active') AS provider_alerts

@@ -21,7 +21,8 @@ export class SourcesService {
     const result = await this.db.query(
       `SELECT g.*, count(s.id)::int AS source_count,
               count(s.id) FILTER (WHERE s.enabled)::int AS enabled_source_count
-       FROM source_groups g LEFT JOIN sources s ON s.group_id = g.id
+       FROM source_groups g LEFT JOIN sources s
+         ON s.group_id = g.id AND COALESCE(s.canonical_key, '') NOT LIKE 'rss_feed:%'
        GROUP BY g.id ORDER BY g.created_at`,
     );
     return result.rows;
@@ -70,9 +71,30 @@ export class SourcesService {
          SELECT * FROM source_provider_bindings b0 WHERE b0.source_id=s.id AND b0.enabled
          ORDER BY b0.priority LIMIT 1
        ) b ON true
-       WHERE ($1::text IS NULL OR s.group_id=$1)
+       WHERE COALESCE(s.canonical_key, '') NOT LIKE 'rss_feed:%'
+         AND ($1::text IS NULL OR s.group_id=$1)
        ORDER BY s.enabled DESC, s.priority, s.name`,
       [groupId ?? null],
+    );
+    return result.rows;
+  }
+
+  async listRssSources() {
+    const result = await this.db.query(
+      `SELECT s.*, g.name AS group_name, g.color AS group_color,
+              b.id AS binding_id, b.provider, b.provider_source_id,
+              b.status AS provider_status, b.last_success_at, b.last_error_at, b.last_error,
+              (SELECT count(*)::int
+               FROM provider_receipts pr WHERE pr.binding_id=b.id) AS document_count,
+              (SELECT count(DISTINCT d.source_id)::int
+               FROM provider_receipts pr
+               JOIN documents d ON d.id=pr.document_id
+               WHERE pr.binding_id=b.id) AS source_count
+       FROM sources s
+       JOIN source_provider_bindings b ON b.source_id=s.id AND b.provider='rss' AND b.enabled
+       LEFT JOIN source_groups g ON g.id=s.group_id
+       WHERE s.canonical_key LIKE 'rss_feed:%'
+       ORDER BY s.enabled DESC, s.priority, s.created_at`,
     );
     return result.rows;
   }
