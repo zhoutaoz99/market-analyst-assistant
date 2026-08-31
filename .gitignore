@@ -4,6 +4,8 @@ dist/
 coverage/
 *.tsbuildinfo
 .env
+.deploy.env
+deploy/production.env
 *.log
 deploy/werss-data/*
 !deploy/werss-data/.gitkeep

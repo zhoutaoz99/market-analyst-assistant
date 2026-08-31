@@ -11,6 +11,8 @@
     "start": "node scripts/start.mjs",
     "start:api": "npm run start -w apps/api",
     "start:web": "npm run start -w apps/web",
+    "deploy": "bash scripts/deploy.sh",
+    "deploy:init": "bash scripts/deploy.sh --init",
     "test": "npm run test -w apps/api",
     "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web"
   },

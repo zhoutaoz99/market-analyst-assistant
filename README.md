@@ -40,6 +40,19 @@ npm run typecheck
 npm test
 ```
 
+## 远程部署
+
+项目支持 PostgreSQL 使用 Docker、API/Web 直接运行 Node.js 的一键发布流程：
+
+```bash
+cp .deploy.env.example .deploy.env
+npm run deploy:init  # 仅首次执行
+npm run deploy       # 后续发布最新本地代码
+```
+
+发布使用独立版本目录并在健康检查失败时自动回滚。完整说明见
+[远程部署文档](./docs/DEPLOYMENT.md)。
+
 ## 主要 API
 
 | API | 用途 |
