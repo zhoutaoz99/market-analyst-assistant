@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { api, relativeTime } from "../lib/api";
+import { api, relativeTime, streamApi } from "../lib/api";
 import { Group, RssSubscription, Source } from "../lib/types";
 
 interface SyncResult {
@@ -20,6 +20,24 @@ interface DeleteSourceResult {
   deleted_documents: number;
   provider_deleted: boolean | null;
 }
+
+type RssProgressStage = "validating" | "discovering" | "fetching" | "ingesting" | "summarizing";
+
+interface RssProgressState {
+  stage: RssProgressStage;
+  completed: number;
+  total: number;
+}
+
+interface RssCreateResult {
+  initial_sync: SyncResult | { status: "failed"; message: string };
+}
+
+type RssCreateStreamEvent =
+  | { type: "connected" }
+  | ({ type: "progress" } & RssProgressState)
+  | { type: "done"; source: RssCreateResult }
+  | { type: "error"; message: string };
 
 function syncCounts(result: SyncResult) {
   const counts = `新增 ${result.created}，更新 ${result.updated}，去重 ${result.duplicated}`;
@@ -48,6 +66,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   const [rssName, setRssName] = useState("");
   const [showGroupForm, setShowGroupForm] = useState(false);
   const [busy, setBusy] = useState("");
+  const [rssProgress, setRssProgress] = useState<RssProgressState | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [message, setMessage] = useState<{ type: "ok" | "warning" | "error"; text: string } | null>(null);
 
@@ -89,8 +108,10 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     event.preventDefault();
     if (!rssUrl.trim()) return;
     setBusy("add-rss"); setMessage(null);
+    setRssProgress({ stage: "validating", completed: 0, total: 1 });
     try {
-      await api("/v1/sources/rss", {
+      let createdSource: RssCreateResult | undefined;
+      await streamApi<RssCreateStreamEvent>("/v1/sources/rss/stream", {
         method: "POST",
         body: JSON.stringify({
           feedUrl: rssUrl.trim(),
@@ -98,12 +119,25 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
           groupId: selectedGroup || undefined,
           pollIntervalSec: 300,
         }),
+      }, (streamEvent) => {
+        if (streamEvent.type === "progress") setRssProgress(streamEvent);
+        if (streamEvent.type === "done") createdSource = streamEvent.source;
+        if (streamEvent.type === "error") throw new Error(streamEvent.message);
       });
+      if (!createdSource) throw new Error("RSS 添加流程意外中断，请检查订阅列表后重试");
       setRssUrl(""); setRssName("");
-      setMessage({ type: "ok", text: "RSS 订阅已添加；系统只读取文章原链接，并通过现有微信文章解析链路入库。" });
+      const initialSync = createdSource.initial_sync;
+      if (initialSync.status === "failed") {
+        setMessage({ type: "warning", text: `RSS 订阅已添加，但首次同步失败：${initialSync.message}。可在订阅列表中重试。` });
+      } else {
+        const counts = syncCounts(initialSync);
+        setMessage(initialSync.status === "rate_limited"
+          ? { type: "warning", text: `RSS 订阅已添加并同步缓存（${counts}），但微信正在限流。` }
+          : { type: "ok", text: `RSS 订阅已添加，首次同步完成：${counts}。` });
+      }
       await load();
     } catch (error) { setMessage({ type: "error", text: (error as Error).message }); }
-    finally { setBusy(""); }
+    finally { setBusy(""); setRssProgress(null); }
   }
 
   async function patchSource(id: string, body: Record<string, unknown>) {
@@ -185,12 +219,13 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
           <div><p className="eyebrow">RSS DISCOVERY</p><h3>添加聚合 RSS 订阅</h3></div>
           <span className="step-badge">item.author 作为公众号名称</span>
         </div>
-        <form className="rss-source-form" onSubmit={addRssSource}>
-          <label><span>聚合 RSS 地址</span><input type="url" required value={rssUrl} onChange={(event) => setRssUrl(event.target.value)} placeholder="https://example.com/api/rss/all?token=..." /></label>
-          <label><span>订阅名称（可选）</span><input value={rssName} onChange={(event) => setRssName(event.target.value)} placeholder="仅用于标识该聚合订阅" /></label>
-          <label><span>归入分组</span><select value={selectedGroup} onChange={(event) => setSelectedGroup(event.target.value)}><option value="">未分组</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
-          <button className="primary" disabled={busy === "add-rss"}>{busy === "add-rss" ? "验证并添加中…" : "添加 RSS 订阅"}</button>
+        <form className="rss-source-form" onSubmit={addRssSource} aria-busy={busy === "add-rss"}>
+          <label><span>聚合 RSS 地址</span><input type="url" required disabled={busy === "add-rss"} value={rssUrl} onChange={(event) => setRssUrl(event.target.value)} placeholder="https://example.com/api/rss/all?token=..." /></label>
+          <label><span>订阅名称（可选）</span><input disabled={busy === "add-rss"} value={rssName} onChange={(event) => setRssName(event.target.value)} placeholder="仅用于标识该聚合订阅" /></label>
+          <label><span>归入分组</span><select disabled={busy === "add-rss"} value={selectedGroup} onChange={(event) => setSelectedGroup(event.target.value)}><option value="">未分组</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
+          <button className="primary" disabled={busy === "add-rss"}>{busy === "add-rss" && rssProgress ? `添加中 ${rssProgressView(rssProgress).percent}%` : "添加 RSS 订阅"}</button>
         </form>
+        {busy === "add-rss" && rssProgress && <RssImportProgress progress={rssProgress} />}
         <p className="rss-source-help">只支持聚合 Feed。每个 item 的 author 用作公众号名称和匹配键；RSS 正文不会入库，系统会重新访问微信原文并沿用现有解析、去重和摘要流程。</p>
       </section>
 
@@ -242,6 +277,54 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
       </section>
     </div>
   );
+}
+
+function RssImportProgress({ progress }: { progress: RssProgressState }) {
+  const view = rssProgressView(progress);
+  return <div className="rss-import-progress" aria-live="polite">
+    <div className="rss-progress-copy"><span className="live-pulse" /><b>{view.label}</b><span>{view.detail}</span><strong>{view.percent}%</strong></div>
+    <div
+      className="rss-progress-track"
+      role="progressbar"
+      aria-label="RSS 订阅添加进度"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={view.percent}
+    ><i style={{ width: `${view.percent}%` }} /></div>
+    <small>文章较多时抓取与摘要需要一些时间，请保持当前页面打开。</small>
+  </div>;
+}
+
+function rssProgressView(progress: RssProgressState) {
+  const ratio = progress.total > 0 ? Math.min(1, progress.completed / progress.total) : 0;
+  switch (progress.stage) {
+    case "validating":
+      return {
+        percent: progress.completed ? 8 : 3,
+        label: progress.completed ? "RSS 验证通过" : "正在验证 RSS 地址与聚合格式",
+        detail: progress.completed ? "准备首次同步" : "",
+      };
+    case "discovering":
+      return { percent: 10, label: "正在读取 Feed 文章列表", detail: "" };
+    case "fetching":
+      return {
+        percent: Math.round(10 + ratio * 50),
+        label: "正在抓取微信原文",
+        detail: `${progress.completed} / ${progress.total} 篇`,
+      };
+    case "ingesting":
+      return {
+        percent: Math.round(60 + ratio * 20),
+        label: "正在去重并写入文章",
+        detail: `${progress.completed} / ${progress.total} 篇`,
+      };
+    case "summarizing":
+      return {
+        percent: progress.total ? Math.round(80 + ratio * 20) : 100,
+        label: progress.total ? "正在生成文章摘要" : "无需生成新摘要",
+        detail: progress.total ? `${progress.completed} / ${progress.total} 篇` : "即将完成",
+      };
+  }
 }
 
 function redactFeedUrl(value: string) {

@@ -48,4 +48,19 @@ describe("ArticleSummaryService", () => {
       [candidate.documentId, 2, "LLM 暂不可用"],
     );
   });
+
+  it("reports aggregate summary progress after every completed article", async () => {
+    const service = new ArticleSummaryService({} as PostgresService, {} as LlmService);
+    jest.spyOn(service, "generateAndStore")
+      .mockResolvedValueOnce("ready")
+      .mockResolvedValueOnce("failed");
+    const onProgress = jest.fn();
+
+    await expect(service.generateAndStoreMany([candidate, { ...candidate, documentId: "document-2" }], 1, onProgress))
+      .resolves.toEqual({ ready: 1, failed: 1, stale: 0 });
+    expect(onProgress.mock.calls.map(([stats, completed, total]) => ({ stats, completed, total }))).toEqual([
+      { stats: { ready: 1, failed: 0, stale: 0 }, completed: 1, total: 2 },
+      { stats: { ready: 1, failed: 1, stale: 0 }, completed: 2, total: 2 },
+    ]);
+  });
 });

@@ -33,8 +33,9 @@ describe("RssProvider", () => {
       }),
     } as unknown as WechatArticleFetcher;
     const provider = new RssProvider(articleFetcher);
+    const onProgress = jest.fn();
 
-    const result = await provider.listLatest("https://rss.example.test/feed.xml", 10);
+    const result = await provider.listLatest("https://rss.example.test/feed.xml", 10, { onProgress });
 
     expect(articleFetcher.fetch).toHaveBeenCalledTimes(1);
     expect(articleFetcher.fetch).toHaveBeenCalledWith(
@@ -50,6 +51,10 @@ describe("RssProvider", () => {
     ]);
     expect(JSON.stringify(result.documents)).not.toContain("RSS FULL CONTENT");
     expect(JSON.stringify(result.documents)).not.toContain("这段 RSS 全文必须被忽略");
+    expect(onProgress.mock.calls.map(([progress]) => progress)).toEqual([
+      { completed: 0, total: 1 },
+      { completed: 1, total: 1 },
+    ]);
   });
 
   it("rejects feeds that are not aggregate RSS items with author", async () => {

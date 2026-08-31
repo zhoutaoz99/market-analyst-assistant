@@ -149,6 +149,14 @@ input:focus, select:focus, textarea:focus { border-color: #65a99a; box-shadow: 0
 .source-search { margin-top: 20px; display: flex; gap: 9px; }
 .rss-source-form { margin-top: 20px; display: grid; grid-template-columns: minmax(260px, 1.5fr) minmax(180px, .8fr) minmax(140px, .6fr) auto; align-items: end; gap: 9px; }
 .rss-source-help { margin: 10px 0 0; color: var(--muted); font-size: 9px; line-height: 1.6; }
+.rss-import-progress { margin-top: 13px; padding: 13px 15px; border: 1px solid #d4e5e0; border-radius: 8px; color: #49665f; background: #f4faf8; }
+.rss-progress-copy { display: flex; align-items: center; gap: 8px; font-size: 10px; }
+.rss-progress-copy b { font-size: 10px; }
+.rss-progress-copy > span:not(.live-pulse) { color: #7a8c87; }
+.rss-progress-copy strong { margin-left: auto; color: var(--teal); font: 600 13px/1 Georgia, serif; }
+.rss-progress-track { height: 6px; margin-top: 10px; overflow: hidden; border-radius: 4px; background: #dfeae7; }
+.rss-progress-track i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #218d77, #50b59e); box-shadow: 0 0 10px rgba(32, 145, 121, .2); transition: width .25s ease; }
+.rss-import-progress small { display: block; margin-top: 8px; color: #85938f; font-size: 8px; line-height: 1.5; }
 .source-search input { min-height: 44px; }
 .search-results { margin-top: 13px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: #f9faf9; }
 .search-results-head { min-height: 31px; padding: 2px 8px 7px; display: flex; align-items: center; justify-content: space-between; color: #84908c; font-size: 9px; }

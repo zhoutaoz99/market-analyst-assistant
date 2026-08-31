@@ -35,6 +35,14 @@ interface HistorySyncOptions {
   maxPages: number;
 }
 
+export interface IngestionProgress {
+  stage: "discovering" | "fetching" | "ingesting" | "summarizing";
+  completed: number;
+  total: number;
+}
+
+type IngestionProgressHandler = (progress: IngestionProgress) => void;
+
 @Injectable()
 export class IngestionService implements OnApplicationBootstrap {
   private readonly logger = new Logger(IngestionService.name);
@@ -66,8 +74,8 @@ export class IngestionService implements OnApplicationBootstrap {
     );
   }
 
-  async syncSource(sourceId: string, refresh = true) {
-    return this.runSync(sourceId, refresh);
+  async syncSource(sourceId: string, refresh = true, onProgress?: IngestionProgressHandler) {
+    return this.runSync(sourceId, refresh, undefined, onProgress);
   }
 
   async syncHistory(sourceId: string, range: HistorySyncRange) {
@@ -77,7 +85,12 @@ export class IngestionService implements OnApplicationBootstrap {
     return this.runSync(sourceId, true, { range, since, maxPages });
   }
 
-  private async runSync(sourceId: string, refresh: boolean, history?: HistorySyncOptions) {
+  private async runSync(
+    sourceId: string,
+    refresh: boolean,
+    history?: HistorySyncOptions,
+    onProgress?: IngestionProgressHandler,
+  ) {
     if (this.syncingSourceIds.has(sourceId)) {
       throw new ConflictException("该公众号正在采集中，请等待当前任务完成");
     }
@@ -91,6 +104,7 @@ export class IngestionService implements OnApplicationBootstrap {
            updated_at=now() WHERE id=$1`,
         [binding.binding_id],
       );
+      onProgress?.({ stage: "discovering", completed: 0, total: 0 });
 
       const fetched = history
         ? await provider.listHistory(
@@ -101,8 +115,12 @@ export class IngestionService implements OnApplicationBootstrap {
         : await provider.listLatest(binding.provider_source_id, 50, {
             refresh,
             requireContent: !binding.has_documents,
+            onProgress: ({ completed, total }) => {
+              onProgress?.({ stage: "fetching", completed, total });
+            },
           });
       const items = fetched.documents;
+      onProgress?.({ stage: "ingesting", completed: 0, total: items.length });
       const stats = await this.db.transaction(async (client) => {
         let created = 0;
         let updated = 0;
@@ -110,7 +128,7 @@ export class IngestionService implements OnApplicationBootstrap {
         let ignored = 0;
         const summaryCandidates: ArticleSummaryCandidate[] = [];
         let latestPublishedAt: Date | undefined;
-        for (const item of items) {
+        for (const [index, item] of items.entries()) {
           const ingested = await this.ingestOne(client, binding, item);
           const outcome = ingested.outcome;
           if (outcome === "created") created += 1;
@@ -123,6 +141,7 @@ export class IngestionService implements OnApplicationBootstrap {
           if (item.publishedAt && (!latestPublishedAt || item.publishedAt > latestPublishedAt)) {
             latestPublishedAt = item.publishedAt;
           }
+          onProgress?.({ stage: "ingesting", completed: index + 1, total: items.length });
         }
         await client.query(
           `INSERT INTO ingestion_cursors(
@@ -154,7 +173,14 @@ export class IngestionService implements OnApplicationBootstrap {
         );
         return { discovered: items.length, created, updated, duplicated, ignored, summaryCandidates };
       });
-      const summaryStats = await this.articleSummaries.generateAndStoreMany(stats.summaryCandidates);
+      onProgress?.({ stage: "summarizing", completed: 0, total: stats.summaryCandidates.length });
+      const summaryStats = await this.articleSummaries.generateAndStoreMany(
+        stats.summaryCandidates,
+        3,
+        (_summaryStats, completed, total) => {
+          onProgress?.({ stage: "summarizing", completed, total });
+        },
+      );
       return {
         sourceId,
         status: fetched.refreshStatus === "rate_limited" ? "rate_limited" : "success",

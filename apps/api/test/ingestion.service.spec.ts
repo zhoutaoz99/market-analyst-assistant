@@ -3,6 +3,7 @@ import { IngestionService } from "../src/ingestion/ingestion.service";
 import { ArticleSummaryService } from "../src/documents/article-summary.service";
 import { PostgresService } from "../src/data/postgres.service";
 import { RssProvider } from "../src/providers/rss.provider";
+import { ProviderListOptions } from "../src/providers/provider.types";
 
 describe("IngestionService", () => {
   const summaries = { generateAndStoreMany: jest.fn().mockResolvedValue({ ready: 0, failed: 0, stale: 0 }) } as unknown as ArticleSummaryService;
@@ -29,14 +30,25 @@ describe("IngestionService", () => {
       transaction: jest.fn(async (callback: (client: { query: jest.Mock }) => Promise<unknown>) =>
         callback({ query: jest.fn().mockResolvedValue({ rowCount: 1, rows: [] }) })),
     } as unknown as PostgresService;
-    const rss = { listLatest: jest.fn(async () => { await gate; return { documents: [], refreshStatus: "completed" as const }; }) } as unknown as RssProvider;
+    const rss = {
+      listLatest: jest.fn(async (_sourceId: string, _limit: number, options?: ProviderListOptions) => {
+        options?.onProgress?.({ completed: 0, total: 2 });
+        await gate;
+        options?.onProgress?.({ completed: 2, total: 2 });
+        return { documents: [], refreshStatus: "completed" as const };
+      }),
+    } as unknown as RssProvider;
     const service = new IngestionService(db, summaries, rss);
+    const onProgress = jest.fn();
 
-    const first = service.syncSource("source-1");
+    const first = service.syncSource("source-1", true, onProgress);
     await Promise.resolve();
     await expect(service.syncSource("source-1")).rejects.toBeInstanceOf(ConflictException);
     releaseFetch();
     await expect(first).resolves.toMatchObject({ status: "success" });
+    expect(onProgress.mock.calls.map(([progress]) => progress.stage)).toEqual([
+      "discovering", "fetching", "fetching", "ingesting", "summarizing",
+    ]);
   });
 
   it("resolves an aggregate item to a source keyed by item author", async () => {

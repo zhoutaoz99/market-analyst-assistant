@@ -34,6 +34,12 @@ export interface ProviderListOptions {
   requireContent?: boolean;
   waitForContentMs?: number;
   pollIntervalMs?: number;
+  onProgress?: (progress: ProviderFetchProgress) => void;
+}
+
+export interface ProviderFetchProgress {
+  completed: number;
+  total: number;
 }
 
 export interface ProviderFetchResult {

@@ -58,15 +58,22 @@ export class ArticleSummaryService {
     }
   }
 
-  async generateAndStoreMany(candidates: ArticleSummaryCandidate[], concurrency = 3) {
+  async generateAndStoreMany(
+    candidates: ArticleSummaryCandidate[],
+    concurrency = 3,
+    onProgress?: (stats: ArticleSummaryStats, completed: number, total: number) => void,
+  ) {
     const stats: ArticleSummaryStats = { ready: 0, failed: 0, stale: 0 };
     let nextIndex = 0;
+    let completed = 0;
     const worker = async () => {
       while (nextIndex < candidates.length) {
         const candidate = candidates[nextIndex];
         nextIndex += 1;
         const status = await this.generateAndStore(candidate);
         stats[status] += 1;
+        completed += 1;
+        onProgress?.({ ...stats }, completed, candidates.length);
       }
     };
     const workerCount = Math.min(Math.max(concurrency, 1), candidates.length);

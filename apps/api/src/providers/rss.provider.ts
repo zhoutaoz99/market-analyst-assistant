@@ -8,6 +8,7 @@ import {
   ProviderCapabilities,
   ProviderDocument,
   ProviderError,
+  ProviderFetchProgress,
   ProviderFetchResult,
   ProviderHistoryOptions,
   ProviderListOptions,
@@ -59,11 +60,13 @@ export class RssProvider implements ContentProvider {
   async listLatest(
     providerSourceId: string,
     limit = 30,
-    _options: ProviderListOptions = {},
+    options: ProviderListOptions = {},
   ): Promise<ProviderFetchResult> {
     const feedUrl = this.validateFeedUrl(providerSourceId);
     const feed = await this.fetchFeed(feedUrl);
-    const fetched = await this.fetchArticles(feedUrl, feed.links.slice(0, Math.max(1, limit)));
+    const links = feed.links.slice(0, Math.max(1, limit));
+    options.onProgress?.({ completed: 0, total: links.length });
+    const fetched = await this.fetchArticles(feedUrl, links, options.onProgress);
     return { ...fetched, refreshStatus: "completed" };
   }
 
@@ -86,11 +89,13 @@ export class RssProvider implements ContentProvider {
   private async fetchArticles(
     feedUrl: string,
     links: FeedLink[],
+    onProgress?: (progress: ProviderFetchProgress) => void,
   ): Promise<{ documents: ProviderDocument[]; message?: string }> {
     const documents: Array<ProviderDocument | undefined> = new Array(links.length);
     const failures = new Map<string, number>();
     const concurrency = Math.max(1, Math.min(8, Number(process.env.RSS_ARTICLE_CONCURRENCY ?? 3) || 3));
     let next = 0;
+    let completed = 0;
     const worker = async () => {
       while (next < links.length) {
         const index = next++;
@@ -121,6 +126,9 @@ export class RssProvider implements ContentProvider {
           // A single deleted or temporarily restricted article must not block the feed.
           if (!(error instanceof WechatArticleFetchError)) throw error;
           failures.set(error.kind, (failures.get(error.kind) ?? 0) + 1);
+        } finally {
+          completed += 1;
+          onProgress?.({ completed, total: links.length });
         }
       }
     };
