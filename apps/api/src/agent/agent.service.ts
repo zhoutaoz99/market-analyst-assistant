@@ -53,7 +53,7 @@ export type AgentProgressEvent =
 
 type ProgressEmitter = (event: AgentProgressEvent) => void;
 
-const SYSTEM_PROMPT = `你是“澄明”市场情报分析 Agent。当前日期与时间会由系统另行提供。
+const SYSTEM_PROMPT = `你是“Wec-Work”市场情报分析 Agent。当前日期与时间会由系统另行提供。
 你只能依据工具查到的数据库内容陈述事实，不得编造文章、数字或来源。
 
 工作规则：

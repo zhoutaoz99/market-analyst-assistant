@@ -369,7 +369,7 @@ export function AgentView() {
 
       <section className="agent-chat panel">
         <header className="agent-chat-head">
-          <div className="agent-avatar">澄</div>
+          <div className="agent-avatar">W</div>
           <div><h2>智能报告助手</h2><p><i /> 可查询分组、公众号与任意时间段文章</p></div>
         </header>
 
@@ -388,7 +388,7 @@ export function AgentView() {
 
           {active && visibleMessages(active.messages).map((message) => (
             <article className={`agent-message ${message.role}`} key={message.id}>
-              <div className="message-author">{message.role === "user" ? "你" : "澄"}</div>
+              <div className="message-author">{message.role === "user" ? "你" : "W"}</div>
               <div className="message-body">
                 {message.role === "user" && editing?.id === message.id ? (
                   <div className="agent-message-editor">
@@ -549,7 +549,7 @@ function LiveAgentMessage({ live }: { live: LiveAgentState | null }) {
   };
   return (
     <article className="agent-message assistant live-response">
-      <div className="message-author">澄</div>
+      <div className="message-author">W</div>
       <div className="message-body">
         <div className="agent-live-progress">
           <div className="agent-live-title"><span className="live-pulse" />分析进度</div>

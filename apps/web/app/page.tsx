@@ -62,8 +62,8 @@ export default function ConsolePage() {
     <div className="app-shell">
       <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
         <div className="brand">
-          <div className="brand-mark"><span /></div>
-          <div><strong>澄明</strong><small>Market Intelligence</small></div>
+          <img className="brand-mark" src="/wec-work-mark.svg" alt="" width={41} height={41} />
+          <div><strong>Wec-Work</strong><small>市场分析</small></div>
         </div>
         <nav>
           <p className="nav-caption">工作台</p>
@@ -88,7 +88,7 @@ export default function ConsolePage() {
         <header className="topbar">
           <button className="menu-button" onClick={() => setMenuOpen((value) => !value)}>☰</button>
           <div>
-            <p>市场分析助手</p>
+            <p>Wec-Work 市场分析</p>
             <h1>{current.label}</h1>
           </div>
           <div className="topbar-meta">

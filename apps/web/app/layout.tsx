@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "澄明 · 市场分析助手",
-  description: "微信公众号市场情报控制台",
+  title: "Wec-Work · 市场分析",
+  description: "Wec-Work 市场分析 · 微信公众号市场情报控制台",
+  icons: { icon: "/wec-work-mark.svg" },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
