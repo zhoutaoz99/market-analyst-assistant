@@ -1,31 +1,19 @@
 # Market Analyst Assistant
 
-面向公众号研究场景的私有化市场情报助手。系统接入 Mp2RSS Open API 管理微信公众号订阅并同步结构化 Markdown 正文，将规范化文章副本保存在 PostgreSQL，提供检索、时间线、报告与定时投递能力。
+面向微信公众号研究场景的私有化市场情报助手。通过 Mp2RSS Open API 自动订阅并同步公众号结构化 Markdown 正文，配合手动 URL 补录历史文章，统一沉淀至本地 PostgreSQL，提供检索、时间线、AI 摘要、定时日报/周报/月报、分析 Agent 与邮件/Webhook 投递能力。
 
-## 功能
+## 核心能力
 
-- 在「设置」页加密配置 Mp2RSS Feed 密钥并一键测试连接
-- 通过粘贴任意一篇公众号文章 URL 登记 Mp2RSS 公众号订阅，或一键同步 Mp2RSS 账户已有订阅列表
-- 定时同步自动利用 `mpLastArticleAt` 做轻量预检，仅拉取有更新的公众号；删除订阅时同步取消 Mp2RSS 远端订阅
-- 同步文章直接采用 Mp2RSS 返回的 `contentMarkdown` 去图入库，支持按来源分组、单来源时间线、近 7 天 / 近 30 天历史同步
-- 保留公众号文章 URL 单条或批量手动导入能力（用于补录历史文章）
-- 使用 OpenAI-compatible 模型生成摘要、日报、周报、月报和专题报告
-- 支持 SMTP 和 Webhook 投递
+- **公众号订阅管理**：在控制台加密配置 Mp2RSS Feed 密钥，支持按文章链接登记订阅、一键同步远端订阅列表、单号/历史同步、定时预检同步与联动取消订阅
+- **历史文章补录**：支持单条或批量（最多 50 篇）手动导入公开公众号文章 URL，内置 HTTP 优先 + Playwright 回退解析
+- **知识库与时间线**：按研究分组组织来源，提供全文检索、原文/Markdown 阅读、自动 AI 摘要与单号时间线
+- **报告与分析 Agent**：基于 OpenAI-compatible 模型生成日报/周报/月报与多轮交互专题分析，支持 SMTP 与 Webhook 投递
 
 ## 本地开发
 
-```bash
-cp .env.example .env
-npm install
-docker compose up -d postgres
-npm run dev
-```
+### 一键启动（推荐）
 
-默认地址：Web `http://localhost:3000`，API `http://localhost:3001`，PostgreSQL 仅绑定本机 `5432`。
-
-### 一键启动（数据库容器 + 前后端源码）
-
-不想手敲上面四步时，用 `scripts/start.sh`。它自动识别 Podman / Docker，首次运行会生成 `.env`、安装依赖并拉起 PostgreSQL 容器，随后以开发 watch 模式运行 API 与 Web：
+使用 [`scripts/start.sh`](./scripts/start.sh) 自动识别 Podman / Docker，首次运行会生成 `.env`、安装依赖并拉起 PostgreSQL 容器，再以开发 watch 模式运行 API 与 Web：
 
 ```bash
 npm run up                  # 启动 / 重启
@@ -36,74 +24,49 @@ npm run down                # 停止前后端；npm run down -- --with-db 一并
 
 要点：
 
-- 数据库容器名 `market-analyst-postgres`，数据卷 `market-analyst-pgdata`，默认只映射 `127.0.0.1:5432`
-- 进程各自独立进程组，`down` 会整棵进程树回收，不会残留 `nest` / `next` 子进程
-- 端口被**非本项目**进程占用时直接报错退出，不会误杀
-- 加 `--prod` 改为「先构建、再以生产模式运行」：`bash scripts/start.sh up --prod`
-- 运行期文件（PID 与 `api.log`、`web.log`）位于 `.run/`，已加入 `.gitignore`
+- 数据库容器名 `market-analyst-postgres`，数据卷 `market-analyst-pgdata`，默认仅映射 `127.0.0.1:5432`
+- 前后端以独立进程组启动，`down` 按进程组完整回收；端口被非本项目进程占用时直接报错退出
+- 加 `--prod` 可先构建再以生产模式运行：`bash scripts/start.sh up --prod`
+- 运行期 PID 与日志位于 `.run/`（已忽略提交）
 
-首次使用时，先前往「设置」页填写 Mp2RSS Feed 密钥（来自 `https://mp2rss.bugcode.dev` 控制台「账户设置」）并测试连接，随后在「公众号管理」中粘贴公众号文章链接添加订阅，或点击「从 Mp2RSS 同步订阅」导入已有订阅。
-
-手动导入普通 HTTP 请求失败时可回退到 Playwright；本地首次使用需执行：
+### 手动启动
 
 ```bash
-npx playwright install chromium
-```
-
-## 常用命令
-
-```bash
+cp .env.example .env
+npm install
+docker compose up -d postgres
 npm run dev
-npm run build
-npm run typecheck
-npm test
 ```
 
-## 远程部署
+默认访问地址：Web `http://localhost:3000`，API `http://localhost:3001`，PostgreSQL `127.0.0.1:5432`。
 
-项目支持 PostgreSQL 使用 Docker、API/Web 直接运行 Node.js 的一键发布流程：
+### 常用命令
 
 ```bash
-cp .deploy.env.example .deploy.env
-npm run deploy:init  # 仅首次执行
-npm run deploy       # 后续发布最新本地代码
+npm run dev        # 开发模式启动前后端
+npm run build      # 构建 API 与 Web
+npm run typecheck  # 前后端 TypeScript 类型检查
+npm test           # 运行后端单元测试
 ```
 
-发布使用独立版本目录并在健康检查失败时自动回滚。完整说明见
-[远程部署文档](./docs/DEPLOYMENT.md)。
+## 首次使用
 
-## 主要 API
+1. 启动服务后打开「设置」页，配置 Mp2RSS Feed 密钥与 LLM 模型并测试连接。
+2. 前往「公众号管理」粘贴文章链接登记订阅，或一键同步 Mp2RSS 账户已有订阅。
+3. 如需补录订阅前的历史文章，可在「文章资料库」批量导入公开文章链接。
 
-| API | 用途 |
-| --- | --- |
-| `GET/PUT /v1/settings/mp2rss` | 读取或加密保存 Mp2RSS 配置 |
-| `POST /v1/settings/mp2rss/test` | 测试 Mp2RSS 连接与订阅状态 |
-| `GET/POST /v1/groups` | 来源分组 |
-| `GET /v1/sources` | 公众号来源列表 |
-| `POST /v1/sources/mp2rss` | 通过文章 URL 登记 Mp2RSS 订阅 |
-| `POST /v1/sources/mp2rss/sync-subscriptions` | 从 Mp2RSS 同步全部已订阅公众号 |
-| `PATCH /v1/sources/:id` | 修改来源名称、分组、同步频率或启停状态 |
-| `DELETE /v1/sources/:id` | 取消 Mp2RSS 远端订阅并删除本地来源及文章 |
-| `POST /v1/sources/:id/sync` | 立即同步最新文章 |
-| `POST /v1/sources/:id/history-sync` | 同步近一周或近一个月文章 |
-| `GET /v1/sources/:id/timeline` | 来源时间线 |
-| `POST /v1/documents/import` | 手动导入文章 URL |
-| `POST /v1/documents/import/batch` | 批量导入文章 URL |
+## 文档导航
 
-## 数据链路
+完整目录、总体数据链路与文档职责分工见 [文档中心](./docs/README.md)：
 
-```text
-Mp2RSS Open API -> contentMarkdown -> Normalize / Dedup -> PostgreSQL
-手动 URL        -> WechatArticleFetcher -----------------> PostgreSQL
-PostgreSQL      -> DocumentsService -> 摘要、时间线、报告与分析 Agent
-```
+- **架构与功能设计**
+  - [Mp2RSS 公众号订阅设计](./docs/architecture/Mp2RSS公众号订阅设计.md)（Open API 契约、接口清单、存储模型、调度流控与 `MP2RSS_*` 配置）
+  - [手动导入公众号文章](./docs/architecture/手动导入公众号文章.md)（导入接口、两层抓取、Playwright 安装、清洗入库与 `WECHAT_*` 配置）
+- **部署与协作**
+  - [远程部署与运维指南](./docs/operations/远程部署与运维指南.md)（生产初始化、一键发布、环境变量同步与老 RSS 版本升级）
+  - [提交信息规范](./CONTRIBUTING.md)
+  - [开发与协作规则](./AGENTS.md)
 
-从老版本升级时，启动迁移会自动清理旧的 `rss` Provider Binding 以及没有关联文章的旧 `rss_feed:%` 容器记录，已入库的历史文章与来源不受影响。
+---
 
 项目面向个人私有研究用途。内容采集、保存与使用应遵守平台规则、版权要求及当地法律。
-
-## 设计文档
-
-- [Mp2RSS 公众号订阅接入方案](./docs/Mp2RSS公众号订阅接入方案.md)
-- [手动导入公众号方案](./docs/手动导入公众号方案.md)
-- [远程部署文档](./docs/DEPLOYMENT.md)

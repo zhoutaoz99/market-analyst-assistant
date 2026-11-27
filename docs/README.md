@@ -1,0 +1,38 @@
+# 文档中心
+
+本目录按职责组织项目文档，遵循**单一事实来源（Single Source of Truth）**原则——每类信息只在唯一权威文档中维护，其他位置仅做引用链接。
+
+## 文档索引
+
+| 文档 | 职责与内容归属 |
+| --- | --- |
+| [README.md](../README.md) | 项目定位、核心功能、本地开发环境搭建、一键启动与常用命令 |
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | Git 提交信息规范（Conventional Commits） |
+| [AGENTS.md](../AGENTS.md) | AI 协作规则与仓库级开发约束 |
+| [Mp2RSS 公众号订阅设计](./architecture/Mp2RSS公众号订阅设计.md) | Mp2RSS Open API 契约、订阅 CRUD、数据库存储约定、`mpLastArticleAt` 预检调度、流控退避与 `MP2RSS_*` 配置 |
+| [手动导入公众号文章](./architecture/手动导入公众号文章.md) | 单条/批量 URL 导入接口、`WechatArticleFetcher`（HTTP + Playwright）、HTML/SSR 解析清洗、删除墓碑与 `WECHAT_*` 配置 |
+| [远程部署与运维指南](./operations/远程部署与运维指南.md) | 生产混合部署、初始化与一键发布、环境变量同步、老 RSS 版本升级迁移与运维排障 |
+| [通用全栈脚手架模板](./reference/通用全栈脚手架模板.md) | 与本项目业务无关的 NestJS + Next.js 起项目通用参考模板 |
+
+## 总体数据链路
+
+全系统有两条互补的公众号内容入库链路，统一规范化后沉淀在本地 PostgreSQL `documents` 表，供下游检索、摘要、时间线、报告与 Agent 消费：
+
+```text
+Mp2RSS Open API ──→ contentMarkdown ───────────────────────────────────┐
+  (自动订阅/定时预检)                                                    ▼
+                                                               Normalize / Dedup
+手动 URL 导入 ────→ WechatArticleFetcher ──→ content_html + Markdown ──→ PostgreSQL
+  (历史文章补录)      (HTTP 优先 + Playwright 回退)             (sources / bindings /
+                                                                documents / tombstones /
+                                                                receipts / cursors / outbox)
+                                                                         │
+                                                                         ▼
+                                                       ArticleSummary / Timeline /
+                                                         Reports / AgentTools
+```
+
+### 核心边界
+
+- **PostgreSQL 是唯一业务记录源**：上层 `DocumentsService`、时间线、日报/周报/月报和分析 Agent 只读本地规范化文档，不直连 Mp2RSS 或微信原文页面。
+- **两条入库链路自动互通**：Mp2RSS 订阅与手动导入共享 `sources` 与 `documents` 表，按 `canonical_url` 全局去重、按公众号名称自动归并来源。

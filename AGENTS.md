@@ -13,4 +13,4 @@
 - 不提交 `.env`、`.run/`、`.idea/`、`dist/`、`.next/` 和日志等本地/生成文件。
 - 数据库 schema 在 `apps/api/src/data/postgres.service.ts` 中以幂等 SQL 维护，改动需兼容存量数据库。
 
-常用命令与环境搭建见 [README.md](README.md)，部署见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+常用命令与环境搭建见 [README.md](README.md)，设计文档见 [docs/README.md](docs/README.md)，部署见 [docs/operations/远程部署与运维指南.md](docs/operations/远程部署与运维指南.md)。
