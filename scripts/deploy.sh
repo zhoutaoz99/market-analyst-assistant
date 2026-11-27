@@ -141,9 +141,9 @@ generate_production_env() {
       'WECHAT_BROWSER_TIMEOUT_MS=30000' \
       "PLAYWRIGHT_BROWSERS_PATH=$DEPLOY_PATH/shared/ms-playwright" \
       '' \
-      'RSS_FETCH_TIMEOUT_MS=20000' \
-      'RSS_MAX_BYTES=5242880' \
-      'RSS_ARTICLE_CONCURRENCY=3'
+      'MP2RSS_BASE_URL=https://mp2rss.bugcode.dev' \
+      'MP2RSS_FEED_KEY=' \
+      'MP2RSS_FETCH_TIMEOUT_MS=20000'
   } > "$DEPLOY_ENV_FILE"
   echo "Generated production secrets: $DEPLOY_ENV_FILE"
 }
@@ -286,8 +286,8 @@ rsync -az -e "$RSYNC_RSH" \
   --exclude '/.git/' \
   --exclude '/.env' \
   --exclude '/.deploy.env' \
+  --exclude '/.run/' \
   --exclude '/deploy/production.env' \
-  --exclude '/deploy/werss-data/' \
   --exclude 'node_modules/' \
   --exclude '.next/' \
   --exclude 'dist/' \
