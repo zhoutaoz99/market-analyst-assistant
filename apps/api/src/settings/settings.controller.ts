@@ -1,8 +1,9 @@
-import { Body, Controller, Get, Put } from "@nestjs/common";
-import { SettingsService } from "./settings.service";
+import { BadRequestException, Body, Controller, Get, Put } from "@nestjs/common";
+import { DEFAULT_MP2RSS_BASE_URL, SettingsService } from "./settings.service";
 import {
   UpdateDeliverySettingsDto,
   UpdateLlmSettingsDto,
+  UpdateMp2RssSettingsDto,
 } from "./settings.dto";
 
 @Controller("settings")
@@ -24,6 +25,20 @@ export class SettingsController {
     return this.settings.publicView("llm", next);
   }
 
+  @Get("mp2rss")
+  async getMp2Rss() {
+    return this.settings.publicView("mp2rss", await this.settings.get("mp2rss"));
+  }
+
+  @Put("mp2rss")
+  async updateMp2Rss(@Body() dto: UpdateMp2RssSettingsDto) {
+    const current = await this.settings.get("mp2rss");
+    const baseUrl = normalizeHttpBaseUrl(dto.baseUrl?.trim() || DEFAULT_MP2RSS_BASE_URL);
+    const feedKey = dto.feedKey?.trim() || current.feedKey;
+    const next = await this.settings.update("mp2rss", { baseUrl, feedKey });
+    return this.settings.publicView("mp2rss", next);
+  }
+
   @Get("delivery")
   async getDelivery() {
     return this.settings.publicView("delivery", await this.settings.get("delivery"));
@@ -40,4 +55,19 @@ export class SettingsController {
     });
     return this.settings.publicView("delivery", next);
   }
+}
+
+function normalizeHttpBaseUrl(value: string) {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new BadRequestException("请输入有效的 Mp2RSS API Base URL");
+  }
+  if (!["http:", "https:"].includes(parsed.protocol)) {
+    throw new BadRequestException("Mp2RSS API Base URL 仅支持 HTTP/HTTPS");
+  }
+  parsed.hash = "";
+  parsed.search = "";
+  return parsed.toString().replace(/\/+$/, "");
 }

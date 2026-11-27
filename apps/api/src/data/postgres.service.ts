@@ -57,7 +57,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         canonical_key TEXT,
         enabled BOOLEAN NOT NULL DEFAULT TRUE,
         priority INTEGER NOT NULL DEFAULT 100,
-        poll_interval_sec INTEGER NOT NULL DEFAULT 300,
+        poll_interval_sec INTEGER NOT NULL DEFAULT 1800,
         next_poll_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         last_document_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -66,7 +66,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       CREATE UNIQUE INDEX IF NOT EXISTS ux_sources_canonical_key
         ON sources(canonical_key) WHERE canonical_key IS NOT NULL;
       CREATE INDEX IF NOT EXISTS ix_sources_due ON sources(enabled, next_poll_at);
-      ALTER TABLE sources ALTER COLUMN poll_interval_sec SET DEFAULT 300;
+      ALTER TABLE sources ALTER COLUMN poll_interval_sec SET DEFAULT 1800;
 
       CREATE TABLE IF NOT EXISTS source_provider_bindings (
         id VARCHAR(40) PRIMARY KEY,
@@ -171,6 +171,11 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         consecutive_failures INTEGER NOT NULL DEFAULT 0,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
+
+      DELETE FROM source_provider_bindings WHERE provider = 'rss';
+      DELETE FROM sources s
+      WHERE s.canonical_key LIKE 'rss_feed:%'
+        AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.source_id = s.id);
 
       CREATE TABLE IF NOT EXISTS outbox_events (
         id VARCHAR(40) PRIMARY KEY,

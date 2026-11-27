@@ -12,19 +12,16 @@ export interface Source {
   group_id?: string;
   group_name?: string;
   group_color?: string;
+  avatar_url?: string | null;
   enabled: boolean;
   poll_interval_sec: number;
   provider?: string;
-  provider_source_id: string;
+  provider_source_id?: string;
   provider_status: string;
   next_poll_at?: string;
   last_success_at?: string;
   last_error?: string;
   document_count: number;
-}
-
-export interface RssSubscription extends Source {
-  source_count: number;
 }
 
 export interface DocumentSummary {

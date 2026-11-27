@@ -1,20 +1,35 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { PostgresService } from "../data/postgres.service";
-import { DeliverySettings, LlmSettings } from "./settings.types";
+import { DeliverySettings, LlmSettings, Mp2RssSettings } from "./settings.types";
 
-const defaults: {
+export const DEFAULT_MP2RSS_BASE_URL = "https://mp2rss.bugcode.dev";
+
+interface SettingsMap {
   llm: LlmSettings;
+  mp2rss: Mp2RssSettings;
   delivery: DeliverySettings;
-} = {
-  llm: {
-    baseUrl: "https://api.openai.com/v1",
-    apiKey: "",
-    model: "gpt-5-mini",
-    temperature: 0.2,
-    maxDocuments: 40,
-  } satisfies LlmSettings,
-  delivery: {
+}
+
+type SettingKey = keyof SettingsMap;
+
+function defaultSetting<K extends SettingKey>(key: K): SettingsMap[K] {
+  if (key === "llm") {
+    return {
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: "",
+      model: "gpt-5-mini",
+      temperature: 0.2,
+      maxDocuments: 40,
+    } satisfies LlmSettings as SettingsMap[K];
+  }
+  if (key === "mp2rss") {
+    return {
+      baseUrl: process.env.MP2RSS_BASE_URL?.trim() || DEFAULT_MP2RSS_BASE_URL,
+      feedKey: process.env.MP2RSS_FEED_KEY?.trim() || "",
+    } satisfies Mp2RssSettings as SettingsMap[K];
+  }
+  return {
     smtpHost: "",
     smtpPort: 465,
     smtpSecure: true,
@@ -23,10 +38,8 @@ const defaults: {
     mailFrom: "",
     webhookUrl: "",
     webhookBearerToken: "",
-  } satisfies DeliverySettings,
-};
-
-type SettingKey = keyof typeof defaults;
+  } satisfies DeliverySettings as SettingsMap[K];
+}
 
 @Injectable()
 export class SettingsService {
@@ -36,21 +49,31 @@ export class SettingsService {
 
   constructor(private readonly db: PostgresService) {}
 
-  async get<K extends SettingKey>(key: K): Promise<(typeof defaults)[K]> {
+  async get<K extends SettingKey>(key: K): Promise<SettingsMap[K]> {
+    const base = defaultSetting(key);
     const result = await this.db.query<{ value: { sealed?: string } }>(
       "SELECT value FROM app_settings WHERE key = $1",
       [key],
     );
-    if (!result.rowCount) return { ...defaults[key] };
+    if (!result.rowCount) return base;
     try {
-      const parsed = JSON.parse(this.decrypt(result.rows[0].value.sealed ?? ""));
-      return { ...defaults[key], ...parsed };
+      const parsed = JSON.parse(this.decrypt(result.rows[0].value.sealed ?? "")) as Partial<SettingsMap[K]>;
+      const merged = { ...base, ...parsed };
+      if (key === "mp2rss") {
+        const mp2rss = merged as Mp2RssSettings;
+        const envDefaults = base as Mp2RssSettings;
+        return {
+          baseUrl: mp2rss.baseUrl?.trim() || envDefaults.baseUrl,
+          feedKey: mp2rss.feedKey?.trim() || envDefaults.feedKey,
+        } as SettingsMap[K];
+      }
+      return merged;
     } catch {
-      return { ...defaults[key] };
+      return base;
     }
   }
 
-  async update<K extends SettingKey>(key: K, patch: Partial<(typeof defaults)[K]>) {
+  async update<K extends SettingKey>(key: K, patch: Partial<SettingsMap[K]>) {
     const current = await this.get(key);
     const next = { ...current, ...patch };
     const sealed = this.encrypt(JSON.stringify(next));
@@ -62,10 +85,11 @@ export class SettingsService {
     return next;
   }
 
-  publicView<K extends SettingKey>(key: K, value: (typeof defaults)[K]) {
+  publicView<K extends SettingKey>(key: K, value: SettingsMap[K]) {
     const copy = { ...value } as Record<string, unknown>;
     const secretFields: Record<SettingKey, string[]> = {
       llm: ["apiKey"],
+      mp2rss: ["feedKey"],
       delivery: ["smtpPassword", "webhookBearerToken"],
     };
     for (const field of secretFields[key]) {

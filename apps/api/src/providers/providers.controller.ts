@@ -1,18 +1,22 @@
-import { Controller, Get } from "@nestjs/common";
-import { RssProvider } from "./rss.provider";
+import { Controller, Get, Post } from "@nestjs/common";
+import { Mp2RssProvider } from "./mp2rss.provider";
 
-@Controller("providers")
+@Controller()
 export class ProvidersController {
-  constructor(private readonly rss: RssProvider) {}
+  constructor(private readonly mp2rss: Mp2RssProvider) {}
 
-  @Get("rss/capabilities")
+  @Get("providers/mp2rss/capabilities")
   capabilities() {
-    return this.rss.capabilities();
+    return this.mp2rss.capabilities();
   }
 
-  @Get("rss/health")
+  @Get("providers/mp2rss/health")
   health() {
-    return this.rss.healthCheck();
+    return this.mp2rss.healthCheck();
+  }
+
+  @Post("settings/mp2rss/test")
+  testSettings() {
+    return this.mp2rss.healthCheck();
   }
 }
-

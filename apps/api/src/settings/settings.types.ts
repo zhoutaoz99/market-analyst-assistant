@@ -6,6 +6,11 @@ export interface LlmSettings {
   maxDocuments: number;
 }
 
+export interface Mp2RssSettings {
+  baseUrl: string;
+  feedKey: string;
+}
+
 export interface DeliverySettings {
   smtpHost: string;
   smtpPort: number;

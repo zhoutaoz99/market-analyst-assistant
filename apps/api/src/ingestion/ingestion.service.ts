@@ -13,8 +13,8 @@ import { errorMessage } from "../common/errors";
 import { canonicalizeUrl } from "../documents/url-normalizer";
 import { stripMarkdownImages } from "../documents/content-formats";
 import { ArticleSummaryCandidate, ArticleSummaryService } from "../documents/article-summary.service";
+import { Mp2RssProvider } from "../providers/mp2rss.provider";
 import { ContentProvider, ProviderDocument, ProviderError } from "../providers/provider.types";
-import { RssProvider } from "../providers/rss.provider";
 import { HistorySyncRange } from "./ingestion.dto";
 
 interface SourceBinding {
@@ -51,7 +51,7 @@ export class IngestionService implements OnApplicationBootstrap {
   constructor(
     private readonly db: PostgresService,
     private readonly articleSummaries: ArticleSummaryService,
-    private readonly rss: RssProvider,
+    private readonly mp2rss: Mp2RssProvider,
   ) {}
 
   async onApplicationBootstrap() {
@@ -66,12 +66,6 @@ export class IngestionService implements OnApplicationBootstrap {
     if (interrupted.rowCount) {
       this.logger.warn(`Recovered ${interrupted.rowCount} interrupted sync task(s)`);
     }
-    // Re-run aggregate collectors after a deployment so legacy documents are
-    // reassigned from the feed container to their item/author source.
-    await this.db.query(
-      `UPDATE sources SET next_poll_at=now(), updated_at=now()
-       WHERE canonical_key LIKE 'rss_feed:%' AND enabled`,
-    );
   }
 
   async syncSource(sourceId: string, refresh = true, onProgress?: IngestionProgressHandler) {
@@ -200,6 +194,7 @@ export class IngestionService implements OnApplicationBootstrap {
       const status = kind === "auth_required" ? "auth_required" : kind === "rate_limited" ? "rate_limited" : "degraded";
       const message = errorMessage(error).slice(0, 1000);
       const binding = await this.getBinding(sourceId);
+      const backoffSeconds = computeBackoffSeconds(error);
       await this.db.transaction(async (client) => {
         await client.query(
           `UPDATE source_provider_bindings SET status=$2, last_error_at=now(), last_error=$3,
@@ -212,7 +207,6 @@ export class IngestionService implements OnApplicationBootstrap {
              last_error_at=now(), consecutive_failures=ingestion_cursors.consecutive_failures+1, updated_at=now()`,
           [binding.binding_id],
         );
-        const backoffSeconds = kind === "auth_required" ? 21600 : kind === "rate_limited" ? 7200 : 900;
         await client.query(
           `UPDATE sources SET next_poll_at=now() + ($2 * interval '1 second'), updated_at=now() WHERE id=$1`,
           [sourceId, backoffSeconds],
@@ -239,7 +233,7 @@ export class IngestionService implements OnApplicationBootstrap {
   }
 
   private providerFor(name: string): ContentProvider {
-    if (name === "rss") return this.rss;
+    if (name === "mp2rss") return this.mp2rss;
     throw new NotFoundException(`Provider ${name} 尚未实现`);
   }
 
@@ -250,7 +244,13 @@ export class IngestionService implements OnApplicationBootstrap {
     const contentMarkdown = stripMarkdownImages(item.contentMarkdown?.trim() || "");
     const contentHash = `sha256:${createHash("sha256")
       .update(`${title}\n${contentHtml}\n${contentMarkdown}`).digest("hex")}`;
-    const targetSourceId = await this.resolveDocumentSource(client, binding, item);
+    const targetSourceId = binding.source_id;
+    const author = item.author?.trim() || binding.source_name;
+    const metadata = JSON.stringify({
+      original_author: item.author ?? null,
+      ...(item.metadata ?? {}),
+    });
+
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [canonicalUrl]);
     const tombstone = await client.query(
       "SELECT 1 FROM document_tombstones WHERE canonical_url=$1",
@@ -285,14 +285,14 @@ export class IngestionService implements OnApplicationBootstrap {
           targetSourceId,
           binding.platform,
           title,
-          item.author || binding.source_name,
+          author,
           canonicalUrl,
           item.publishedAt ?? null,
           contentHtml,
           contentMarkdown,
           contentHash,
           contentHtml || contentMarkdown ? "ready" : "partial",
-          JSON.stringify({ original_author: item.author ?? null }),
+          metadata,
         ],
       );
       outcome = "created";
@@ -304,12 +304,23 @@ export class IngestionService implements OnApplicationBootstrap {
         await client.query(
           `UPDATE documents SET source_id=$2, title=$3, author=$4, published_at=COALESCE($5,published_at),
              content_html=$6, content_markdown=$7, content_hash=$8, content_version=$9,
-             status=$10, summary=NULL, summary_status='pending', summary_model=NULL,
+             status=$10, metadata=metadata || $11::jsonb,
+             summary=NULL, summary_status='pending', summary_model=NULL,
              summary_generated_at=NULL, summary_content_version=NULL, summary_error=NULL,
              ingested_at=now(), updated_at=now() WHERE id=$1`,
-          [documentId, targetSourceId, title, item.author || item.sourceName || binding.source_name, item.publishedAt ?? null,
-            contentHtml, contentMarkdown, contentHash, contentVersion,
-            contentHtml || contentMarkdown ? "ready" : "partial"],
+          [
+            documentId,
+            targetSourceId,
+            title,
+            author,
+            item.publishedAt ?? null,
+            contentHtml,
+            contentMarkdown,
+            contentHash,
+            contentVersion,
+            contentHtml || contentMarkdown ? "ready" : "partial",
+            metadata,
+          ],
         );
         outcome = "updated";
       } else {
@@ -367,27 +378,18 @@ export class IngestionService implements OnApplicationBootstrap {
       } : {}),
     };
   }
+}
 
-  private async resolveDocumentSource(
-    client: PoolClient,
-    binding: SourceBinding,
-    item: ProviderDocument,
-  ): Promise<string> {
-    const sourceIdentifier = item.sourceIdentifier?.trim();
-    if (!sourceIdentifier) return binding.source_id;
-    const canonicalKey = `wechat_mp:${sourceIdentifier}`;
-    const sourceName = item.sourceName?.trim() || item.author?.trim() || sourceIdentifier;
-    const sourceId = createId("src");
-    const result = await client.query<{ id: string }>(
-      `INSERT INTO sources(
-         id, group_id, platform, name, canonical_key, enabled, priority, poll_interval_sec, next_poll_at
-       ) VALUES($1,$2,'wechat_mp',$3,$4,true,100,$5,now())
-       ON CONFLICT (canonical_key) WHERE canonical_key IS NOT NULL DO UPDATE SET
-         name=EXCLUDED.name,
-         group_id=COALESCE(sources.group_id, EXCLUDED.group_id), updated_at=now()
-       RETURNING id`,
-      [sourceId, binding.group_id, sourceName, canonicalKey, binding.poll_interval_sec],
-    );
-    return result.rows[0].id;
+export function computeBackoffSeconds(error: unknown) {
+  if (error instanceof ProviderError) {
+    if (error.kind === "rate_limited") {
+      if (typeof error.retryAfterSec === "number" && Number.isFinite(error.retryAfterSec) && error.retryAfterSec > 0) {
+        return Math.max(60, Math.min(7200, Math.trunc(error.retryAfterSec)));
+      }
+      return 7200;
+    }
+    if (error.kind === "auth_required") return 21600;
+    if (error.status === 404) return 21600;
   }
+  return 900;
 }

@@ -18,14 +18,13 @@ export interface ProviderSource {
 export interface ProviderDocument {
   providerItemId: string;
   providerSourceId: string;
-  sourceIdentifier?: string;
-  sourceName?: string;
   title: string;
   author?: string;
   url: string;
   publishedAt?: Date;
   contentHtml?: string;
   contentMarkdown?: string;
+  metadata?: Record<string, unknown>;
   raw: Record<string, unknown>;
 }
 
@@ -80,6 +79,7 @@ export class ProviderError extends Error {
     public readonly kind: ProviderErrorKind,
     message: string,
     public readonly status?: number,
+    public readonly retryAfterSec?: number,
   ) {
     super(message);
   }

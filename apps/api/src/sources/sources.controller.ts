@@ -1,31 +1,28 @@
-import { BadGatewayException, Body, Controller, Delete, Get, Param, Patch, Post, Query, Res } from "@nestjs/common";
+import {
+  BadGatewayException,
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from "@nestjs/common";
 import { ProviderError } from "../providers/provider.types";
-import { IngestionProgress, IngestionService } from "../ingestion/ingestion.service";
 import {
   CreateGroupDto,
-  CreateRssSourceDto,
+  CreateMp2RssSourceDto,
+  SyncMp2RssSubscriptionsDto,
   UpdateGroupDto,
-  UpdateRssBindingDto,
   UpdateSourceDto,
 } from "./sources.dto";
 import { SourcesService } from "./sources.service";
 
-interface StreamResponse {
-  writableEnded: boolean;
-  status(code: number): StreamResponse;
-  setHeader(name: string, value: string): void;
-  flushHeaders(): void;
-  on(event: string, listener: () => void): unknown;
-  write(chunk: string): unknown;
-  end(): unknown;
-}
-
 @Controller()
 export class SourcesController {
-  constructor(
-    private readonly sources: SourcesService,
-    private readonly ingestion: IngestionService,
-  ) {}
+  constructor(private readonly sources: SourcesService) {}
 
   @Get("groups")
   listGroups() {
@@ -52,57 +49,22 @@ export class SourcesController {
     return this.sources.listSources(groupId);
   }
 
-  @Get("sources/rss")
-  listRssSources() {
-    return this.sources.listRssSources();
-  }
-
-  @Post("sources/rss")
-  async createRssSource(@Body() dto: CreateRssSourceDto) {
+  @Post("sources/mp2rss")
+  async createMp2RssSource(@Body() dto: CreateMp2RssSourceDto) {
     try {
-      const source = await this.sources.createRssSource(dto);
-      try {
-        const initialSync = await this.ingestion.syncSource(source.id, true);
-        return { ...source, initial_sync: initialSync };
-      } catch (error) {
-        return {
-          ...source,
-          initial_sync: {
-            status: "failed",
-            message: error instanceof Error ? error.message : String(error),
-          },
-        };
-      }
+      return await this.sources.createMp2RssSource(dto);
     } catch (error) {
-      if (error instanceof ProviderError) throw new BadGatewayException(error.message);
-      throw error;
+      throw mapProviderHttpError(error);
     }
   }
 
-  @Post("sources/rss/stream")
-  createRssSourceStream(
-    @Body() dto: CreateRssSourceDto,
-    @Res() response: StreamResponse,
-  ) {
-    return streamResponse(response, async (emit) => {
-      emit({ type: "progress", stage: "validating", completed: 0, total: 1 });
-      const source = await this.sources.createRssSource(dto);
-      emit({ type: "progress", stage: "validating", completed: 1, total: 1 });
-      try {
-        const initialSync = await this.ingestion.syncSource(source.id, true, (progress) => {
-          emit({ type: "progress", ...progress });
-        });
-        return { ...source, initial_sync: initialSync };
-      } catch (error) {
-        return {
-          ...source,
-          initial_sync: {
-            status: "failed",
-            message: error instanceof Error ? error.message : String(error),
-          },
-        };
-      }
-    });
+  @Post("sources/mp2rss/sync-subscriptions")
+  async syncMp2RssSubscriptions(@Body() dto: SyncMp2RssSubscriptionsDto) {
+    try {
+      return await this.sources.syncMp2RssSubscriptions(dto);
+    } catch (error) {
+      throw mapProviderHttpError(error);
+    }
   }
 
   @Patch("sources/:id")
@@ -110,48 +72,22 @@ export class SourcesController {
     return this.sources.updateSource(id, dto);
   }
 
-  @Patch("sources/:id/bindings/rss")
-  async updateRssBinding(@Param("id") id: string, @Body() dto: UpdateRssBindingDto) {
+  @Delete("sources/:id")
+  async deleteSource(@Param("id") id: string) {
     try {
-      return await this.sources.updateRssBinding(id, dto);
+      return await this.sources.deleteSource(id);
     } catch (error) {
-      if (error instanceof ProviderError) throw new BadGatewayException(error.message);
-      throw error;
+      throw mapProviderHttpError(error);
     }
   }
-
-  @Delete("sources/:id")
-  deleteSource(@Param("id") id: string) {
-    return this.sources.deleteSource(id);
-  }
 }
 
-async function streamResponse(
-  response: StreamResponse,
-  action: (emit: (event: RssSourceStreamEvent) => void) => Promise<unknown>,
-) {
-  response.status(200);
-  response.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
-  response.setHeader("Cache-Control", "no-cache, no-transform");
-  response.setHeader("Connection", "keep-alive");
-  response.setHeader("X-Accel-Buffering", "no");
-  response.flushHeaders();
-  let closed = false;
-  response.on("close", () => { closed = true; });
-  const write = (event: unknown) => {
-    if (!closed && !response.writableEnded) response.write(`${JSON.stringify(event)}\n`);
-  };
-  write({ type: "connected" });
-  try {
-    const source = await action(write);
-    write({ type: "done", source });
-  } catch (error) {
-    write({ type: "error", message: error instanceof Error ? error.message : String(error) });
-  } finally {
-    if (!response.writableEnded) response.end();
+function mapProviderHttpError(error: unknown) {
+  if (error instanceof ProviderError) {
+    if (error.kind === "invalid_response" && (!error.status || error.status === 400 || error.status === 404)) {
+      return new BadRequestException(error.message);
+    }
+    return new BadGatewayException(error.message);
   }
+  return error;
 }
-
-type RssSourceStreamEvent =
-  | { type: "progress"; stage: "validating"; completed: number; total: number }
-  | ({ type: "progress" } & IngestionProgress);

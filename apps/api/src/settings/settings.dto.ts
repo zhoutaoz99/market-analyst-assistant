@@ -1,5 +1,5 @@
 import { Type } from "class-transformer";
-import { IsBoolean, IsInt, IsNumber, IsOptional, IsString, IsUrl, Max, Min } from "class-validator";
+import { IsBoolean, IsInt, IsNumber, IsOptional, IsString, Max, Min } from "class-validator";
 
 export class UpdateLlmSettingsDto {
   @IsString() baseUrl!: string;
@@ -7,6 +7,11 @@ export class UpdateLlmSettingsDto {
   @IsString() model!: string;
   @Type(() => Number) @IsNumber() @Min(0) @Max(2) temperature!: number;
   @Type(() => Number) @IsInt() @Min(1) @Max(100) maxDocuments!: number;
+}
+
+export class UpdateMp2RssSettingsDto {
+  @IsString() baseUrl!: string;
+  @IsOptional() @IsString() feedKey?: string;
 }
 
 export class UpdateDeliverySettingsDto {
