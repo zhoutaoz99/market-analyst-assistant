@@ -9,3 +9,9 @@ deploy/production.env
 *.log
 deploy/werss-data/*
 !deploy/werss-data/.gitkeep
+
+# JetBrains IDE project config (local only)
+.idea/
+
+# 一键启动脚本的运行时目录（PID、日志）
+.run/

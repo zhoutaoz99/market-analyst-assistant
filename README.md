@@ -23,6 +23,25 @@ npm run dev
 
 默认地址：Web `http://localhost:3000`，API `http://localhost:3001`，PostgreSQL 仅绑定本机 `5432`。
 
+### 一键启动（数据库容器 + 前后端源码）
+
+不想手敲上面四步时，用 `scripts/start.sh`。它自动识别 Podman / Docker，首次运行会生成 `.env`、安装依赖并拉起 PostgreSQL 容器，随后以开发 watch 模式运行 API 与 Web：
+
+```bash
+npm run up                  # 启动 / 重启
+npm run status              # 查看容器、PID、端口与健康状态
+npm run logs                # 跟踪日志（也可 npm run logs -- api）
+npm run down                # 停止前后端；npm run down -- --with-db 一并停数据库
+```
+
+要点：
+
+- 数据库容器名 `market-analyst-postgres`，数据卷 `market-analyst-pgdata`，默认只映射 `127.0.0.1:5432`
+- 进程各自独立进程组，`down` 会整棵进程树回收，不会残留 `nest` / `next` 子进程
+- 端口被**非本项目**进程占用时直接报错退出，不会误杀
+- 加 `--prod` 改为「先构建、再以生产模式运行」：`bash scripts/start.sh up --prod`
+- 运行期文件（PID 与 `api.log`、`web.log`）位于 `.run/`，已加入 `.gitignore`
+
 首次使用时，在“公众号管理”中填写聚合 RSS 地址。Feed 可以来自任意服务，但每个 `item` 都必须包含 `author`，且文章链接必须指向 `https://mp.weixin.qq.com/`。系统不会使用 Feed 内的正文，而会重新访问原文并沿用统一的解析、去重和摘要流程。
 
 手动导入普通 HTTP 请求失败时可回退到 Playwright；本地首次使用需执行：
