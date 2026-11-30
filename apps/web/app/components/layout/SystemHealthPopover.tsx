@@ -1,0 +1,102 @@
+"use client";
+
+import type { ViewName } from "../../lib/types";
+import type { ShellHealthSummary } from "./AppContext";
+
+export function SystemHealthPopover({
+  health,
+  onNavigate,
+  onRefresh,
+  onClose,
+}: {
+  health: ShellHealthSummary;
+  onNavigate: (view: ViewName) => void;
+  onRefresh: () => void;
+  onClose: () => void;
+}) {
+  const mp2rssStatus = !health.mp2rssConfigured
+    ? { label: "未配置", tone: "amber" }
+    : health.providerAlerts > 0
+      ? { label: `${health.providerAlerts} 项异常`, tone: "amber" }
+      : { label: "正常", tone: "emerald" };
+
+  const llmStatus = health.llmConfigured
+    ? { label: "已配置", tone: "emerald" }
+    : { label: "未配置", tone: "amber" };
+
+  const deliveryStatus = health.deliveryConfigured
+    ? { label: "已配置", tone: "emerald" }
+    : { label: "未启用", tone: "neutral" };
+
+  return (
+    <div className="health-popover" role="dialog" aria-label="系统连通状态">
+      <div className="health-popover-head">
+        <h4>系统运行与配置状态</h4>
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs"
+          onClick={onRefresh}
+        >
+          刷新状态
+        </button>
+      </div>
+
+      <div className="health-row">
+        <div>
+          <strong>Mp2RSS 数据源</strong>
+          <small>
+            {health.mp2rssConfigured
+              ? `${health.sourceCount} 个公众号 · ${health.providerAlerts ? `${health.providerAlerts} 个异常/限流` : "全部正常"}`
+              : "请先配置 Feed 密钥"}
+          </small>
+        </div>
+        <span className={`badge badge-${mp2rssStatus.tone}`}>{mp2rssStatus.label}</span>
+      </div>
+
+      <div className="health-row">
+        <div>
+          <strong>大语言模型 (LLM)</strong>
+          <small>{health.llmConfigured ? (health.llmModel || "已配置 OpenAI-Compatible 模型") : "未配置 API Key"}</small>
+        </div>
+        <span className={`badge badge-${llmStatus.tone}`}>{llmStatus.label}</span>
+      </div>
+
+      <div className="health-row">
+        <div>
+          <strong>报告投递通道</strong>
+          <small>{health.deliveryConfigured ? "SMTP / Webhook 已配置" : "按需在系统配置启用"}</small>
+        </div>
+        <span className={`badge badge-${deliveryStatus.tone}`}>{deliveryStatus.label}</span>
+      </div>
+
+      <div className="health-popover-foot">
+        {health.providerAlerts > 0 ? (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              onClose();
+              onNavigate("sources");
+            }}
+          >
+            处理异常来源
+          </button>
+        ) : (
+          <span style={{ fontSize: 12, color: "var(--ink-3)", alignSelf: "center" }}>
+            本地 PostgreSQL 正常
+          </span>
+        )}
+        <button
+          type="button"
+          className="btn btn-soft btn-sm"
+          onClick={() => {
+            onClose();
+            onNavigate("settings");
+          }}
+        >
+          系统配置 →
+        </button>
+      </div>
+    </div>
+  );
+}

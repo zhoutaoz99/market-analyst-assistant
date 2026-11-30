@@ -1,0 +1,443 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { api, formatDate } from "../../lib/api";
+import {
+  copyTextToClipboard,
+  downloadMarkdownFile,
+  REPORT_STATUS_META,
+  REPORT_TYPE_LABELS,
+} from "../../lib/markdown";
+import type { Report, ReportVersion } from "../../lib/types";
+import { useAppShell } from "../layout/AppContext";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { Drawer } from "../ui/Drawer";
+import {
+  CloseIcon,
+  CopyIcon,
+  DownloadIcon,
+  SendIcon,
+  SparkleIcon,
+  TrashIcon,
+} from "../ui/Icons";
+import { useToast } from "../ui/ToastProvider";
+import { SendReportModal } from "./SendReportModal";
+
+interface ReportCanvasProps {
+  report: Report;
+  embedded?: boolean;
+  onUpdated?: (next: Report) => void;
+  onDeleted?: (id: string) => void;
+  onClose?: () => void;
+}
+
+export function ReportCanvas({
+  report: initialReport,
+  embedded = false,
+  onUpdated,
+  onDeleted,
+  onClose,
+}: ReportCanvasProps) {
+  const { toast } = useToast();
+  const { confirm } = useConfirm();
+  const { navigate } = useAppShell();
+
+  const [report, setReport] = useState<Report>(initialReport);
+  const [versions, setVersions] = useState<ReportVersion[]>([]);
+  const [selectedVersion, setSelectedVersion] = useState<number | "current">("current");
+  const [editMode, setEditMode] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(initialReport.title);
+  const [draftMarkdown, setDraftMarkdown] = useState(initialReport.content_markdown);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [sendOpen, setSendOpen] = useState(false);
+
+  const loadFull = useCallback(async (id: string) => {
+    try {
+      const [detail, versionRes] = await Promise.all([
+        api<Report>(`/v1/reports/${id}`),
+        api<{ items: ReportVersion[] }>(`/v1/reports/${id}/versions`).catch(() => ({ items: [] })),
+      ]);
+      setReport(detail);
+      setDraftTitle(detail.title);
+      setDraftMarkdown(detail.content_markdown);
+      setVersions(versionRes.items);
+      setSelectedVersion("current");
+    } catch {
+      // Keep initial report view if secondary fetch fails
+    }
+  }, []);
+
+  useEffect(() => {
+    setReport(initialReport);
+    setDraftTitle(initialReport.title);
+    setDraftMarkdown(initialReport.content_markdown);
+    setEditMode(false);
+    setSelectedVersion("current");
+    void loadFull(initialReport.id);
+  }, [initialReport, loadFull]);
+
+  const activeVersionRecord =
+    selectedVersion === "current"
+      ? null
+      : versions.find((item) => item.version === selectedVersion) ?? null;
+
+  const displayedTitle = activeVersionRecord ? activeVersionRecord.title : report.title;
+  const displayedMarkdown = activeVersionRecord
+    ? activeVersionRecord.content_markdown
+    : report.content_markdown;
+
+  const latestVersionNum = versions[0]?.version ?? 1;
+  const statusMeta = REPORT_STATUS_META[report.status] ?? {
+    label: report.status,
+    tone: "neutral" as const,
+  };
+
+  async function handleSaveEdit() {
+    if (!draftMarkdown.trim()) {
+      toast("报告正文不能为空", "warn");
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await api<Report>(`/v1/reports/${report.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          title: draftTitle.trim() || report.title,
+          contentMarkdown: draftMarkdown,
+          editInstruction: "在线手动编辑",
+        }),
+      });
+      setReport(updated);
+      setEditMode(false);
+      onUpdated?.(updated);
+      toast("报告修改已保存为新版本");
+      await loadFull(report.id);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleCopy() {
+    try {
+      await copyTextToClipboard(displayedMarkdown);
+      toast("已复制报告 Markdown 到剪贴板");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
+  }
+
+  async function handleDelete() {
+    if (deleting) return;
+    const ok = await confirm({
+      title: "删除报告",
+      description: `确定永久删除报告《${report.title}》吗？报告正文、历史编辑版本及投递记录会一并删除，此操作无法撤销。`,
+      danger: true,
+    });
+    if (!ok) return;
+
+    setDeleting(true);
+    try {
+      await api(`/v1/reports/${report.id}`, { method: "DELETE" });
+      toast(`已删除报告《${report.title}》`, "warn");
+      onDeleted?.(report.id);
+      onClose?.();
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <>
+      <header className={embedded ? "pane-head" : "reader-head"}>
+        <div className="reader-head-left">
+          <div className="segmented" style={{ padding: 2 }}>
+            <button
+              type="button"
+              style={{ padding: "4px 10px", fontSize: 12.5 }}
+              className={!editMode ? "active" : ""}
+              onClick={() => setEditMode(false)}
+            >
+              阅读
+            </button>
+            <button
+              type="button"
+              style={{ padding: "4px 10px", fontSize: 12.5 }}
+              className={editMode ? "active" : ""}
+              onClick={() => {
+                setSelectedVersion("current");
+                setDraftTitle(report.title);
+                setDraftMarkdown(report.content_markdown);
+                setEditMode(true);
+              }}
+            >
+              编辑
+            </button>
+          </div>
+
+          {versions.length > 0 ? (
+            <select
+              className="inline-select"
+              aria-label="切换报告历史版本"
+              value={selectedVersion === "current" ? "current" : String(selectedVersion)}
+              onChange={(event) => {
+                const value = event.target.value;
+                setEditMode(false);
+                setSelectedVersion(value === "current" ? "current" : Number(value));
+              }}
+            >
+              <option value="current">v{latestVersionNum}（当前）</option>
+              {versions
+                .filter((ver) => ver.version !== latestVersionNum)
+                .map((ver) => {
+                  const sourceLabel =
+                    ver.edit_source === "agent"
+                      ? "助手修订"
+                      : ver.edit_source === "generated"
+                        ? "初始生成"
+                        : "手动编辑";
+                  return (
+                    <option key={ver.id} value={String(ver.version)}>
+                      v{ver.version} · {sourceLabel}
+                    </option>
+                  );
+                })}
+            </select>
+          ) : (
+            <span className="badge badge-neutral">v1</span>
+          )}
+        </div>
+
+        <div className="reader-head-actions">
+          {!embedded && (
+            <button
+              type="button"
+              className="btn btn-soft btn-sm"
+              onClick={() => {
+                onClose?.();
+                navigate("agent", { report: report.id });
+              }}
+            >
+              <SparkleIcon />
+              <span>在助手中精修</span>
+            </button>
+          )}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void handleCopy()}>
+            <CopyIcon />
+            <span>复制</span>
+          </button>
+          {report.status !== "failed" && (
+            <button type="button" className="btn btn-soft btn-sm" onClick={() => setSendOpen(true)}>
+              <SendIcon />
+              <span>投递</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => {
+              downloadMarkdownFile(displayedTitle, displayedMarkdown);
+              toast("已开始下载 Markdown 文件");
+            }}
+            title="下载 Markdown"
+            aria-label="下载 Markdown"
+          >
+            <DownloadIcon />
+          </button>
+          {!embedded && (
+            <button
+              type="button"
+              className="icon-btn danger"
+              disabled={deleting}
+              onClick={() => void handleDelete()}
+              title="删除报告"
+              aria-label="删除报告"
+            >
+              <TrashIcon />
+            </button>
+          )}
+          {onClose && (
+            <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭报告预览">
+              <CloseIcon />
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className="report-canvas-meta">
+        <span
+          className={`badge ${
+            report.report_type === "daily"
+              ? "badge-emerald"
+              : report.report_type === "weekly"
+                ? "badge-amber"
+                : "badge-purple"
+          }`}
+        >
+          {REPORT_TYPE_LABELS[report.report_type]}
+        </span>
+        <span className={`badge badge-${statusMeta.tone}`}>
+          <i className="badge-dot" />
+          {statusMeta.label}
+        </span>
+        <span className="badge badge-neutral num">{report.document_count} 篇文章</span>
+        <span className="badge badge-neutral num">{report.source_count} 个来源</span>
+        {report.model && <span className="badge badge-indigo">{report.model}</span>}
+        <span style={{ marginLeft: "auto", fontSize: 12, color: "var(--ink-3)" }}>
+          {formatDate(report.updated_at ?? report.created_at)}
+        </span>
+      </div>
+
+      <div className="report-canvas-body">
+        {report.error && (
+          <div className="inline-alert error" style={{ marginBottom: 14 }}>
+            {report.error}
+          </div>
+        )}
+
+        {activeVersionRecord && (
+          <div className="inline-alert warn" style={{ marginBottom: 14 }}>
+            <span>
+              正在查看历史版本 v{activeVersionRecord.version}（{formatDate(activeVersionRecord.created_at)}
+              {activeVersionRecord.edit_instruction ? ` · ${activeVersionRecord.edit_instruction}` : ""}）
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => setSelectedVersion("current")}
+            >
+              返回当前版本
+            </button>
+          </div>
+        )}
+
+        {editMode ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div>
+              <label className="field-label" htmlFor="report-edit-title">报告标题</label>
+              <input
+                id="report-edit-title"
+                className="input"
+                value={draftTitle}
+                onChange={(event) => setDraftTitle(event.target.value)}
+              />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="report-edit-md">Markdown 正文</label>
+              <textarea
+                id="report-edit-md"
+                className="textarea"
+                style={{ minHeight: 440, fontFamily: "var(--font-mono)", fontSize: 13 }}
+                value={draftMarkdown}
+                onChange={(event) => setDraftMarkdown(event.target.value)}
+              />
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditMode(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={saving}
+                onClick={() => void handleSaveEdit()}
+              >
+                {saving ? "保存中…" : "保存为新版本"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <article className="prose">
+              <h1 style={{ marginTop: 0, marginBottom: 16 }}>{displayedTitle}</h1>
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm]}
+                components={{
+                  a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+                  img: () => null,
+                }}
+              >
+                {displayedMarkdown || "暂无报告正文。"}
+              </ReactMarkdown>
+            </article>
+
+            {report.deliveries && report.deliveries.length > 0 && (
+              <div style={{ marginTop: 28, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: "var(--ink-2)", marginBottom: 10 }}>
+                  投递记录（{report.deliveries.length}）
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {report.deliveries.map((d) => (
+                    <div
+                      key={d.id}
+                      style={{
+                        padding: "8px 12px",
+                        borderRadius: 8,
+                        background: "var(--surface-subtle)",
+                        border: "1px solid var(--border)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <span>
+                        <strong>{d.channel === "email" ? "邮件" : "Webhook"}</strong>
+                        {d.recipient ? ` · ${d.recipient}` : ""}
+                        {d.error ? ` · ${d.error}` : ""}
+                      </span>
+                      <span className={`badge ${d.status === "sent" || d.status === "delivered" ? "badge-emerald" : "badge-crimson"}`}>
+                        {d.status === "sent" || d.status === "delivered" ? "已送达" : "失败"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {sendOpen && (
+        <SendReportModal
+          report={report}
+          onClose={() => setSendOpen(false)}
+          onSent={() => {
+            void loadFull(report.id);
+            onUpdated?.(report);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+export function ReportDetailDrawer({
+  report,
+  onClose,
+  onUpdated,
+  onDeleted,
+}: {
+  report: Report;
+  onClose: () => void;
+  onUpdated?: (next: Report) => void;
+  onDeleted?: (id: string) => void;
+}) {
+  return (
+    <Drawer ariaLabel={`报告详情：${report.title}`} onClose={onClose}>
+      <ReportCanvas
+        report={report}
+        onClose={onClose}
+        onUpdated={onUpdated}
+        onDeleted={onDeleted}
+      />
+    </Drawer>
+  );
+}

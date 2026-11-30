@@ -1,3 +1,12 @@
+export type ViewName =
+  | "dashboard"
+  | "agent"
+  | "sources"
+  | "timeline"
+  | "articles"
+  | "reports"
+  | "settings";
+
 export interface Group {
   id: string;
   name: string;
@@ -9,9 +18,9 @@ export interface Group {
 export interface Source {
   id: string;
   name: string;
-  group_id?: string;
-  group_name?: string;
-  group_color?: string;
+  group_id?: string | null;
+  group_name?: string | null;
+  group_color?: string | null;
   avatar_url?: string | null;
   enabled: boolean;
   poll_interval_sec: number;
@@ -30,6 +39,7 @@ export interface DocumentSummary {
   title: string;
   author?: string;
   source_name: string;
+  group_id?: string;
   group_name?: string;
   group_color?: string;
   canonical_url: string;
@@ -44,6 +54,12 @@ export interface DocumentSummary {
   content_version: number;
 }
 
+export interface DocumentDetail extends DocumentSummary {
+  content_html?: string;
+  content_markdown?: string;
+  content_hash?: string;
+}
+
 export interface TimelineSource {
   id: string;
   name: string;
@@ -56,6 +72,28 @@ export interface TimelineSource {
 
 export type ReportType = "daily" | "weekly" | "monthly";
 
+export interface ReportDelivery {
+  id: string;
+  report_id: string;
+  channel: string;
+  recipient?: string;
+  status: string;
+  error?: string;
+  created_at: string;
+  delivered_at?: string;
+}
+
+export interface ReportVersion {
+  id: string;
+  report_id: string;
+  version: number;
+  title: string;
+  content_markdown: string;
+  edit_source: "manual" | "agent" | string;
+  edit_instruction?: string | null;
+  created_at: string;
+}
+
 export interface Report {
   id: string;
   title: string;
@@ -65,10 +103,97 @@ export interface Report {
   document_count: number;
   source_count: number;
   model?: string;
+  schedule_name?: string | null;
+  deliveries?: ReportDelivery[];
   created_at: string;
   updated_at?: string;
   sent_at?: string;
   error?: string;
+}
+
+export interface ReportSchedule {
+  id: string;
+  name: string;
+  report_type: ReportType;
+  group_ids: string[];
+  timezone: string;
+  send_time: string;
+  week_day: number;
+  month_day: number;
+  channels: string[];
+  recipients: string[];
+  enabled: boolean;
+  last_run_at?: string;
+}
+
+export interface DashboardRecentDoc {
+  id: string;
+  source_id?: string;
+  title: string;
+  source_name: string;
+  group_id?: string;
+  group_name?: string;
+  group_color?: string;
+  published_at?: string;
+  first_seen_at?: string;
+  summary?: string;
+  summary_status?: "pending" | "ready" | "failed";
+  summary_model?: string;
+}
+
+export interface DashboardData {
+  summary: {
+    group_count: number;
+    source_count: number;
+    total_source_count?: number;
+    mp2rss_enabled_count?: number;
+    document_count: number;
+    new_24h: number;
+    summary_ready_count?: number;
+    provider_alerts: number;
+    active_schedule_count?: number;
+    reports_this_month?: number;
+  };
+  recentDocuments: DashboardRecentDoc[];
+  alerts: Array<{
+    id: string;
+    name: string;
+    status: string;
+    last_error?: string;
+    last_error_at?: string;
+    last_success_at?: string;
+  }>;
+  sevenDayActivity: Array<{ day: string; count: number }>;
+  groupActivity?: Array<{ id: string; name: string; color: string; count: number }>;
+  sevenDayByGroup?: Array<{ day: string; group_id: string; count: number }>;
+}
+
+export interface Mp2RssConfig {
+  baseUrl: string;
+  feedKey: string;
+  hasFeedKey?: boolean;
+}
+
+export interface LlmConfig {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  temperature: number;
+  maxDocuments: number;
+  hasApiKey?: boolean;
+}
+
+export interface DeliveryConfig {
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  smtpPassword: string;
+  mailFrom: string;
+  webhookUrl: string;
+  webhookBearerToken: string;
+  hasSmtpPassword?: boolean;
+  hasWebhookBearerToken?: boolean;
 }
 
 export interface AgentToolEvent {
@@ -140,18 +265,3 @@ export type AgentStreamEvent =
     }
   | { type: "done"; conversation: AgentConversation }
   | { type: "error"; message: string };
-
-export interface ReportSchedule {
-  id: string;
-  name: string;
-  report_type: ReportType;
-  group_ids: string[];
-  timezone: string;
-  send_time: string;
-  week_day: number;
-  month_day: number;
-  channels: string[];
-  recipients: string[];
-  enabled: boolean;
-  last_run_at?: string;
-}
