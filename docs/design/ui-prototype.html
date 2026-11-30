@@ -1,0 +1,3418 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Wec-Work 市场分析 · UI 重构高保真交互原型 (v2.0)</title>
+  <style>
+    :root {
+      color-scheme: light;
+      /* Surface & Neutrals */
+      --bg: #f4f6f5;
+      --surface: #ffffff;
+      --surface-subtle: #f8faf9;
+      --surface-muted: #eff3f1;
+      --border: #e2e8e5;
+      --border-strong: #cbd6d1;
+
+      /* Typography Ink */
+      --ink: #13211d;
+      --ink-2: #465852;
+      --ink-3: #71837d;
+      --ink-4: #96a49f;
+
+      /* Primary Brand: Deep Pine Teal */
+      --primary: #0f6e5d;
+      --primary-hover: #0b594b;
+      --primary-soft: #e7f4f0;
+      --primary-soft-2: #d6ebe4;
+      --primary-border: #b8ddd2;
+
+      /* Semantic Accents */
+      --emerald: #127d58;
+      --emerald-bg: #eaf7f1;
+      --amber: #a86414;
+      --amber-bg: #fef5e5;
+      --amber-border: #f3d8a7;
+      --crimson: #c23946;
+      --crimson-bg: #fdf0f1;
+      --crimson-border: #f1c7cb;
+      --indigo: #395b8c;
+      --indigo-bg: #eef3fa;
+      --purple: #6b4e9c;
+      --purple-bg: #f3effa;
+
+      /* Elevation & Radius */
+      --radius-sm: 6px;
+      --radius: 10px;
+      --radius-lg: 14px;
+      --shadow-xs: 0 1px 2px rgba(15, 35, 29, 0.04);
+      --shadow-sm: 0 4px 12px rgba(15, 35, 29, 0.05), 0 1px 2px rgba(15, 35, 29, 0.04);
+      --shadow-md: 0 12px 32px rgba(15, 35, 29, 0.09), 0 2px 6px rgba(15, 35, 29, 0.04);
+      --shadow-lg: 0 24px 60px rgba(12, 31, 25, 0.16);
+
+      /* Layout Metrics */
+      --sidebar-w: 236px;
+      --topbar-h: 56px;
+
+      /* Fonts */
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", "Inter", system-ui, sans-serif;
+      --font-serif: "Songti SC", "Noto Serif SC", Georgia, serif;
+      --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    a { color: var(--primary); text-decoration: none; }
+    svg { width: 16px; height: 16px; flex-shrink: 0; display: block; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    .app-frame {
+      width: 100%;
+      min-width: 1120px;
+      height: 100%;
+      display: flex;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* ================= SIDEBAR ================= */
+    .sidebar {
+      width: var(--sidebar-w);
+      flex: 0 0 var(--sidebar-w);
+      height: 100%;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      transition: width 0.2s ease, transform 0.22s ease;
+      z-index: 40;
+    }
+    .sidebar.collapsed { width: 68px; flex-basis: 68px; }
+    .sidebar-head {
+      height: var(--topbar-h);
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      flex: 0 0 32px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #0d5d4f 0%, #168772 100%);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 4px 10px rgba(15, 110, 93, 0.22);
+      position: relative;
+    }
+    .brand-mark::after {
+      content: "";
+      position: absolute;
+      right: -2px;
+      top: -2px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #dc2c42;
+      border: 2px solid #fff;
+    }
+    .brand-text { min-width: 0; overflow: hidden; }
+    .brand-text strong {
+      display: block;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+    .brand-text small {
+      display: block;
+      font-size: 12px;
+      color: var(--ink-3);
+      line-height: 1.2;
+      margin-top: 1px;
+      white-space: nowrap;
+    }
+    .sidebar.collapsed .brand-text,
+    .sidebar.collapsed .nav-group-label,
+    .sidebar.collapsed .nav-label,
+    .sidebar.collapsed .nav-badge,
+    .sidebar.collapsed .sidebar-foot-text { display: none; }
+    .sidebar.collapsed .sidebar-head { justify-content: center; padding: 0; }
+    .sidebar.collapsed .collapse-btn { display: none; }
+
+    .icon-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-3);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: 0.15s;
+    }
+    .icon-btn:hover { background: var(--surface-muted); color: var(--ink); }
+
+    .sidebar-nav {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .nav-group-label {
+      padding: 0 10px 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-4);
+      letter-spacing: 0.04em;
+    }
+    .nav-list { display: flex; flex-direction: column; gap: 2px; }
+    .nav-item {
+      width: 100%;
+      height: 38px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--ink-2);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 14px;
+      font-weight: 500;
+      text-align: left;
+      transition: background 0.15s, color 0.15s;
+      position: relative;
+    }
+    .sidebar.collapsed .nav-item { justify-content: center; padding: 0; }
+    .nav-item svg { width: 17px; height: 17px; flex: 0 0 17px; stroke-width: 1.8; color: var(--ink-3); }
+    .nav-item:hover { background: var(--surface-subtle); color: var(--ink); }
+    .nav-item:hover svg { color: var(--ink-2); }
+    .nav-item.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .nav-item.active svg { color: var(--primary); }
+    .nav-label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .nav-badge {
+      padding: 1px 7px;
+      border-radius: 99px;
+      background: var(--surface-muted);
+      color: var(--ink-3);
+      font-size: 12px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
+    .nav-item.active .nav-badge {
+      background: #d3ebe3;
+      color: var(--primary);
+    }
+    .nav-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 0 3px rgba(18, 125, 88, 0.14);
+    }
+
+    .sidebar-foot {
+      padding: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .deploy-pill {
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .sidebar.collapsed .deploy-pill { justify-content: center; padding: 10px 0; }
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #17a372;
+      box-shadow: 0 0 0 4px rgba(23, 163, 114, 0.16);
+      flex: 0 0 8px;
+    }
+    .sidebar-foot-text strong { display: block; font-size: 13px; font-weight: 600; color: var(--ink); }
+    .sidebar-foot-text small { display: block; font-size: 12px; color: var(--ink-3); margin-top: 1px; }
+
+    /* ================= WORKSPACE & TOPBAR ================= */
+    .workspace {
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .topbar {
+      height: var(--topbar-h);
+      flex: 0 0 var(--topbar-h);
+      padding: 0 24px;
+      background: rgba(255, 255, 255, 0.9);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      z-index: 25;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .topbar-title {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      min-width: 0;
+    }
+    .topbar-title h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .topbar-title span {
+      font-size: 13px;
+      color: var(--ink-3);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .cmd-trigger {
+      width: min(360px, 34vw);
+      height: 34px;
+      padding: 0 10px 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--ink-3);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      transition: 0.15s;
+    }
+    .cmd-trigger:hover {
+      border-color: var(--border-strong);
+      background: var(--surface);
+      color: var(--ink-2);
+    }
+    .cmd-trigger span { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cmd-trigger kbd {
+      padding: 1px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-3);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      position: relative;
+    }
+    .health-pill {
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-2);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .health-pill:hover { border-color: var(--border-strong); background: var(--surface-subtle); }
+    .health-pill .dot-warn {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #e19422;
+      box-shadow: 0 0 0 3px rgba(225, 148, 34, 0.18);
+    }
+    .health-popover {
+      position: absolute;
+      top: 42px;
+      right: 0;
+      width: 290px;
+      padding: 14px;
+      border-radius: var(--radius);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-md);
+      z-index: 60;
+      display: none;
+    }
+    .health-popover.open { display: block; }
+    .health-popover h4 { margin: 0 0 10px; font-size: 13px; color: var(--ink-3); font-weight: 600; }
+    .health-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--surface-muted);
+      font-size: 13px;
+    }
+    .health-row:last-of-type { border-bottom: 0; }
+    .health-row small { display: block; color: var(--ink-3); font-size: 12px; }
+
+    /* ================= MAIN CONTENT AREA ================= */
+    .main-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 22px 24px 48px;
+    }
+    .main-scroll.agent-mode {
+      padding: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* ================= BUTTONS & CONTROLS ================= */
+    .btn {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 13.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      transition: 0.15s;
+    }
+    .btn svg { width: 15px; height: 15px; flex: 0 0 15px; }
+    .btn-sm { height: 30px; padding: 0 10px; font-size: 13px; border-radius: 7px; }
+    .btn-primary { background: var(--primary); color: #fff; box-shadow: 0 2px 6px rgba(15, 110, 93, 0.22); }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: var(--surface); color: var(--ink); border-color: var(--border-strong); }
+    .btn-secondary:hover { background: var(--surface-subtle); border-color: #aebdb6; }
+    .btn-soft { background: var(--primary-soft); color: var(--primary); border-color: transparent; }
+    .btn-soft:hover { background: var(--primary-soft-2); }
+    .btn-ghost { background: transparent; color: var(--ink-2); }
+    .btn-ghost:hover { background: var(--surface-muted); color: var(--ink); }
+    .btn-danger-ghost { background: transparent; color: var(--crimson); }
+    .btn-danger-ghost:hover { background: var(--crimson-bg); }
+    .btn-danger { background: var(--crimson); color: #fff; }
+    .btn-danger:hover { background: #a82d39; }
+
+    .input, .select, .textarea {
+      width: 100%;
+      height: 38px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .input:focus, .select:focus, .textarea:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(15, 110, 93, 0.12);
+    }
+    .textarea { height: auto; padding: 10px 12px; resize: vertical; line-height: 1.6; }
+    .field-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-2);
+    }
+
+    /* ================= CARDS & BADGES ================= */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-xs);
+    }
+    .card-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--surface-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .card-head h3 { margin: 0; font-size: 15.5px; font-weight: 700; color: var(--ink); }
+    .card-head p { margin: 2px 0 0; font-size: 13px; color: var(--ink-3); }
+    .card-body { padding: 18px 20px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 99px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      line-height: 1.5;
+    }
+    .badge-emerald { background: var(--emerald-bg); color: var(--emerald); }
+    .badge-amber { background: var(--amber-bg); color: var(--amber); }
+    .badge-crimson { background: var(--crimson-bg); color: var(--crimson); }
+    .badge-indigo { background: var(--indigo-bg); color: var(--indigo); }
+    .badge-purple { background: var(--purple-bg); color: var(--purple); }
+    .badge-neutral { background: var(--surface-muted); color: var(--ink-2); }
+    .badge-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+    .page-header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .page-header h2 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); }
+    .page-header p { margin: 4px 0 0; font-size: 14px; color: var(--ink-3); }
+    .page-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+    /* ================= VIEW 1: DASHBOARD ================= */
+    .brief-strip {
+      padding: 11px 16px;
+      border-radius: var(--radius);
+      background: var(--amber-bg);
+      border: 1px solid var(--amber-border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13.5px;
+      color: #6b430e;
+      flex-wrap: wrap;
+    }
+    .brief-strip strong { font-weight: 700; }
+    .brief-strip > span.brief-text { flex: 1; min-width: 200px; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .kpi-card {
+      padding: 18px 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-xs);
+      text-align: left;
+      transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .kpi-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--primary-border);
+      box-shadow: var(--shadow-sm);
+    }
+    .kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--ink-3);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .kpi-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+    }
+    .kpi-icon svg { width: 17px; height: 17px; }
+    .kpi-value-row {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+    .kpi-value {
+      font-size: 30px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+      color: var(--ink);
+    }
+    .kpi-trend {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 99px;
+    }
+    .kpi-sub { font-size: 13px; color: var(--ink-3); }
+
+    .dash-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .dash-left { display: flex; flex-direction: column; gap: 16px; }
+
+    /* Interactive Bar Chart */
+    .chart-tabs { display: inline-flex; gap: 4px; background: var(--surface-muted); padding: 3px; border-radius: 8px; }
+    .chart-tab {
+      border: 0;
+      background: transparent;
+      color: var(--ink-3);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .chart-tab.active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-xs); }
+    .chart-area {
+      height: 210px;
+      padding: 18px 8px 4px;
+      display: flex;
+      align-items: flex-end;
+      gap: 12px;
+      position: relative;
+      background-image: linear-gradient(to top, var(--surface-muted) 1px, transparent 1px);
+      background-size: 100% 52px;
+    }
+    .chart-col {
+      flex: 1;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .chart-val { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+    .chart-bar-wrap { width: 100%; flex: 1; display: flex; align-items: flex-end; justify-content: center; }
+    .chart-bar {
+      width: min(36px, 68%);
+      border-radius: 6px 6px 2px 2px;
+      background: linear-gradient(180deg, #1d9a81 0%, #0f6e5d 100%);
+      transition: height 0.3s ease, filter 0.15s;
+    }
+    .chart-col:hover .chart-bar { filter: brightness(1.1); }
+    .chart-col.peak .chart-bar { background: linear-gradient(180deg, #0d856d 0%, #0a5144 100%); box-shadow: 0 6px 14px rgba(15, 110, 93, 0.25); }
+    .chart-day { font-size: 12px; color: var(--ink-3); }
+
+    /* Group Signal Distribution */
+    .group-bars { display: flex; flex-direction: column; gap: 13px; }
+    .group-bar-item {
+      display: grid;
+      grid-template-columns: 112px 1fr 64px;
+      align-items: center;
+      gap: 12px;
+      cursor: pointer;
+      padding: 4px 6px;
+      border-radius: 7px;
+      transition: background 0.15s;
+    }
+    .group-bar-item:hover { background: var(--surface-subtle); }
+    .group-bar-name { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 500; color: var(--ink); }
+    .group-bar-name i { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; }
+    .group-track { height: 8px; border-radius: 99px; background: var(--surface-muted); overflow: hidden; }
+    .group-fill { height: 100%; border-radius: 99px; }
+    .group-bar-count { text-align: right; font-size: 13px; color: var(--ink-2); font-weight: 600; }
+
+    /* Latest Signals Feed */
+    .signal-list { display: flex; flex-direction: column; }
+    .signal-item {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--surface-muted);
+      display: flex;
+      gap: 12px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .signal-item:last-child { border-bottom: 0; }
+    .signal-item:hover { background: var(--surface-subtle); }
+    .signal-accent { width: 3px; border-radius: 99px; flex: 0 0 3px; margin: 2px 0; }
+    .signal-main { flex: 1; min-width: 0; }
+    .signal-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--ink-3);
+      margin-bottom: 4px;
+    }
+    .signal-title {
+      margin: 0 0 5px;
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--ink);
+      line-height: 1.45;
+      display: -webkit-box;
+      -webkit-line-clamp: 1;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .signal-item:hover .signal-title { color: var(--primary); }
+    .signal-summary {
+      margin: 0;
+      font-size: 13px;
+      color: var(--ink-2);
+      line-height: 1.55;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .signal-hover-actions {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* ================= VIEW 2: AGENT STUDIO ================= */
+    .agent-layout {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 248px minmax(0, 1fr) minmax(0, 0.95fr);
+      gap: 12px;
+    }
+    .agent-layout.no-preview {
+      grid-template-columns: 248px minmax(0, 1fr);
+    }
+    .agent-pane {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+      box-shadow: var(--shadow-xs);
+    }
+    .pane-head {
+      height: 52px;
+      flex: 0 0 52px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .pane-head h3 { margin: 0; font-size: 14.5px; font-weight: 700; }
+
+    /* Agent History */
+    .conv-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .conv-group-title {
+      padding: 8px 8px 4px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-4);
+    }
+    .conv-item {
+      width: 100%;
+      padding: 10px 11px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      text-align: left;
+      transition: 0.15s;
+      position: relative;
+    }
+    .conv-item:hover { background: var(--surface-subtle); }
+    .conv-item.active { background: var(--primary-soft); border-color: var(--primary-border); }
+    .conv-item strong {
+      display: block;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .conv-item small {
+      display: block;
+      margin-top: 3px;
+      font-size: 12px;
+      color: var(--ink-3);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .conv-meta {
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ink-4);
+    }
+
+    /* Agent Chat */
+    .scope-bar {
+      padding: 8px 16px;
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+    }
+    .scope-chip {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink-2);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .scope-chip select {
+      border: 0;
+      background: transparent;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--primary);
+      outline: none;
+      cursor: pointer;
+    }
+    .chat-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .msg-row {
+      display: flex;
+      gap: 11px;
+      max-width: 780px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .msg-row.user { flex-direction: row-reverse; }
+    .msg-avatar {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      flex: 0 0 30px;
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .msg-row.assistant .msg-avatar { background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary-border); }
+    .msg-row.user .msg-avatar { background: var(--surface-muted); color: var(--ink-2); }
+    .msg-content { flex: 1; min-width: 0; }
+    .msg-row.user .msg-content { display: flex; flex-direction: column; align-items: flex-end; }
+    .msg-bubble {
+      padding: 12px 15px;
+      border-radius: 12px;
+      font-size: 14px;
+      line-height: 1.7;
+      color: var(--ink);
+    }
+    .msg-row.user .msg-bubble {
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      color: #0e3830;
+      max-width: 85%;
+      border-top-right-radius: 4px;
+    }
+    .msg-row.assistant .msg-bubble {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top-left-radius: 4px;
+    }
+    .msg-bubble p { margin: 0 0 8px; }
+    .msg-bubble p:last-child { margin-bottom: 0; }
+    .msg-bubble ul { margin: 6px 0 8px; padding-left: 18px; }
+    .msg-bubble li { margin: 4px 0; }
+
+    /* Agent Process Accordion */
+    .process-box {
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-subtle);
+      overflow: hidden;
+    }
+    .process-box summary {
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-2);
+      cursor: pointer;
+      list-style: none;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    .process-box summary > span:last-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .process-box summary::-webkit-details-marker { display: none; }
+    .process-steps {
+      padding: 10px 12px 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tool-step {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      font-size: 13px;
+    }
+    .tool-step-icon {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--emerald-bg);
+      color: var(--emerald);
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+      font-weight: 700;
+      flex: 0 0 20px;
+      margin-top: 1px;
+    }
+    .tool-step code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--surface-muted);
+      padding: 1px 6px;
+      border-radius: 4px;
+      color: var(--ink-2);
+      margin-left: 6px;
+    }
+    .tool-step small { display: block; color: var(--ink-3); font-size: 12.5px; margin-top: 2px; }
+
+    .embedded-report-card {
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--primary-border);
+      background: linear-gradient(135deg, #f3faf7 0%, #ffffff 100%);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      text-align: left;
+      transition: 0.15s;
+    }
+    .embedded-report-card:hover { border-color: var(--primary); box-shadow: var(--shadow-sm); }
+    .embedded-report-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 9px;
+      background: var(--primary);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      flex: 0 0 38px;
+    }
+
+    .chat-composer {
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-subtle);
+    }
+    .quick-chips {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 8px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+    .quick-chip {
+      flex: 0 0 auto;
+      padding: 4px 10px;
+      border-radius: 99px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink-2);
+      font-size: 12.5px;
+      transition: 0.15s;
+    }
+    .quick-chip:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+    .composer-box {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 11px;
+      padding: 8px 48px 8px 12px;
+    }
+    .composer-box:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(15, 110, 93, 0.1); }
+    .composer-box textarea {
+      width: 100%;
+      border: 0;
+      outline: none;
+      resize: none;
+      background: transparent;
+      font-size: 14px;
+      line-height: 1.55;
+      min-height: 44px;
+    }
+    .composer-send {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      border: 0;
+      background: var(--primary);
+      color: #fff;
+      display: grid;
+      place-items: center;
+    }
+    .composer-send:hover { background: var(--primary-hover); }
+
+    /* Agent Report Preview Canvas */
+    .report-canvas-meta {
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--surface-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: var(--surface-subtle);
+    }
+    .report-canvas-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 22px 36px;
+      font-size: 14.5px;
+      line-height: 1.85;
+      color: var(--ink);
+    }
+    .report-canvas-body h2 { margin: 0 0 12px; font-size: 19px; line-height: 1.4; }
+    .report-canvas-body h3 { margin: 20px 0 8px; font-size: 15.5px; color: var(--primary); }
+    .report-canvas-body blockquote {
+      margin: 12px 0;
+      padding: 10px 14px;
+      border-left: 3px solid var(--primary);
+      background: var(--primary-soft);
+      border-radius: 0 8px 8px 0;
+      color: #16483e;
+      font-size: 13.5px;
+    }
+    .report-canvas-body table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+    .report-canvas-body th, .report-canvas-body td { padding: 8px 10px; border: 1px solid var(--border); text-align: left; }
+    .report-canvas-body th { background: var(--surface-subtle); font-weight: 600; }
+
+    /* ================= VIEW 3: SOURCES ================= */
+    .group-filter-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .pill-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .filter-pill {
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-2);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 500;
+      transition: 0.15s;
+    }
+    .filter-pill:hover { border-color: var(--border-strong); color: var(--ink); }
+    .filter-pill.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .filter-pill i { width: 8px; height: 8px; border-radius: 50%; }
+    .filter-pill.active i { background: #fff !important; }
+    .filter-pill b {
+      padding: 0 6px;
+      border-radius: 99px;
+      background: var(--surface-muted);
+      color: var(--ink-3);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .filter-pill.active b { background: rgba(255, 255, 255, 0.22); color: #fff; }
+
+    .toolbar-row {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .search-input-wrap {
+      position: relative;
+      flex: 1;
+      min-width: 220px;
+    }
+    .search-input-wrap svg {
+      position: absolute;
+      left: 11px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 16px;
+      height: 16px;
+      color: var(--ink-4);
+      pointer-events: none;
+    }
+    .search-input-wrap .input { padding-left: 34px; }
+
+    .data-table-wrap { overflow-x: auto; }
+    table.modern-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    table.modern-table th {
+      padding: 11px 16px;
+      text-align: left;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-3);
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    table.modern-table td {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--surface-muted);
+      vertical-align: middle;
+    }
+    table.modern-table tr:last-child td { border-bottom: 0; }
+    table.modern-table tbody tr:hover td { background: #fafcfb; }
+
+    .source-identity { display: flex; align-items: center; gap: 11px; }
+    .source-avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      display: grid;
+      place-items: center;
+      flex: 0 0 34px;
+    }
+    .inline-select {
+      height: 30px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 13px;
+      color: var(--ink-2);
+    }
+    .inline-select:hover { border-color: var(--border-strong); }
+
+    /* ================= VIEW 4: ARTICLES ================= */
+    .filter-card {
+      padding: 14px 16px;
+      display: grid;
+      grid-template-columns: minmax(220px, 1.5fr) 150px 160px 130px 130px;
+      gap: 10px;
+      align-items: center;
+    }
+    .article-stack { display: flex; flex-direction: column; gap: 12px; }
+    .article-card-v2 {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      display: flex;
+      overflow: hidden;
+      transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+      cursor: pointer;
+    }
+    .article-card-v2:hover {
+      transform: translateY(-1px);
+      border-color: var(--primary-border);
+      box-shadow: var(--shadow-sm);
+    }
+    .article-stripe { width: 4px; flex: 0 0 4px; }
+    .article-card-body { flex: 1; padding: 16px 20px; min-width: 0; }
+    .article-top-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .article-meta-left { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-3); flex-wrap: wrap; }
+    .article-card-body h3 {
+      margin: 0 0 10px;
+      font-size: 16.5px;
+      font-weight: 700;
+      line-height: 1.45;
+      color: var(--ink);
+    }
+    .article-card-v2:hover h3 { color: var(--primary); }
+    .ai-summary-strip {
+      padding: 10px 13px;
+      border-radius: 9px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+    .ai-summary-strip.ready { background: #f3faf7; border-color: #d6ebe4; }
+    .ai-summary-strip.pending { background: var(--amber-bg); border-color: var(--amber-border); }
+    .ai-summary-strip p {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.65;
+      color: var(--ink-2);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .article-card-foot {
+      margin-top: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--ink-3);
+    }
+    .article-foot-btns { display: flex; align-items: center; gap: 6px; }
+
+    /* ================= VIEW 5: TIMELINE ================= */
+    .timeline-picker {
+      padding: 14px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .timeline-feed {
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+    .timeline-day-group {
+      display: grid;
+      grid-template-columns: 140px minmax(0, 1fr);
+      gap: 24px;
+    }
+    .timeline-date-col {
+      position: relative;
+      text-align: right;
+      padding-top: 6px;
+    }
+    .timeline-date-col strong { display: block; font-size: 14px; color: var(--ink); }
+    .timeline-date-col small { display: block; font-size: 12.5px; color: var(--ink-3); margin-top: 2px; }
+    .timeline-rail {
+      position: relative;
+      padding-left: 24px;
+      border-left: 2px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .timeline-item-card {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px 20px;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+    .timeline-item-card:hover { border-color: var(--primary-border); box-shadow: var(--shadow-sm); }
+    .timeline-item-card::before {
+      content: "";
+      position: absolute;
+      left: -32px;
+      top: 20px;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--primary);
+      border: 3px solid var(--bg);
+      box-shadow: 0 0 0 1px var(--primary-border);
+    }
+
+    /* ================= VIEW 6: REPORTS ================= */
+    .segmented {
+      display: inline-flex;
+      padding: 3px;
+      background: var(--surface-muted);
+      border-radius: 9px;
+      gap: 2px;
+    }
+    .segmented button {
+      border: 0;
+      padding: 6px 14px;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--ink-2);
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+    .segmented button.active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-xs); }
+
+    .reports-grid-v2 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .report-card-v2 {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+    .report-card-v2:hover { transform: translateY(-2px); border-color: var(--primary-border); box-shadow: var(--shadow-sm); }
+    .report-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .report-card-v2 h3 { margin: 0; font-size: 15.5px; font-weight: 700; line-height: 1.45; color: var(--ink); }
+    .report-excerpt {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.65;
+      color: var(--ink-2);
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      flex: 1;
+    }
+    .report-card-foot {
+      padding-top: 12px;
+      border-top: 1px solid var(--surface-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--ink-3);
+    }
+
+    .schedule-item {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--surface-muted);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .schedule-item:last-child { border-bottom: 0; }
+    .sched-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 15px;
+      flex: 0 0 40px;
+    }
+    .switch-btn {
+      width: 40px;
+      height: 22px;
+      border-radius: 99px;
+      border: 0;
+      padding: 2px;
+      background: #cbd4d0;
+      transition: 0.2s;
+      flex: 0 0 40px;
+    }
+    .switch-btn i {
+      display: block;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.18);
+      transition: 0.2s;
+    }
+    .switch-btn.on { background: var(--primary); }
+    .switch-btn.on i { transform: translateX(18px); }
+
+    /* ================= VIEW 7: SETTINGS ================= */
+    .readiness-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .readiness-card {
+      padding: 14px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .form-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    .form-grid-2 .span-2 { grid-column: 1 / -1; }
+    .preset-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+    .input-with-btn { position: relative; }
+    .input-with-btn .input { padding-right: 40px; }
+    .input-eye {
+      position: absolute;
+      right: 6px;
+      top: 50%;
+      transform: translateY(-50%);
+      border: 0;
+      background: transparent;
+      color: var(--ink-3);
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      display: grid;
+      place-items: center;
+    }
+    .input-eye:hover { background: var(--surface-muted); color: var(--ink); }
+
+    /* ================= DRAWERS & MODALS ================= */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: rgba(14, 28, 24, 0.38);
+      backdrop-filter: blur(3px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .overlay.open { display: flex; }
+    .overlay.drawer-mode { justify-content: flex-end; padding: 0; }
+
+    .drawer-panel {
+      width: min(860px, 94vw);
+      height: 100%;
+      background: var(--surface);
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      animation: slideIn 0.22s ease;
+    }
+    .drawer-panel.narrow { width: min(520px, 94vw); }
+    .drawer-panel.fullscreen { width: 100%; }
+    @keyframes slideIn { from { transform: translateX(36px); opacity: 0.6; } }
+
+    .modal-panel {
+      width: min(540px, 100%);
+      background: var(--surface);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+      animation: popIn 0.18s ease;
+    }
+    @keyframes popIn { from { transform: scale(0.96); opacity: 0; } }
+    .modal-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .modal-head h3 { margin: 0; font-size: 16px; font-weight: 700; }
+    .modal-body { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+    .modal-foot {
+      padding: 14px 20px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+
+    /* Command Palette */
+    .cmd-panel {
+      width: min(580px, 100%);
+      background: var(--surface);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+      align-self: flex-start;
+      margin-top: 8vh;
+    }
+    .cmd-input-row {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .cmd-input-row input {
+      flex: 1;
+      border: 0;
+      outline: none;
+      font-size: 15px;
+      background: transparent;
+    }
+    .cmd-results { max-height: 360px; overflow-y: auto; padding: 8px; }
+    .cmd-item {
+      width: 100%;
+      padding: 10px 12px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+      font-size: 13.5px;
+    }
+    .cmd-item:hover { background: var(--primary-soft); color: var(--primary); }
+
+    /* Article Reader Canvas */
+    .reader-head {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      background: var(--surface);
+    }
+    .reader-scroll { flex: 1; overflow-y: auto; padding: 24px clamp(20px, 5vw, 56px) 56px; }
+    .reader-inner { max-width: 720px; margin: 0 auto; }
+    .reader-ai-box {
+      padding: 14px 16px;
+      border-radius: 10px;
+      background: #f2faf6;
+      border: 1px solid #cfe7de;
+      margin-bottom: 22px;
+    }
+    .reader-article {
+      font-size: 15.5px;
+      line-height: 1.9;
+      color: #21302b;
+    }
+    .reader-article.serif { font-family: var(--font-serif); }
+    .reader-article h2 { font-size: 24px; line-height: 1.38; margin: 0 0 12px; color: var(--ink); }
+    .reader-article h3 { font-size: 17px; margin: 24px 0 8px; color: var(--ink); }
+    .reader-article p { margin: 12px 0; }
+
+    /* Toast Notification */
+    .toast-stack {
+      position: fixed;
+      top: 68px;
+      right: 20px;
+      z-index: 120;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      padding: 11px 15px;
+      border-radius: 10px;
+      background: #142621;
+      color: #fff;
+      font-size: 13.5px;
+      font-weight: 500;
+      box-shadow: var(--shadow-md);
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      animation: popIn 0.18s ease;
+    }
+    .toast.ok .toast-dot { background: #30c98e; }
+    .toast.warn .toast-dot { background: #f2ad3d; }
+    .toast-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; }
+  </style>
+</head>
+<body>
+  <div class="app-frame">
+    <!-- ================= SIDEBAR ================= -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-head">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <path d="M4.5 7.5 8.5 17 12 10.2 15.5 17 19.5 7.5" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <strong>Wec-Work</strong>
+            <small>市场情报分析台</small>
+          </div>
+        </div>
+        <button class="icon-btn collapse-btn" id="collapseSidebarBtn" title="收起/展开侧边栏">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebarNav"></nav>
+
+      <div class="sidebar-foot">
+        <div class="deploy-pill">
+          <span class="pulse-dot"></span>
+          <div class="sidebar-foot-text">
+            <strong>私有化节点运行中</strong>
+            <small>上次轮询 2 分钟前</small>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ================= WORKSPACE ================= -->
+    <main class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="topbar-title">
+            <h1 id="topbarTitle">情报总览</h1>
+            <span id="topbarSubtitle">今日已入库 18 篇行业文章</span>
+          </div>
+        </div>
+
+        <button class="cmd-trigger" id="openCmdBtn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span>搜索文章、公众号、报告或跳转页面…</span>
+          <kbd>⌘K</kbd>
+        </button>
+
+        <div class="topbar-right">
+          <button class="health-pill" id="healthBtn">
+            <span class="dot-warn"></span>
+            <span class="h-label">1 项待关注</span>
+          </button>
+          <button class="btn btn-primary btn-sm" id="quickActionBtn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>快捷导入</span>
+          </button>
+
+          <div class="health-popover" id="healthPopover">
+            <h4>实时系统连通状态</h4>
+            <div class="health-row">
+              <div><strong>Mp2RSS 数据源</strong><small>12 个订阅 · 1 个触发限流冷却</small></div>
+              <span class="badge badge-amber">限流中</span>
+            </div>
+            <div class="health-row">
+              <div><strong>大语言模型 (LLM)</strong><small>deepseek-reasoner · 延迟 420ms</small></div>
+              <span class="badge badge-emerald">已连接</span>
+            </div>
+            <div class="health-row">
+              <div><strong>报告投递通道</strong><small>SMTP + 飞书 Webhook 就绪</small></div>
+              <span class="badge badge-emerald">正常</span>
+            </div>
+            <div style="margin-top:10px; display:flex; justify-content:space-between;">
+              <button class="btn btn-ghost btn-sm" onclick="navigate('sources'); closeHealth();">处理限流</button>
+              <button class="btn btn-soft btn-sm" onclick="navigate('settings'); closeHealth();">系统配置 →</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div class="main-scroll" id="mainScroll"></div>
+    </main>
+
+    <!-- ================= OVERLAYS & DRAWERS ================= -->
+    <div class="overlay drawer-mode" id="articleReaderOverlay"></div>
+    <div class="overlay drawer-mode" id="reportDrawerOverlay"></div>
+    <div class="overlay drawer-mode" id="importDrawerOverlay"></div>
+    <div class="overlay" id="modalOverlay"></div>
+    <div class="overlay" id="cmdOverlay"></div>
+    <div class="toast-stack" id="toastStack"></div>
+  </div>
+
+  <script>
+    // ================= ICONS =================
+    const icons = {
+      dashboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>`,
+      agent: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>`,
+      sources: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.5"/></svg>`,
+      articles: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/><path d="M8 7h8M8 11h6"/></svg>`,
+      timeline: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="12" r="2"/><circle cx="6" cy="18" r="2"/><path d="M6 8v2M6 14v2M11 6h9M11 12h7M11 18h9"/></svg>`,
+      reports: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>`,
+      settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+      plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
+      search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`,
+      sync: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`,
+      sparkle: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.7 4.7L18.5 9.5l-4.8 1.8L12 16l-1.7-4.7-4.8-1.8 4.8-1.8L12 3z"/></svg>`,
+      send: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>`,
+      download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+      external: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+      trash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`,
+      close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+      edit: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`,
+      copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+      alert: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>`,
+      eye: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
+      chevron: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>`,
+      expand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`
+    };
+
+    // ================= MOCK REALISTIC DOMAIN DATA =================
+    const groups = [
+      { id: "g-semi", name: "半导体产业链", color: "#0f6e5d", count: 4, signals7d: 46 },
+      { id: "g-ai", name: "AI 算力与模型", color: "#395b8c", count: 3, signals7d: 38 },
+      { id: "g-energy", name: "新能源与储能", color: "#c27a1d", count: 3, signals7d: 24 },
+      { id: "g-macro", name: "宏观与策略", color: "#7c4fa3", count: 2, signals7d: 19 },
+    ];
+
+    const sources = [
+      { id: "s1", name: "半导体行业观察", groupId: "g-semi", provider: "mp2rss", freq: 1800, docs: 312, lastSync: "12 分钟前", status: "rate_limited", enabled: true, error: "Mp2RSS 接口短时限流，预计 12 分钟后自动恢复" },
+      { id: "s2", name: "芯谋研究", groupId: "g-semi", provider: "mp2rss", freq: 3600, docs: 184, lastSync: "18 分钟前", status: "active", enabled: true },
+      { id: "s3", name: "机器之心", groupId: "g-ai", provider: "mp2rss", freq: 900, docs: 268, lastSync: "5 分钟前", status: "active", enabled: true },
+      { id: "s4", name: "晚点 LatePost", groupId: "g-ai", provider: "mp2rss", freq: 1800, docs: 142, lastSync: "24 分钟前", status: "active", enabled: true },
+      { id: "s5", name: "高工锂电", groupId: "g-energy", provider: "mp2rss", freq: 3600, docs: 156, lastSync: "41 分钟前", status: "active", enabled: true },
+      { id: "s6", name: "泽平宏观", groupId: "g-macro", provider: "mp2rss", freq: 21600, docs: 95, lastSync: "2 小时前", status: "active", enabled: true },
+      { id: "s7", name: "集邦咨询 TrendForce", groupId: "g-semi", provider: "manual", freq: 0, docs: 48, lastSync: "手动导入", status: "manual", enabled: true },
+      { id: "s8", name: "储能与电力市场", groupId: "g-energy", provider: "mp2rss", freq: 3600, docs: 79, lastSync: "已暂停", status: "active", enabled: false },
+    ];
+
+    const articles = [
+      {
+        id: "a1",
+        title: "HBM4 产能争夺白热化：台积电 CoWoS-L 2027 年产能已被北美大厂提前锁定 85%",
+        sourceId: "s1", sourceName: "半导体行业观察", groupId: "g-semi", author: "张明远",
+        date: "2026-11-30", time: "11:42", rel: "2 小时前", version: 2,
+        summaryStatus: "ready", model: "deepseek-reasoner",
+        summary: "供应链最新调研显示，SK 海力士与美光在 HBM4 12Hi 良率爬坡进度分化，台积电 2027 年 CoWoS-L 先进封装扩产幅度上调至 45%，但仍难以满足 Vera Rubin 及 ASIC 集群需求，封测设备交付周期拉长至 9 个月。",
+        content: `<h2>HBM4 产能争夺白热化：先进封装与存储供需再失衡</h2>
+<p>过去两周，我们对台湾及日韩封测与存储产业链进行了密集跟踪。核心结论是：2027 年 AI 算力供给的最大瓶颈正从前道晶圆制造全面转向 <strong>HBM4 堆叠良率</strong> 与 <strong>CoWoS-L 基板产能</strong>。</p>
+<h3>一、产能锁定与报价趋势</h3>
+<p>根据最新排产计划，台积电 2027 年 CoWoS 月产能目标已上修至 11.5 万片（同比增长约 45%），其中 CoWoS-L 占比超过 68%。北美四大云厂商的自研 ASIC（TPU v7、Trainium3 等）与英伟达新一代架构合计锁定了约 85% 的高阶产能。</p>
+<p>在价格层面，HBM4 12Hi 合同均价预计较 HBM3e 上浮 22%–28%，主要源于底座裸片（Base Die）改采逻辑制程工艺导致的晶圆成本攀升。</p>
+<h3>二、国产供应链的映射机会</h3>
+<p>海外先进封装产能高度紧缺，正在加速国产算力芯片与本土封测厂在 2.5D/3D 封装、临时键合设备与高精度测试机环节的验证节奏。建议重点跟踪具备量产实绩的湿法清洗、键合与先进载板厂商。</p>`
+      },
+      {
+        id: "a2",
+        title: "推理成本一年下降 78%：开源 MoE 架构与 FP4 量化如何重构企业级 AI 商业模式",
+        sourceId: "s3", sourceName: "机器之心", groupId: "g-ai", author: "AI 深度组",
+        date: "2026-11-30", time: "10:15", rel: "3 小时前", version: 1,
+        summaryStatus: "ready", model: "deepseek-reasoner",
+        summary: "深度拆解新一代稀疏 MoE 架构结合硬件原生 FP4 推理带来的单位 Token 成本骤降。企业级 Agent 工作流正从「单轮问答」转向「百步工具调用」，推理侧算力总消耗反而同比增长 3.4 倍。",
+        content: `<h2>推理成本下降 78%：杰文斯悖论正在 AI 算力市场兑现</h2>
+<p>随着原生 FP4 推理集群规模化部署与超稀疏 MoE 模型普及，百万 Token 推理价格较去年同期下降超过 78%。但云服务商披露的 GPU 利用率不降反升。</p>
+<h3>核心驱动：长程 Agent 吞吐爆发</h3>
+<p>当单次任务成本跌破临界点后，金融投研、代码工程与供应链分析场景开始大规模启用多步推理与并行检索 Agent，单任务的 Token 消耗量提升 15–40 倍。</p>`
+      },
+      {
+        id: "a3",
+        title: "碳酸锂周度报价站稳 8.6 万元关口：Q4 储能电芯排产超预期，2027 年长协谈判开启",
+        sourceId: "s5", sourceName: "高工锂电", groupId: "g-energy", author: "锂电产业研究",
+        date: "2026-11-30", time: "08:50", rel: "5 小时前", version: 1,
+        summaryStatus: "ready", model: "deepseek-reasoner",
+        summary: "受北美与中东大储并网抢装带动，头部电芯厂 11–12 月排产环比提升 9%，314Ah 以上大容量电芯产能利用率超 92%。上游锂盐库存周期回落至 18 天，价格底部支撑明显强化。",
+        content: `<h2>储能大电芯排产超预期，锂电中游盈利迎来修复窗口</h2>
+<p>据本周产业链调研，头部电池厂 12 月储能电芯排产计划逆势上修，海外大储项目（尤其是北美数据中心配套储能与中东光储一体化项目）成为核心增量。</p>
+<h3>价格与库存信号</h3>
+<p>电池级碳酸锂现货均价连续三周温和回升至 8.6 万元/吨，正极材料厂开始启动明年 Q1 补库，长协折扣系数收窄约 1.5 个百分点。</p>`
+      },
+      {
+        id: "a4",
+        title: "北美四大云厂 2027 CapEx 指引复盘：电力基础设施与液冷机柜成新主线",
+        sourceId: "s4", sourceName: "晚点 LatePost", groupId: "g-ai", author: "科技组",
+        date: "2026-11-29", time: "21:10", rel: "昨天", version: 1,
+        summaryStatus: "ready", model: "deepseek-reasoner",
+        summary: "梳理微软、Meta、谷歌与亚马逊最新资本开支拆分：2027 年合计 CapEx 预计突破 3,600 亿美元，其中数据中心供电变压器、燃气轮机与单机柜 120kW 液冷配套占比提升最快。",
+        content: `<h2>3,600 亿美元 CapEx 去向：从芯片转向电力与散热</h2>
+<p>过去两年资本开支的焦点几乎全部集中在 GPU 采购，而 2026 年下半年以来的最新指引显示，变电设备、液冷 CDUs 与核电/燃气长协已成为决定数据中心能否按期上线的胜负手。</p>`
+      },
+      {
+        id: "a5",
+        title: "国产 12 英寸晶圆厂扩产跟踪：成熟制程稼动率回升至 89%，刻蚀与量检测招标提速",
+        sourceId: "s2", sourceName: "芯谋研究", groupId: "g-semi", author: "研究团队",
+        date: "2026-11-29", time: "16:30", rel: "昨天", version: 1,
+        summaryStatus: "pending", model: "",
+        summary: "",
+        content: `<h2>本土晶圆厂最新招标数据跟踪</h2>
+<p>统计显示 11 月主要晶圆厂公开中标设备中，国产化率在去胶、清洗与刻蚀环节继续抬升，量检测与薄膜沉积设备验证进入批量交付阶段。</p>`
+      },
+      {
+        id: "a6",
+        title: "11 月 PMI 与社融前瞻：制造业新出口订单韧性延续，政策聚焦内需消费与设备更新",
+        sourceId: "s6", sourceName: "泽平宏观", groupId: "g-macro", author: "宏观团队",
+        date: "2026-11-28", time: "19:05", rel: "2 天前", version: 1,
+        summaryStatus: "ready", model: "deepseek-reasoner",
+        summary: "高频开工率与集装箱运价显示外需短期仍有支撑，国内重点关注年末中央经济工作会议对 2027 年财政赤字率与超长期特别国债续作规模的表态。",
+        content: `<h2>年末宏观高频跟踪与政策前瞻</h2>
+<p>随着四季度增量政策落地显效，制造业产需两端边际企稳，高技术制造业 PMI 连续 6 个月位于扩张区间。</p>`
+      },
+      {
+        id: "a7",
+        title: "光刻机与涂胶显影设备 Q4 订单追踪：先进节点扩产带动本土零部件加速验证",
+        sourceId: "s1", sourceName: "半导体行业观察", groupId: "g-semi", author: "设备研究组",
+        date: "2026-11-29", time: "18:20", rel: "昨天", version: 1,
+        summaryStatus: "ready", model: "deepseek-reasoner",
+        summary: "梳理四季度主要晶圆厂前道设备采购节奏，浸没式配套涂胶显影、精密光学镜头与射频电源零部件交付量环比提升 31%，验证周期缩短近一半。",
+        content: `<h2>光刻配套设备与核心零部件 Q4 跟踪</h2><p>随着国内晶圆厂扩产进入关键交付窗口，上游精密零部件的国产替代从备选方案正式转入主力供应链。</p>`
+      },
+      {
+        id: "a8",
+        title: "车规级 SiC 衬底 8 英寸量产加速：价格战下二线厂商产能出清信号显现",
+        sourceId: "s1", sourceName: "半导体行业观察", groupId: "g-semi", author: "功率半导体组",
+        date: "2026-11-28", time: "14:15", rel: "2 天前", version: 1,
+        summaryStatus: "ready", model: "deepseek-reasoner",
+        summary: "6 英寸导电型碳化硅衬底均价跌破 3,200 元后，头部厂加速向 8 英寸切换以维持毛利，具备长晶良率优势的龙头份额进一步向 45% 以上集中。",
+        content: `<h2>8 英寸碳化硅衬底量产提速与格局重塑</h2><p>新能源车 800V 平台普及推动 SiC 渗透率稳步提升，但 6 英寸产能过剩正在倒逼行业加速向 8 英寸升级。</p>`
+      }
+    ];
+
+    const reports = [
+      {
+        id: "r1",
+        type: "weekly",
+        title: "2026 年第 48 周 · 半导体与 AI 算力产业链市场周报",
+        status: "delivered",
+        docs: 24,
+        sources: 6,
+        model: "deepseek-reasoner",
+        createdAt: "2026-11-30 12:10",
+        version: "v2",
+        excerpt: "本周核心信号集中在三点：① 台积电 CoWoS-L 2027 产能提前锁定 85%，HBM4 涨价预期强化；② FP4 推理降本 78% 引发长程 Agent 算力需求反增；③ 北美云厂 CapEx 向液冷与电力基础设施外溢。",
+        markdown: `<h2>2026 年第 48 周 · 半导体与 AI 算力产业链市场周报</h2>
+<blockquote><strong>核心结论：</strong>AI 算力链的景气度正从「纯芯片短缺」演进为「先进封装 + 高带宽存储 + 数据中心电力液冷」三重共振，产业链议价权向上游关键瓶颈环节集中。</blockquote>
+<h3>一、本周三大关键市场信号</h3>
+<ul>
+  <li><strong>先进封装与 HBM4 涨价确立：</strong>台积电 CoWoS-L 2027 年产能 85% 已被北美大厂锁定，HBM4 12Hi 合约价预计上浮 22%–28%。<small>（来源：半导体行业观察）</small></li>
+  <li><strong>推理成本骤降触发 Agent 用量爆发：</strong>开源 MoE + FP4 使单 Token 成本年降 78%，但多步 Agent 使企业总推理消耗反增 3.4 倍。<small>（来源：机器之心）</small></li>
+  <li><strong>北美云厂 CapEx 结构切换：</strong>2027 年合计资本开支剑指 3,600 亿美元，120kW 液冷机柜与供电变压器成为交付瓶颈。<small>（来源：晚点 LatePost）</small></li>
+</ul>
+<h3>二、产业链价格与产能对比</h3>
+<table>
+  <thead><tr><th>环节</th><th>本周动态</th><th>景气度趋势</th></tr></thead>
+  <tbody>
+    <tr><td>HBM4 存储</td><td>12Hi 合约价预期 +22%~28%</td><td>强烈上行</td></tr>
+    <tr><td>CoWoS-L 封装</td><td>2027 年产能已锁定 85%</td><td>高度紧缺</td></tr>
+    <tr><td>数据中心液冷</td><td>单机柜功率迈向 120kW</td><td>加速渗透</td></tr>
+  </tbody>
+</table>
+<h3>三、下周重点跟踪事项</h3>
+<ul>
+  <li>跟踪国内 12 英寸晶圆厂 12 月刻蚀与量检测设备公开招标落地情况。</li>
+  <li>验证 HBM4 Base Die 外包晶圆代工的良率爬坡进度。</li>
+</ul>`
+      },
+      {
+        id: "r2",
+        type: "daily",
+        title: "2026-11-30 市场情报日报 · 储能排产与算力瓶颈跟踪",
+        status: "completed",
+        docs: 18,
+        sources: 7,
+        model: "deepseek-reasoner",
+        createdAt: "2026-11-30 09:00",
+        version: "v1",
+        excerpt: "过去 24 小时共入库 18 篇文章。重点关注：碳酸锂现货站稳 8.6 万元/吨且大储 314Ah 电芯排产环比增 9%；台积电先进封装扩产不及预期带来国产封装验证提速。",
+        markdown: `<h2>2026-11-30 市场情报日报</h2>
+<blockquote>过去 24 小时汇总 7 个公众号、18 篇入库文章。今日最强价格信号来自锂电储能链，最强产能信号来自先进封装。</blockquote>
+<h3>1. 新能源与储能</h3>
+<p>头部电芯厂 12 月储能排产环比 +9%，314Ah 电芯产能利用率超 92%，碳酸锂报价企稳 8.6 万元关口。</p>
+<h3>2. 半导体与 AI</h3>
+<p>CoWoS-L 产能锁定率达 85%，推动国内先进封测及设备验证提速。</p>`
+      },
+      {
+        id: "r3",
+        type: "monthly",
+        title: "2026 年 11 月月度复盘 · 全行业核心趋势与风险清单",
+        status: "delivery_failed",
+        docs: 162,
+        sources: 12,
+        model: "gpt-5-mini",
+        createdAt: "2026-11-29 18:05",
+        version: "v3",
+        excerpt: "11 月全库新增 162 篇重点文章，提炼出 5 条跨周期主线：算力基础设施外溢、国产半导体设备招标提速、大储全球化放量、消费电子端侧 AI 试水及宏观政策年末定调。",
+        markdown: `<h2>2026 年 11 月月度市场复盘</h2>
+<blockquote>覆盖 12 个公众号 162 篇文章。注意：原定邮件投递因 SMTP 超时失败，可直接点击上方「一键补发」重新投递。</blockquote>
+<h3>月度五大核心主线</h3>
+<p>1. AI 算力投资从 GPU 扩散至电力、液冷与先进封装。<br/>2. 本土晶圆厂稼动率回升至 89%，设备招标提速。<br/>3. 全球大储需求对冲欧洲户储放缓。</p>`
+      }
+    ];
+
+    const schedules = [
+      { id: "sc1", name: "每日早间市场简报", type: "daily", time: "每天 08:30", tz: "Asia/Shanghai", groups: ["全部分组"], channels: ["邮件", "Webhook"], lastRun: "今天 08:30", nextRun: "明天 08:30", enabled: true },
+      { id: "sc2", name: "半导体 & AI 算力深度周报", type: "weekly", time: "每周五 18:00", tz: "Asia/Shanghai", groups: ["半导体产业链", "AI 算力与模型"], channels: ["邮件"], lastRun: "3 天前", nextRun: "本周五 18:00", enabled: true },
+      { id: "sc3", name: "月度行业全景复盘", type: "monthly", time: "每月 31 日 19:00", tz: "Asia/Shanghai", groups: ["全部分组"], channels: ["邮件", "Webhook"], lastRun: "上月末", nextRun: "今日 19:00", enabled: false },
+    ];
+
+    const conversations = [
+      {
+        id: "c1", group: "今天", title: "半导体与 AI 算力周度复盘", time: "12:10", hasReport: true,
+        preview: "已基于 24 篇文章生成第 48 周周报…",
+        messages: [
+          { role: "user", content: "生成本周半导体产业链和 AI 算力分组的深度周报，重点关注 HBM4 涨价、封装产能与推理成本变化。" },
+          {
+            role: "assistant",
+            process: {
+              summary: "2 段思考 · 3 次工具调用 · 耗时 6.4s",
+              steps: [
+                { name: "list_groups", label: "解析研究分组范围", detail: "匹配分组：半导体产业链、AI 算力与模型" },
+                { name: "search_articles", label: "检索近 7 天入库文章", detail: "范围：2026-11-23 至 2026-11-30 · 命中 24 篇相关文章（来自 6 个公众号）" },
+                { name: "create_report", label: "生成并归档结构化周报", detail: "已保存《2026 年第 48 周 · 半导体与 AI 算力产业链市场周报》(v2)" }
+              ]
+            },
+            content: `<p>已为你检索近 7 天「半导体产业链」与「AI 算力与模型」分组下的 <strong>24 篇入库文章</strong>，并生成结构化周报归档至报告中心。</p>
+<ul>
+  <li><strong>产能瓶颈转移：</strong>CoWoS-L 2027 年 85% 产能已锁定，HBM4 12Hi 合约价预计上浮 22%–28%。</li>
+  <li><strong>推理成本与需求背离：</strong>FP4 + MoE 使单价下降 78%，但长程 Agent 带动总算力消耗增长 3.4 倍。</li>
+  <li><strong>CapEx 外溢方向：</strong>北美云厂明年 3,600 亿美元开支中，液冷与电力设备增速最快。</li>
+</ul>
+<p>你可以直接点击下方卡片在右侧预览/编辑报告，或继续告诉我如何调整侧重点与汇报口径。</p>`,
+            reportId: "r1"
+          }
+        ]
+      },
+      {
+        id: "c2", group: "今天", title: "碳酸锂价格拐点与储能排产专题", time: "09:45", hasReport: false,
+        preview: "结合高工锂电近 30 天 12 篇跟踪…",
+        messages: [
+          { role: "user", content: "对比最近 30 天新能源与储能分组里关于碳酸锂报价与电芯排产的观点变化。" },
+          {
+            role: "assistant",
+            process: {
+              summary: "1 段思考 · 2 次工具调用 · 耗时 4.1s",
+              steps: [
+                { name: "search_articles", label: "检索新能源与储能近 30 天文章", detail: "关键词：碳酸锂、排产、储能 · 命中 12 篇" },
+                { name: "read_article", label: "精读核心数据段落", detail: "提取 314Ah 电芯产能利用率与碳酸锂库存周数" }
+              ]
+            },
+            content: `<p>基于近 30 天 <strong>12 篇</strong>储能与锂电文章，市场预期已发生明显反转：</p>
+<ul>
+  <li><strong>11 月初：</strong>市场普遍担忧年末去库导致碳酸锂跌破 7.5 万元；</li>
+  <li><strong>11 月下旬：</strong>北美数据中心配储与中东大储并网带动 12 月电芯排产环比 <strong>+9%</strong>，锂盐库存回落至 18 天，价格站稳 8.6 万元。</li>
+</ul>`
+          }
+        ]
+      },
+      {
+        id: "c3", group: "近 7 天", title: "11 月全行业风险与机会梳理", time: "昨天", hasReport: true,
+        preview: "已更新月报 v3，补充宏观政策风险…",
+        messages: [
+          { role: "user", content: "把 11 月月报的风险提示部分再加强，适合发给管理层审阅。" },
+          { role: "assistant", content: "<p>已按管理层审阅口径完成月报 v3 修订，突出呈现了供应链交期、汇率波动及资本开支节奏三项核心风险。</p>", reportId: "r3" }
+        ]
+      }
+    ];
+
+    const chartData = {
+      all: [
+        { day: "11/24", count: 14 }, { day: "11/25", count: 19 }, { day: "11/26", count: 16 },
+        { day: "11/27", count: 27 }, { day: "11/28", count: 22 }, { day: "11/29", count: 15 }, { day: "11/30", count: 18 }
+      ],
+      "g-semi": [
+        { day: "11/24", count: 5 }, { day: "11/25", count: 7 }, { day: "11/26", count: 6 },
+        { day: "11/27", count: 11 }, { day: "11/28", count: 8 }, { day: "11/29", count: 4 }, { day: "11/30", count: 7 }
+      ],
+      "g-ai": [
+        { day: "11/24", count: 4 }, { day: "11/25", count: 6 }, { day: "11/26", count: 5 },
+        { day: "11/27", count: 9 }, { day: "11/28", count: 7 }, { day: "11/29", count: 5 }, { day: "11/30", count: 6 }
+      ]
+    };
+
+    // ================= STATE =================
+    const state = {
+      view: "dashboard",
+      sidebarCollapsed: false,
+      chartGroup: "all",
+      sourceGroupFilter: "all",
+      sourceSearch: "",
+      articleSearch: "",
+      articleGroup: "",
+      articleSource: "",
+      articleRange: "all",
+      articleSummaryFilter: "all",
+      timelineSourceId: "s1",
+      reportsTab: "archive",
+      reportTypeFilter: "all",
+      activeConvId: "c1",
+      agentPreviewReportId: "r1",
+      agentEditMode: false,
+      agentScopeGroup: "半导体 + AI 算力",
+      agentScopeRange: "近 7 天",
+      readerMode: "markdown",
+      readerSerif: false,
+      readerFontSize: 15.5,
+      readerFullscreen: false,
+      reportDrawerEdit: false,
+      alertDismissed: false
+    };
+
+    const navGroups = [
+      {
+        label: "洞察与分析",
+        items: [
+          { id: "dashboard", label: "情报总览", icon: "dashboard", subtitle: "今日新增 18 篇行业文章 · 4 个研究分组" },
+          { id: "agent", label: "智能报告助手", icon: "agent", badge: "AI", subtitle: "多轮检索与研报精修工作台" },
+        ]
+      },
+      {
+        label: "情报资产",
+        items: [
+          { id: "sources", label: "公众号订阅", icon: "sources", badge: () => sources.length, subtitle: "按研究主题管理自动同步与分组" },
+          { id: "timeline", label: "公众号时间线", icon: "timeline", subtitle: "单号按发布时间脉络追踪核心观点" },
+          { id: "reports", label: "报告中心", icon: "reports", badge: () => reports.length, subtitle: "结构化研报归档与定时推送计划" },
+          { id: "articles", label: "文章资料库", icon: "articles", badge: "1,284", subtitle: "全文检索、AI 摘要与沉浸式阅读" },
+        ]
+      },
+      {
+        label: "系统",
+        items: [
+          { id: "settings", label: "系统配置", icon: "settings", dot: true, subtitle: "加密管理数据源、大模型与投递通道" },
+        ]
+      }
+    ];
+
+    function getGroup(id) { return groups.find(g => g.id === id) || { name: "未分组", color: "#95a39e" }; }
+    function getSource(id) { return sources.find(s => s.id === id); }
+    function getArticle(id) { return articles.find(a => a.id === id); }
+    function getReport(id) { return reports.find(r => r.id === id); }
+
+    // ================= TOAST =================
+    function showToast(text, type = "ok") {
+      const stack = document.getElementById("toastStack");
+      const el = document.createElement("div");
+      el.className = `toast ${type}`;
+      el.innerHTML = `<span class="toast-dot"></span><span>${text}</span>`;
+      stack.appendChild(el);
+      setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity 0.2s"; setTimeout(() => el.remove(), 220); }, 2800);
+    }
+
+    // ================= NAVIGATION & SHELL =================
+    function renderSidebar() {
+      const nav = document.getElementById("sidebarNav");
+      nav.innerHTML = navGroups.map(group => `
+        <div>
+          <div class="nav-group-label">${group.label}</div>
+          <div class="nav-list">
+            ${group.items.map(item => {
+              const badgeVal = typeof item.badge === "function" ? item.badge() : item.badge;
+              return `
+                <button class="nav-item ${state.view === item.id ? "active" : ""}" onclick="navigate('${item.id}')" title="${item.label}">
+                  ${icons[item.icon]}
+                  <span class="nav-label">${item.label}</span>
+                  ${badgeVal ? `<span class="nav-badge">${badgeVal}</span>` : ""}
+                  ${item.dot ? `<span class="nav-dot"></span>` : ""}
+                </button>`;
+            }).join("")}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function navigate(viewId, opts = {}) {
+      state.view = viewId;
+      if (opts.groupId !== undefined) state.articleGroup = opts.groupId;
+      if (opts.sourceId !== undefined) {
+        if (viewId === "timeline") state.timelineSourceId = opts.sourceId;
+        if (viewId === "articles") state.articleSource = opts.sourceId;
+      }
+
+      const currentNav = navGroups.flatMap(g => g.items).find(i => i.id === viewId);
+      document.getElementById("topbarTitle").textContent = currentNav.label;
+      document.getElementById("topbarSubtitle").textContent = currentNav.subtitle;
+
+      renderSidebar();
+      renderView();
+    }
+
+    function renderView() {
+      const main = document.getElementById("mainScroll");
+      main.className = state.view === "agent" ? "main-scroll agent-mode" : "main-scroll";
+      main.scrollTop = 0;
+
+      if (state.view === "dashboard") main.innerHTML = renderDashboard();
+      else if (state.view === "agent") main.innerHTML = renderAgent();
+      else if (state.view === "sources") main.innerHTML = renderSources();
+      else if (state.view === "articles") main.innerHTML = renderArticles();
+      else if (state.view === "timeline") main.innerHTML = renderTimeline();
+      else if (state.view === "reports") main.innerHTML = renderReports();
+      else if (state.view === "settings") main.innerHTML = renderSettings();
+    }
+
+    // ================= VIEW 1: DASHBOARD =================
+    function renderDashboard() {
+      const series = chartData[state.chartGroup] || chartData.all;
+      const peak = Math.max(...series.map(d => d.count), 1);
+      const maxSig = Math.max(...groups.map(g => g.signals7d), 1);
+
+      return `<div class="container">
+        <div class="page-header">
+          <div>
+            <h2>下午好，今日共捕获 18 条新情报</h2>
+            <p>已自动完成 17 篇 AI 摘要提取，半导体与 AI 算力分组讨论热度较昨日上升 24%。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-secondary" onclick="openImportDrawer()">${icons.plus} 批量导入文章</button>
+            <button class="btn btn-primary" onclick="navigate('agent')">${icons.sparkle} 发起 AI 专题分析</button>
+          </div>
+        </div>
+
+        ${!state.alertDismissed ? `
+        <div class="brief-strip">
+          <span style="display:inline-flex;color:var(--amber);flex:0 0 auto;">${icons.alert}</span>
+          <span class="brief-text"><strong>数据源限流提醒：</strong>「半导体行业观察」因 Mp2RSS 频控进入冷却期，预计 12 分钟后自动恢复，其余 7 个公众号运行正常。</span>
+          <button class="btn btn-secondary btn-sm" onclick="navigate('sources')">查看处理</button>
+          <button class="icon-btn" onclick="state.alertDismissed=true; renderView();" aria-label="忽略提醒">${icons.close}</button>
+        </div>` : ""}
+
+        <section class="kpi-grid">
+          <button class="kpi-card" onclick="navigate('sources')">
+            <div class="kpi-top">
+              <span>监控公众号</span>
+              <span class="kpi-icon" style="background:var(--primary-soft);color:var(--primary);">${icons.sources}</span>
+            </div>
+            <div class="kpi-value-row">
+              <strong class="kpi-value num">${sources.length}</strong>
+              <span class="kpi-trend badge-emerald">${sources.filter(s => s.provider==='mp2rss' && s.enabled).length} 自动启用</span>
+            </div>
+            <span class="kpi-sub">归属 ${groups.length} 个研究主题分组</span>
+          </button>
+
+          <button class="kpi-card" onclick="navigate('articles')">
+            <div class="kpi-top">
+              <span>沉淀文章总量</span>
+              <span class="kpi-icon" style="background:var(--indigo-bg);color:var(--indigo);">${icons.articles}</span>
+            </div>
+            <div class="kpi-value-row">
+              <strong class="kpi-value num">1,284</strong>
+              <span class="kpi-trend badge-emerald">24h +18</span>
+            </div>
+            <span class="kpi-sub">AI 摘要覆盖率 98.4%</span>
+          </button>
+
+          <button class="kpi-card" onclick="navigate('reports')">
+            <div class="kpi-top">
+              <span>本月生成报告</span>
+              <span class="kpi-icon" style="background:var(--amber-bg);color:var(--amber);">${icons.reports}</span>
+            </div>
+            <div class="kpi-value-row">
+              <strong class="kpi-value num">14</strong>
+              <span class="kpi-trend badge-neutral">2 计划运行中</span>
+            </div>
+            <span class="kpi-sub">日报 10 · 周报 3 · 月报 1</span>
+          </button>
+
+          <button class="kpi-card" onclick="navigate('sources')">
+            <div class="kpi-top">
+              <span>数据源健康度</span>
+              <span class="kpi-icon" style="background:var(--crimson-bg);color:var(--crimson);">${icons.alert}</span>
+            </div>
+            <div class="kpi-value-row">
+              <strong class="kpi-value num">92%</strong>
+              <span class="kpi-trend badge-amber">1 项限流</span>
+            </div>
+            <span class="kpi-sub">点击前往公众号管理排查</span>
+          </button>
+        </section>
+
+        <section class="dash-grid">
+          <div class="dash-left">
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h3>近 7 日文章发现趋势</h3>
+                  <p>按日统计自动同步与手动补录的去重文章篇数</p>
+                </div>
+                <div class="chart-tabs">
+                  <button class="chart-tab ${state.chartGroup === 'all' ? 'active' : ''}" onclick="state.chartGroup='all'; renderView();">全部</button>
+                  <button class="chart-tab ${state.chartGroup === 'g-semi' ? 'active' : ''}" onclick="state.chartGroup='g-semi'; renderView();">半导体</button>
+                  <button class="chart-tab ${state.chartGroup === 'g-ai' ? 'active' : ''}" onclick="state.chartGroup='g-ai'; renderView();">AI 算力</button>
+                </div>
+              </div>
+              <div class="card-body">
+                <div class="chart-area">
+                  ${series.map(item => `
+                    <div class="chart-col ${item.count === peak ? 'peak' : ''}" title="${item.day}：共入库 ${item.count} 篇" onclick="navigate('articles')">
+                      <span class="chart-val num">${item.count}</span>
+                      <div class="chart-bar-wrap">
+                        <div class="chart-bar" style="height:${Math.max(12, Math.round(item.count / peak * 100))}%"></div>
+                      </div>
+                      <span class="chart-day num">${item.day}</span>
+                    </div>
+                  `).join("")}
+                </div>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h3>研究分组近 7 日活跃度</h3>
+                  <p>点击任意分组可直接下钻至文章资料库</p>
+                </div>
+                <button class="btn btn-ghost btn-sm" onclick="navigate('sources')">管理分组 →</button>
+              </div>
+              <div class="card-body">
+                <div class="group-bars">
+                  ${groups.map(g => `
+                    <div class="group-bar-item" onclick="navigate('articles', { groupId: '${g.id}' })">
+                      <span class="group-bar-name"><i style="background:${g.color}"></i>${g.name}</span>
+                      <div class="group-track"><div class="group-fill" style="width:${Math.round(g.signals7d / maxSig * 100)}%; background:${g.color};"></div></div>
+                      <span class="group-bar-count num">${g.signals7d} 篇</span>
+                    </div>
+                  `).join("")}
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h3>最新入库情报</h3>
+                <p>点击任意条目直接打开沉浸阅读抽屉</p>
+              </div>
+              <button class="btn btn-soft btn-sm" onclick="navigate('articles')">查看全部 →</button>
+            </div>
+            <div class="signal-list">
+              ${articles.slice(0, 5).map(doc => {
+                const g = getGroup(doc.groupId);
+                return `
+                  <div class="signal-item" onclick="openArticleReader('${doc.id}')">
+                    <div class="signal-accent" style="background:${g.color}"></div>
+                    <div class="signal-main">
+                      <div class="signal-meta">
+                        <span class="badge" style="background:${g.color}16;color:${g.color};">${g.name}</span>
+                        <span>${doc.sourceName}</span>
+                        <span>·</span>
+                        <span>${doc.rel}</span>
+                      </div>
+                      <h4 class="signal-title">${doc.title}</h4>
+                      <p class="signal-summary">${doc.summary || "正文已入库，AI 摘要正在队列中生成…"}</p>
+                      <div class="signal-hover-actions">
+                        <button class="btn btn-ghost btn-sm" style="height:26px;padding:0 8px;font-size:12px;" onclick="event.stopPropagation(); sendArticleToAgent('${doc.id}')">${icons.sparkle} 交给 AI 分析</button>
+                        <button class="btn btn-ghost btn-sm" style="height:26px;padding:0 8px;font-size:12px;" onclick="event.stopPropagation(); openArticleReader('${doc.id}')">阅读全文 →</button>
+                      </div>
+                    </div>
+                  </div>`;
+              }).join("")}
+            </div>
+          </article>
+        </section>
+      </div>`;
+    }
+
+    // ================= VIEW 2: AGENT STUDIO =================
+    function renderAgent() {
+      const activeConv = conversations.find(c => c.id === state.activeConvId) || conversations[0];
+      const previewReport = state.agentPreviewReportId ? getReport(state.agentPreviewReportId) : null;
+      const grouped = ["今天", "近 7 天"];
+
+      return `<div class="agent-layout ${previewReport ? "" : "no-preview"}">
+        <!-- Left History Pane -->
+        <aside class="agent-pane history-pane">
+          <div class="pane-head">
+            <h3>分析会话</h3>
+            <button class="btn btn-soft btn-sm" onclick="newAgentConversation()">${icons.plus} 新建</button>
+          </div>
+          <div class="conv-list">
+            ${grouped.map(gName => {
+              const list = conversations.filter(c => c.group === gName);
+              if (!list.length) return "";
+              return `<div class="conv-group-title">${gName}</div>` + list.map(c => `
+                <button class="conv-item ${c.id === activeConv.id ? "active" : ""}" onclick="state.activeConvId='${c.id}'; renderView();">
+                  <strong>${c.title}</strong>
+                  <small>${c.preview}</small>
+                  <div class="conv-meta">
+                    <span>${c.time}</span>
+                    ${c.hasReport ? `<span class="badge badge-emerald" style="padding:0 6px;font-size:11px;">含报告</span>` : ""}
+                  </div>
+                </button>`).join("");
+            }).join("")}
+          </div>
+        </aside>
+
+        <!-- Center Chat Pane -->
+        <section class="agent-pane">
+          <div class="pane-head">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+              <h3 style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${activeConv.title}</h3>
+              <span class="badge badge-indigo">deepseek-reasoner</span>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="toggleAgentPreview()">
+              ${icons.reports} <span>${previewReport ? "收起报告预览" : "展开报告预览"}</span>
+            </button>
+          </div>
+
+          <div class="scope-bar">
+            <span style="color:var(--ink-3);font-weight:600;">分析范围：</span>
+            <label class="scope-chip">
+              <span>分组</span>
+              <select onchange="state.agentScopeGroup=this.value; showToast('已限定分析分组：'+this.value)">
+                <option ${state.agentScopeGroup==='全部分组'?'selected':''}>全部分组</option>
+                <option ${state.agentScopeGroup==='半导体 + AI 算力'?'selected':''}>半导体 + AI 算力</option>
+                <option ${state.agentScopeGroup==='新能源与储能'?'selected':''}>新能源与储能</option>
+                <option ${state.agentScopeGroup==='宏观与策略'?'selected':''}>宏观与策略</option>
+              </select>
+            </label>
+            <label class="scope-chip">
+              <span>时间</span>
+              <select onchange="state.agentScopeRange=this.value; showToast('已切换时间窗口：'+this.value)">
+                <option ${state.agentScopeRange==='近 24 小时'?'selected':''}>近 24 小时</option>
+                <option ${state.agentScopeRange==='近 7 天'?'selected':''}>近 7 天</option>
+                <option ${state.agentScopeRange==='近 30 天'?'selected':''}>近 30 天</option>
+              </select>
+            </label>
+            ${!previewReport ? `<span style="margin-left:auto;color:var(--ink-3);">仅基于已入库真实文章生成</span>` : ""}
+          </div>
+
+          <div class="chat-stream" id="agentChatStream">
+            ${activeConv.messages.map(m => `
+              <div class="msg-row ${m.role}">
+                <div class="msg-avatar">${m.role === "user" ? "我" : "W"}</div>
+                <div class="msg-content">
+                  <div class="msg-bubble">
+                    ${m.process ? `
+                      <details class="process-box" open>
+                        <summary>
+                          <span class="badge badge-emerald" style="padding:1px 7px;">已完成</span>
+                          <span>思考与工具调用过程</span>
+                          <span style="margin-left:auto;font-weight:500;color:var(--ink-3);">${m.process.summary}</span>
+                        </summary>
+                        <div class="process-steps">
+                          ${m.process.steps.map(s => `
+                            <div class="tool-step">
+                              <span class="tool-step-icon">✓</span>
+                              <div>
+                                <strong>${s.label}</strong><code>${s.name}</code>
+                                <small>${s.detail}</small>
+                              </div>
+                            </div>
+                          `).join("")}
+                        </div>
+                      </details>` : ""}
+                    ${m.role === "user" ? `<p>${m.content}</p>` : m.content}
+                    ${m.reportId ? (() => {
+                      const rep = getReport(m.reportId);
+                      return rep ? `
+                        <button class="embedded-report-card" onclick="state.agentPreviewReportId='${rep.id}'; renderView();">
+                          <div class="embedded-report-icon">${icons.reports}</div>
+                          <div style="flex:1;min-width:0;">
+                            <div style="font-size:12px;color:var(--primary);font-weight:700;">关联研报 · ${rep.version}</div>
+                            <strong style="display:block;font-size:14px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${rep.title}</strong>
+                            <small style="color:var(--ink-3);font-size:12.5px;">${rep.docs} 篇文章 · ${rep.sources} 个来源</small>
+                          </div>
+                          <span class="btn btn-soft btn-sm">查看 →</span>
+                        </button>` : "";
+                    })() : ""}
+                  </div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+
+          <form class="chat-composer" onsubmit="handleAgentSend(event)">
+            <div class="quick-chips">
+              <button type="button" class="quick-chip" onclick="fillPrompt('将核心摘要压缩为 3 条关键结论')">压缩核心摘要为 3 条</button>
+              <button type="button" class="quick-chip" onclick="fillPrompt('补充产业链供需失衡与交期风险分析')">补充风险与不确定性</button>
+              <button type="button" class="quick-chip" onclick="fillPrompt('改为面向管理层的汇报口径，突出决策建议')">转为管理层汇报口径</button>
+            </div>
+            <div class="composer-box">
+              <textarea id="agentInput" rows="2" placeholder="输入分析目标，或告知如何微调右侧报告…（Enter 发送，Shift+Enter 换行）" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();handleAgentSend(event);}"></textarea>
+              <button type="submit" class="composer-send" aria-label="发送">${icons.send}</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Right Report Preview & Edit Canvas -->
+        ${previewReport ? `
+        <aside class="agent-pane preview-pane">
+          <div class="pane-head">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <div class="segmented" style="padding:2px;">
+                <button style="padding:4px 10px;font-size:12.5px;" class="${!state.agentEditMode ? 'active' : ''}" onclick="state.agentEditMode=false; renderView();">阅读</button>
+                <button style="padding:4px 10px;font-size:12.5px;" class="${state.agentEditMode ? 'active' : ''}" onclick="state.agentEditMode=true; renderView();">编辑</button>
+              </div>
+              <span class="badge badge-neutral">${previewReport.version}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:4px;">
+              <button class="btn btn-ghost btn-sm" onclick="showToast('已复制 Markdown 正文到剪贴板')">${icons.copy} 复制</button>
+              <button class="btn btn-soft btn-sm" onclick="openSendReportModal('${previewReport.id}')">${icons.send} 投递</button>
+              <button class="icon-btn" onclick="showToast('已导出 ${previewReport.title}.md')" title="下载 Markdown">${icons.download}</button>
+              <button class="icon-btn" onclick="state.agentPreviewReportId=''; renderView();" title="关闭预览">${icons.close}</button>
+            </div>
+          </div>
+          <div class="report-canvas-meta">
+            <span class="badge badge-emerald">${previewReport.type === 'weekly' ? '周报' : previewReport.type === 'daily' ? '日报' : '月报'}</span>
+            <span class="badge badge-neutral num">${previewReport.docs} 篇文章</span>
+            <span class="badge badge-neutral num">${previewReport.sources} 个来源</span>
+            <span style="margin-left:auto;font-size:12px;color:var(--ink-3);">${previewReport.createdAt}</span>
+          </div>
+          <div class="report-canvas-body">
+            ${state.agentEditMode ? `
+              <textarea class="textarea" style="min-height:460px;font-family:var(--font-mono);font-size:13px;" id="agentReportEditor"># ${previewReport.title}\n\n> 核心结论：AI 算力链的景气度正从「纯芯片短缺」演进为「先进封装 + 高带宽存储 + 数据中心电力液冷」三重共振。\n\n## 一、本周三大关键市场信号\n- 先进封装与 HBM4 涨价确立...\n- 推理成本骤降触发 Agent 用量爆发...\n- 北美云厂 CapEx 结构切换...</textarea>
+              <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px;">
+                <button class="btn btn-secondary btn-sm" onclick="state.agentEditMode=false; renderView();">取消</button>
+                <button class="btn btn-primary btn-sm" onclick="state.agentEditMode=false; showToast('报告修改已保存为新版本 v3'); renderView();">保存为新版本</button>
+              </div>
+            ` : previewReport.markdown}
+          </div>
+        </aside>` : ""}
+      </div>`;
+    }
+
+    // ================= VIEW 3: SOURCES =================
+    function renderSources() {
+      const filtered = sources.filter(s => {
+        if (state.sourceGroupFilter !== "all" && s.groupId !== state.sourceGroupFilter) return false;
+        if (state.sourceSearch && !s.name.toLowerCase().includes(state.sourceSearch.toLowerCase())) return false;
+        return true;
+      });
+
+      const statusBadge = (s) => {
+        if (!s.enabled) return `<span class="badge badge-neutral"><i class="badge-dot"></i>已暂停</span>`;
+        if (s.status === "rate_limited") return `<span class="badge badge-amber" title="${s.error || ''}"><i class="badge-dot"></i>接口限流</span>`;
+        if (s.status === "manual") return `<span class="badge badge-neutral">手动来源</span>`;
+        return `<span class="badge badge-emerald"><i class="badge-dot"></i>同步正常</span>`;
+      };
+
+      return `<div class="container">
+        <div class="page-header">
+          <div>
+            <h2>公众号订阅管理</h2>
+            <p>通过 Mp2RSS 自动同步结构化正文，支持按研究主题分组过滤与单独历史回补。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-secondary" onclick="showToast('已从 Mp2RSS 同步远端订阅：关联 12 个公众号，新增 0 个')">${icons.sync} 同步远端订阅</button>
+            <button class="btn btn-primary" onclick="openAddSourceModal()">${icons.plus} 添加公众号订阅</button>
+          </div>
+        </div>
+
+        <div class="group-filter-bar">
+          <div class="pill-row">
+            <button class="filter-pill ${state.sourceGroupFilter === 'all' ? 'active' : ''}" onclick="state.sourceGroupFilter='all'; renderView();">
+              全部来源 <b class="num">${sources.length}</b>
+            </button>
+            ${groups.map(g => {
+              const cnt = sources.filter(s => s.groupId === g.id).length;
+              return `
+                <button class="filter-pill ${state.sourceGroupFilter === g.id ? 'active' : ''}" onclick="state.sourceGroupFilter='${g.id}'; renderView();">
+                  <i style="background:${g.color}"></i>${g.name}<b class="num">${cnt}</b>
+                </button>`;
+            }).join("")}
+          </div>
+          <button class="btn btn-ghost btn-sm" onclick="openGroupManagerModal()">${icons.edit} 管理分组</button>
+        </div>
+
+        <section class="card">
+          <div class="toolbar-row">
+            <div class="search-input-wrap">
+              ${icons.search}
+              <input class="input" placeholder="搜索公众号名称…" value="${state.sourceSearch}" oninput="state.sourceSearch=this.value; renderView();" />
+            </div>
+            <span style="font-size:13px;color:var(--ink-3);">共 <strong class="num" style="color:var(--ink);">${filtered.length}</strong> 个来源 · ${sources.filter(s => s.provider === 'mp2rss' && s.enabled).length} 个自动同步启用</span>
+          </div>
+
+          <div class="data-table-wrap">
+            <table class="modern-table">
+              <thead>
+                <tr>
+                  <th>公众号</th>
+                  <th>研究分组</th>
+                  <th>同步频率</th>
+                  <th>收录文章</th>
+                  <th>最近同步</th>
+                  <th>运行状态</th>
+                  <th style="text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${filtered.map(s => {
+                  const g = getGroup(s.groupId);
+                  return `<tr>
+                    <td>
+                      <div class="source-identity">
+                        <span class="source-avatar" style="background:${g.color}">${s.name.slice(0, 1)}</span>
+                        <div>
+                          <div style="display:flex;align-items:center;gap:7px;">
+                            <strong>${s.name}</strong>
+                            <span class="badge ${s.provider === 'mp2rss' ? 'badge-emerald' : 'badge-neutral'}" style="padding:0 7px;font-size:11.5px;">${s.provider === 'mp2rss' ? 'Mp2RSS' : '手动'}</span>
+                          </div>
+                          ${s.error ? `<small style="color:var(--amber);font-size:12px;">${s.error}</small>` : ""}
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <select class="inline-select" onchange="changeSourceGroup('${s.id}', this.value)">
+                        ${groups.map(gr => `<option value="${gr.id}" ${gr.id === s.groupId ? 'selected' : ''}>${gr.name}</option>`).join("")}
+                      </select>
+                    </td>
+                    <td>
+                      ${s.provider === 'mp2rss' ? `
+                        <select class="inline-select" onchange="showToast('已更新「${s.name}」同步频率')">
+                          <option ${s.freq===900?'selected':''}>15 分钟</option>
+                          <option ${s.freq===1800?'selected':''}>30 分钟</option>
+                          <option ${s.freq===3600?'selected':''}>1 小时</option>
+                          <option ${s.freq===21600?'selected':''}>6 小时</option>
+                        </select>` : `<span style="color:var(--ink-4);">—</span>`}
+                    </td>
+                    <td>
+                      <button class="btn btn-ghost btn-sm num" style="padding:0 6px;color:var(--primary);" onclick="navigate('articles', { sourceId: '${s.id}' })">${s.docs} 篇</button>
+                    </td>
+                    <td style="color:var(--ink-2);">${s.lastSync}</td>
+                    <td>
+                      <button style="border:0;background:transparent;padding:0;" onclick="toggleSourceEnable('${s.id}')" title="点击切换启用/暂停">${statusBadge(s)}</button>
+                    </td>
+                    <td>
+                      <div style="display:flex;align-items:center;justify-content:flex-end;gap:4px;">
+                        ${s.provider === 'mp2rss' ? `
+                          <button class="btn btn-soft btn-sm" onclick="showToast('正在同步「${s.name}」最新文章…')">同步</button>
+                          <button class="btn btn-ghost btn-sm" onclick="openHistorySyncModal('${s.id}')">回补</button>
+                        ` : ""}
+                        <button class="btn btn-ghost btn-sm" onclick="navigate('timeline', { sourceId: '${s.id}' })">时间线</button>
+                        <button class="icon-btn" style="color:var(--crimson);" onclick="confirmDelete('删除公众号「${s.name}」', '此操作将在 Mp2RSS 取消订阅，并永久删除本地 ${s.docs} 篇文章，无法撤销。', () => showToast('已删除公众号「${s.name}」', 'warn'))" title="删除">${icons.trash}</button>
+                      </div>
+                    </td>
+                  </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>`;
+    }
+
+    // ================= VIEW 4: ARTICLES =================
+    function renderArticles() {
+      const filtered = articles.filter(a => {
+        if (state.articleGroup && a.groupId !== state.articleGroup) return false;
+        if (state.articleSource && a.sourceId !== state.articleSource) return false;
+        if (state.articleSummaryFilter !== "all" && a.summaryStatus !== state.articleSummaryFilter) return false;
+        if (state.articleSearch) {
+          const q = state.articleSearch.toLowerCase();
+          if (!a.title.toLowerCase().includes(q) && !a.summary.toLowerCase().includes(q) && !a.sourceName.toLowerCase().includes(q)) return false;
+        }
+        return true;
+      });
+
+      return `<div class="container">
+        <div class="page-header">
+          <div>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <h2>文章资料库</h2>
+              <span class="badge badge-neutral num">共 1,284 篇 · 当前匹配 ${filtered.length} 篇</span>
+            </div>
+            <p>支持按关键词、研究分组、单个公众号、时间区间与 AI 摘要状态多维检索。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-secondary" onclick="navigate('timeline')">${icons.timeline} 按时间线浏览</button>
+            <button class="btn btn-primary" onclick="openImportDrawer()">${icons.plus} 批量导入文章</button>
+          </div>
+        </div>
+
+        <section class="card filter-card">
+          <div class="search-input-wrap">
+            ${icons.search}
+            <input class="input" placeholder="搜索文章标题、正文关键词或公众号…" value="${state.articleSearch}" oninput="state.articleSearch=this.value; renderView();" />
+          </div>
+          <select class="select" onchange="state.articleGroup=this.value; renderView();">
+            <option value="">全部分组</option>
+            ${groups.map(g => `<option value="${g.id}" ${state.articleGroup===g.id?'selected':''}>${g.name}</option>`).join("")}
+          </select>
+          <select class="select" onchange="state.articleSource=this.value; renderView();">
+            <option value="">全部公众号</option>
+            ${sources.map(s => `<option value="${s.id}" ${state.articleSource===s.id?'selected':''}>${s.name}</option>`).join("")}
+          </select>
+          <select class="select" onchange="state.articleRange=this.value; showToast('已按时间窗口筛选')">
+            <option value="all">全部时间</option>
+            <option value="24h">近 24 小时</option>
+            <option value="7d">近 7 天</option>
+            <option value="30d">近 30 天</option>
+          </select>
+          <select class="select" onchange="state.articleSummaryFilter=this.value; renderView();">
+            <option value="all" ${state.articleSummaryFilter==='all'?'selected':''}>全部摘要状态</option>
+            <option value="ready" ${state.articleSummaryFilter==='ready'?'selected':''}>AI 摘要已就绪</option>
+            <option value="pending" ${state.articleSummaryFilter==='pending'?'selected':''}>待生成摘要</option>
+          </select>
+        </section>
+
+        <section class="article-stack">
+          ${filtered.map(doc => {
+            const g = getGroup(doc.groupId);
+            return `
+              <article class="article-card-v2" onclick="openArticleReader('${doc.id}')">
+                <div class="article-stripe" style="background:${g.color}"></div>
+                <div class="article-card-body">
+                  <div class="article-top-meta">
+                    <div class="article-meta-left">
+                      <span class="badge" style="background:${g.color}16;color:${g.color};">${g.name}</span>
+                      <strong style="color:var(--ink-2);">${doc.sourceName}</strong>
+                      <span>·</span>
+                      <span>${doc.author}</span>
+                      <span>·</span>
+                      <span class="num">${doc.date} ${doc.time}</span>
+                    </div>
+                    ${doc.summaryStatus === "ready"
+                      ? `<span class="badge badge-emerald">AI 摘要 · ${doc.model}</span>`
+                      : `<span class="badge badge-amber">摘要生成队列中</span>`}
+                  </div>
+
+                  <h3>${doc.title}</h3>
+
+                  <div class="ai-summary-strip ${doc.summaryStatus}">
+                    <span style="color:${doc.summaryStatus==='ready'?'var(--primary)':'var(--amber)'};flex:0 0 16px;margin-top:2px;">${icons.sparkle}</span>
+                    <p>${doc.summary || "文章正文与结构化 Markdown 已标准化保存，等待大模型自动生成核心要点摘要。"}</p>
+                  </div>
+
+                  <div class="article-card-foot">
+                    <span>内容版本 v${doc.version}</span>
+                    <div class="article-foot-btns">
+                      <button class="btn btn-soft btn-sm" onclick="event.stopPropagation(); sendArticleToAgent('${doc.id}')">${icons.sparkle} 交给 AI 分析</button>
+                      <button class="btn btn-secondary btn-sm" onclick="event.stopPropagation(); openArticleReader('${doc.id}')">阅读全文</button>
+                      <button class="icon-btn" style="color:var(--crimson);" onclick="event.stopPropagation(); confirmDelete('删除文章', '确定永久删除《${doc.title}》吗？', () => showToast('文章已删除', 'warn'))" title="删除">${icons.trash}</button>
+                    </div>
+                  </div>
+                </div>
+              </article>`;
+          }).join("")}
+        </section>
+      </div>`;
+    }
+
+    // ================= VIEW 5: TIMELINE =================
+    function renderTimeline() {
+      const currentSource = getSource(state.timelineSourceId) || sources[0];
+      const g = getGroup(currentSource.groupId);
+      const sourceDocs = articles.filter(a => a.sourceId === currentSource.id);
+      const listDocs = sourceDocs.length ? sourceDocs : articles.slice(0, 3);
+
+      const byDate = {};
+      listDocs.forEach(d => { (byDate[d.date] = byDate[d.date] || []).push(d); });
+
+      return `<div class="container">
+        <div class="page-header">
+          <div>
+            <h2>${currentSource.name} · 观点时间线</h2>
+            <p>按发布时间脉络回顾单号历史观点演变，点击卡片即可在当前页直接展开全文阅读。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-secondary" onclick="showToast('正在同步「${currentSource.name}」最新文章…')">${icons.sync} 立即同步</button>
+            <button class="btn btn-primary" onclick="sendSourceToAgent('${currentSource.name}')">${icons.sparkle} AI 总结近期脉络</button>
+          </div>
+        </div>
+
+        <section class="card timeline-picker">
+          <div class="pill-row">
+            ${sources.slice(0, 6).map(s => {
+              const sg = getGroup(s.groupId);
+              return `<button class="filter-pill ${s.id === currentSource.id ? 'active' : ''}" onclick="state.timelineSourceId='${s.id}'; renderView();">
+                <i style="background:${sg.color}"></i>${s.name} <b class="num">${s.docs}</b>
+              </button>`;
+            }).join("")}
+          </div>
+          <span class="badge" style="background:${g.color}18;color:${g.color};">${g.name}</span>
+        </section>
+
+        <section class="timeline-feed">
+          ${Object.entries(byDate).map(([date, docs]) => `
+            <div class="timeline-day-group">
+              <div class="timeline-date-col">
+                <strong class="num">${date}</strong>
+                <small>${date === "2026-11-30" ? "今天 · 周一" : date === "2026-11-29" ? "昨天 · 周日" : "2 天前 · 周六"}</small>
+              </div>
+              <div class="timeline-rail">
+                ${docs.map(doc => `
+                  <article class="timeline-item-card" onclick="openArticleReader('${doc.id}')">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                      <div style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-3);">
+                        <strong class="num" style="color:var(--ink-2);">${doc.time}</strong>
+                        ${doc.summaryStatus === "ready" ? `<span class="badge badge-emerald">AI 摘要已就绪</span>` : `<span class="badge badge-amber">摘要待生成</span>`}
+                      </div>
+                      <span style="font-size:12.5px;color:var(--primary);font-weight:600;">点击阅读全文 →</span>
+                    </div>
+                    <h3 style="margin:0 0 8px;font-size:16px;line-height:1.45;">${doc.title}</h3>
+                    <p style="margin:0;font-size:13.5px;line-height:1.7;color:var(--ink-2);">${doc.summary || "正文已入库，等待模型生成核心要点。"}</p>
+                    <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--surface-muted);display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:var(--ink-3);">
+                      <span>作者：${doc.author}</span>
+                      <div style="display:flex;gap:8px;">
+                        <button class="btn btn-soft btn-sm" onclick="event.stopPropagation(); sendArticleToAgent('${doc.id}')">${icons.sparkle} 深入分析</button>
+                        <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); showToast('已在新标签打开微信公众号原文')">原文 ${icons.external}</button>
+                      </div>
+                    </div>
+                  </article>
+                `).join("")}
+              </div>
+            </div>
+          `).join("")}
+        </section>
+      </div>`;
+    }
+
+    // ================= VIEW 6: REPORTS =================
+    function renderReports() {
+      const statusMap = {
+        delivered: `<span class="badge badge-emerald"><i class="badge-dot"></i>已投递</span>`,
+        completed: `<span class="badge badge-indigo"><i class="badge-dot"></i>已生成</span>`,
+        delivery_failed: `<span class="badge badge-crimson"><i class="badge-dot"></i>投递失败</span>`,
+      };
+      const typeMap = {
+        daily: `<span class="badge badge-emerald">日报</span>`,
+        weekly: `<span class="badge badge-amber">周报</span>`,
+        monthly: `<span class="badge badge-purple">月报</span>`,
+      };
+      const filteredReports = reports.filter(r => state.reportTypeFilter === "all" || r.type === state.reportTypeFilter);
+
+      return `<div class="container">
+        <div class="page-header">
+          <div>
+            <h2>报告中心</h2>
+            <p>定时沉淀日报、周报与月报，支持在线精修、版本追溯以及邮件/Webhook 一键补发。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-secondary" onclick="openScheduleModal()">${icons.plus} 新建定时计划</button>
+            <button class="btn btn-primary" onclick="openGenerateReportModal()">${icons.sparkle} 立即生成报告</button>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div class="segmented">
+            <button class="${state.reportsTab === 'archive' ? 'active' : ''}" onclick="state.reportsTab='archive'; renderView();">报告归档 (${reports.length})</button>
+            <button class="${state.reportsTab === 'schedules' ? 'active' : ''}" onclick="state.reportsTab='schedules'; renderView();">定时推送计划 (${schedules.length})</button>
+          </div>
+
+          ${state.reportsTab === "archive" ? `
+          <div class="pill-row">
+            ${[["all","全部"],["daily","日报"],["weekly","周报"],["monthly","月报"]].map(([k, label]) => `
+              <button class="filter-pill ${state.reportTypeFilter === k ? 'active' : ''}" onclick="state.reportTypeFilter='${k}'; renderView();">${label}</button>
+            `).join("")}
+          </div>` : ""}
+        </div>
+
+        ${state.reportsTab === "archive" ? `
+          <section class="reports-grid-v2">
+            ${filteredReports.map(r => `
+              <article class="report-card-v2" onclick="openReportDrawer('${r.id}')">
+                <div class="report-card-top">
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    ${typeMap[r.type]}
+                    <span class="badge badge-neutral">${r.version}</span>
+                  </div>
+                  ${statusMap[r.status]}
+                </div>
+                <h3>${r.title}</h3>
+                <p class="report-excerpt">${r.excerpt}</p>
+                <div class="report-card-foot">
+                  <span class="num">${r.docs} 篇 · ${r.sources} 源 · ${r.createdAt.slice(5)}</span>
+                  <div style="display:flex;gap:4px;">
+                    <button class="btn btn-soft btn-sm" onclick="event.stopPropagation(); openSendReportModal('${r.id}')">${r.status === 'delivery_failed' ? '补发' : '投递'}</button>
+                    <button class="icon-btn" onclick="event.stopPropagation(); showToast('已下载 ${r.title}.md')" title="下载">${icons.download}</button>
+                  </div>
+                </div>
+              </article>
+            `).join("")}
+          </section>
+        ` : `
+          <section class="card">
+            <div class="card-head">
+              <div>
+                <h3>自动化推送计划</h3>
+                <p>按计划自动汇总指定分组文章并推送至邮箱或群机器人 Webhook</p>
+              </div>
+              <button class="btn btn-primary btn-sm" onclick="openScheduleModal()">${icons.plus} 新建计划</button>
+            </div>
+            <div>
+              ${schedules.map(sc => `
+                <div class="schedule-item">
+                  <div class="sched-badge" style="${sc.type==='daily'?'background:var(--emerald-bg);color:var(--emerald);':sc.type==='weekly'?'background:var(--amber-bg);color:var(--amber);':'background:var(--purple-bg);color:var(--purple);'}">
+                    ${sc.type === 'daily' ? '日' : sc.type === 'weekly' ? '周' : '月'}
+                  </div>
+                  <div style="flex:1;min-width:0;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <strong style="font-size:15px;">${sc.name}</strong>
+                      ${sc.groups.map(gn => `<span class="badge badge-neutral">${gn}</span>`).join("")}
+                    </div>
+                    <div style="font-size:13px;color:var(--ink-3);margin-top:4px;">
+                      ${sc.time} (${sc.tz}) · 通道：${sc.channels.join(" + ")} · 上次执行：${sc.lastRun} · 下次预计：${sc.nextRun}
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <button class="btn btn-ghost btn-sm" onclick="openScheduleModal('${sc.id}')">${icons.edit} 编辑</button>
+                    <button class="icon-btn" style="color:var(--crimson);" onclick="confirmDelete('删除定时计划', '确定删除计划「${sc.name}」吗？历史已生成的报告不会被删除。', () => showToast('定时计划已删除', 'warn'))" title="删除">${icons.trash}</button>
+                    <button class="switch-btn ${sc.enabled ? 'on' : ''}" onclick="toggleSchedule('${sc.id}')" aria-label="切换启用"><i /></button>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </section>
+        `}
+      </div>`;
+    }
+
+    // ================= VIEW 7: SETTINGS =================
+    function renderSettings() {
+      return `<div class="container">
+        <div class="page-header">
+          <div>
+            <h2>系统配置</h2>
+            <p>所有密钥在服务端经 <strong>AES-256-GCM</strong> 加密落盘，绝不以明文返回浏览器。</p>
+          </div>
+          <span class="badge badge-emerald" style="padding:5px 12px;font-size:12.5px;">◆ AES-256-GCM 加密保护</span>
+        </div>
+
+        <section class="readiness-grid">
+          <div class="readiness-card">
+            <div><strong style="display:block;font-size:14px;">Mp2RSS 数据源</strong><small style="color:var(--ink-3);">mp2rss.bugcode.dev</small></div>
+            <span class="badge badge-emerald"><i class="badge-dot"></i>已连通</span>
+          </div>
+          <div class="readiness-card">
+            <div><strong style="display:block;font-size:14px;">大语言模型 (LLM)</strong><small style="color:var(--ink-3);">deepseek-reasoner · 420ms</small></div>
+            <span class="badge badge-emerald"><i class="badge-dot"></i>已连通</span>
+          </div>
+          <div class="readiness-card">
+            <div><strong style="display:block;font-size:14px;">邮件 & Webhook 投递</strong><small style="color:var(--ink-3);">SMTP TLS + Webhook</small></div>
+            <span class="badge badge-emerald"><i class="badge-dot"></i>已配置</span>
+          </div>
+        </section>
+
+        <form class="card" onsubmit="event.preventDefault(); showToast('Mp2RSS 配置已加密保存');">
+          <div class="card-head">
+            <div><h3>1. Mp2RSS 公众号数据源</h3><p>用于管理整号订阅、增量拉取结构化 Markdown 正文与历史回补。</p></div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="showToast('Mp2RSS 连通正常：账户状态活跃，已订阅 12 个公众号')">测试连接</button>
+          </div>
+          <div class="card-body form-grid-2">
+            <div>
+              <label class="field-label">API Base URL</label>
+              <input class="input" value="https://mp2rss.bugcode.dev" />
+            </div>
+            <div>
+              <label class="field-label">Feed 密钥 <span class="badge badge-emerald">已配置</span></label>
+              <div class="input-with-btn">
+                <input class="input" type="password" id="feedKeyInput" placeholder="留空则保持当前加密密钥不变" />
+                <button type="button" class="input-eye" onclick="togglePass('feedKeyInput')">${icons.eye}</button>
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot" style="justify-content:space-between;">
+            <small style="color:var(--ink-3);font-size:13px;">密钥可在 mp2rss.bugcode.dev「账户设置」获取或重置</small>
+            <button type="submit" class="btn btn-primary btn-sm">保存 Mp2RSS 配置</button>
+          </div>
+        </form>
+
+        <form class="card" onsubmit="event.preventDefault(); showToast('大语言模型配置已加密保存');">
+          <div class="card-head">
+            <div><h3>2. 大语言模型 (OpenAI-Compatible)</h3><p>驱动文章自动 AI 摘要、智能报告助手多轮分析与定时研报生成。</p></div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="showToast('LLM 连接测试成功：deepseek-reasoner 响应耗时 412ms')">测试连接</button>
+          </div>
+          <div class="card-body">
+            <div class="preset-row">
+              <span style="font-size:13px;color:var(--ink-3);font-weight:600;">快捷预设：</span>
+              <button type="button" class="filter-pill" onclick="applyLlmPreset('https://api.deepseek.com/v1','deepseek-reasoner')">DeepSeek</button>
+              <button type="button" class="filter-pill" onclick="applyLlmPreset('https://api.openai.com/v1','gpt-5-mini')">OpenAI</button>
+              <button type="button" class="filter-pill" onclick="applyLlmPreset('https://dashscope.aliyuncs.com/compatible-mode/v1','qwen-plus')">通义千问</button>
+            </div>
+            <div class="form-grid-2">
+              <div class="span-2">
+                <label class="field-label">API Base URL</label>
+                <input class="input" id="llmUrlInput" value="https://api.deepseek.com/v1" />
+              </div>
+              <div>
+                <label class="field-label">模型名称</label>
+                <input class="input" id="llmModelInput" value="deepseek-reasoner" />
+              </div>
+              <div>
+                <label class="field-label">API Key <span class="badge badge-emerald">已配置</span></label>
+                <div class="input-with-btn">
+                  <input class="input" type="password" id="llmKeyInput" placeholder="留空则保持当前加密密钥不变" />
+                  <button type="button" class="input-eye" onclick="togglePass('llmKeyInput')">${icons.eye}</button>
+                </div>
+              </div>
+              <div>
+                <label class="field-label">Temperature（推荐 0.2 保持研报严谨）</label>
+                <input class="input num" type="number" step="0.1" value="0.2" />
+              </div>
+              <div>
+                <label class="field-label">单次报告最大引用文章数</label>
+                <input class="input num" type="number" value="40" />
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot" style="justify-content:space-between;">
+            <small style="color:var(--ink-3);font-size:13px;">保存后建议点击右上角「测试连接」验证模型可用性</small>
+            <button type="submit" class="btn btn-primary btn-sm">保存模型配置</button>
+          </div>
+        </form>
+
+        <form class="card" onsubmit="event.preventDefault(); showToast('投递通道配置已保存');">
+          <div class="card-head">
+            <div><h3>3. 报告投递通道 (SMTP & Webhook)</h3><p>为定时推送计划与报告手动补发提供邮件与群机器人投递能力。</p></div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="showToast('已向发件人邮箱发送测试邮件')">发送测试</button>
+          </div>
+          <div class="card-body form-grid-2">
+            <div><label class="field-label">SMTP Host</label><input class="input" value="smtp.feishu.cn" /></div>
+            <div><label class="field-label">SMTP Port</label><input class="input num" type="number" value="465" /></div>
+            <div><label class="field-label">SMTP 用户名</label><input class="input" value="brief@wec-work.internal" /></div>
+            <div><label class="field-label">SMTP 密码 <span class="badge badge-emerald">已配置</span></label><input class="input" type="password" placeholder="留空保持不变" /></div>
+            <div class="span-2"><label class="field-label">Webhook URL（飞书 / 企业微信 / 自定义 JSON 接收端）</label><input class="input" value="https://open.feishu.cn/open-apis/bot/v2/hook/••••••••" /></div>
+          </div>
+          <div class="modal-foot">
+            <button type="submit" class="btn btn-primary btn-sm">保存投递配置</button>
+          </div>
+        </form>
+      </div>`;
+    }
+
+    // ================= DRAWERS & MODALS =================
+    function openArticleReader(id) {
+      const doc = getArticle(id);
+      if (!doc) return;
+      const g = getGroup(doc.groupId);
+      const idx = articles.findIndex(a => a.id === id);
+      const prev = articles[idx - 1];
+      const next = articles[idx + 1];
+
+      const overlay = document.getElementById("articleReaderOverlay");
+      overlay.className = "overlay drawer-mode open";
+      overlay.onclick = (e) => { if (e.target === overlay) closeOverlay("articleReaderOverlay"); };
+      overlay.innerHTML = `
+        <aside class="drawer-panel ${state.readerFullscreen ? 'fullscreen' : ''}">
+          <header class="reader-head">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+              <span class="badge" style="background:${g.color}18;color:${g.color};">${g.name}</span>
+              <span style="font-size:13px;color:var(--ink-2);font-weight:600;white-space:nowrap;">${doc.sourceName}</span>
+              <span style="font-size:12.5px;color:var(--ink-3);">· ${doc.date} ${doc.time}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <div class="segmented" style="padding:2px;">
+                <button style="padding:3px 9px;font-size:12.5px;" class="${state.readerMode==='markdown'?'active':''}" onclick="state.readerMode='markdown'; openArticleReader('${id}')">Markdown</button>
+                <button style="padding:3px 9px;font-size:12.5px;" class="${state.readerMode==='html'?'active':''}" onclick="state.readerMode='html'; openArticleReader('${id}')">原文排版</button>
+              </div>
+              <button class="btn btn-ghost btn-sm" onclick="state.readerSerif=!state.readerSerif; openArticleReader('${id}')" title="切换衬线/无衬线字体">${state.readerSerif ? '无衬线' : '宋体'}</button>
+              <button class="btn btn-soft btn-sm" onclick="closeOverlay('articleReaderOverlay'); sendArticleToAgent('${doc.id}')">${icons.sparkle} 交给 AI 分析</button>
+              <button class="icon-btn" onclick="state.readerFullscreen=!state.readerFullscreen; openArticleReader('${id}')" title="全屏/抽屉切换">${icons.expand}</button>
+              <button class="icon-btn" onclick="closeOverlay('articleReaderOverlay')" aria-label="关闭">${icons.close}</button>
+            </div>
+          </header>
+
+          <div class="reader-scroll">
+            <div class="reader-inner">
+              ${doc.summary ? `
+                <div class="reader-ai-box">
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                    <span style="display:flex;align-items:center;gap:6px;color:var(--primary);font-size:13px;font-weight:700;">${icons.sparkle} AI 核心摘要 · ${doc.model}</span>
+                    <button class="btn btn-ghost btn-sm" style="height:24px;font-size:12px;" onclick="showToast('已复制 AI 摘要')">${icons.copy} 复制</button>
+                  </div>
+                  <p style="margin:0;font-size:14px;line-height:1.7;color:#174339;">${doc.summary}</p>
+                </div>` : ""}
+
+              <article class="reader-article ${state.readerSerif ? 'serif' : ''}" style="font-size:${state.readerFontSize}px;">
+                ${doc.content}
+              </article>
+
+              <div style="margin-top:32px;padding-top:16px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div style="display:flex;gap:8px;">
+                  ${prev ? `<button class="btn btn-secondary btn-sm" onclick="openArticleReader('${prev.id}')">← 上一篇</button>` : ""}
+                  ${next ? `<button class="btn btn-secondary btn-sm" onclick="openArticleReader('${next.id}')">下一篇 →</button>` : ""}
+                </div>
+                <button class="btn btn-ghost btn-sm" onclick="showToast('已在新窗口打开微信原始链接')">打开微信原文 ${icons.external}</button>
+              </div>
+            </div>
+          </div>
+        </aside>`;
+    }
+
+    function openReportDrawer(id) {
+      const r = getReport(id);
+      if (!r) return;
+      const overlay = document.getElementById("reportDrawerOverlay");
+      overlay.className = "overlay drawer-mode open";
+      overlay.onclick = (e) => { if (e.target === overlay) closeOverlay("reportDrawerOverlay"); };
+      overlay.innerHTML = `
+        <aside class="drawer-panel">
+          <header class="reader-head">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <div class="segmented" style="padding:2px;">
+                <button style="padding:4px 10px;font-size:12.5px;" class="${!state.reportDrawerEdit?'active':''}" onclick="state.reportDrawerEdit=false; openReportDrawer('${id}')">阅读预览</button>
+                <button style="padding:4px 10px;font-size:12.5px;" class="${state.reportDrawerEdit?'active':''}" onclick="state.reportDrawerEdit=true; openReportDrawer('${id}')">在线编辑</button>
+              </div>
+              <select class="inline-select" onchange="showToast('已切换查看历史版本 '+this.value)">
+                <option>${r.version}（当前）</option>
+                <option>v1（初始生成）</option>
+              </select>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button class="btn btn-soft btn-sm" onclick="closeOverlay('reportDrawerOverlay'); state.agentPreviewReportId='${r.id}'; navigate('agent');">${icons.sparkle} 在助手中精修</button>
+              <button class="btn btn-primary btn-sm" onclick="openSendReportModal('${r.id}')">${icons.send} 投递发送</button>
+              <button class="icon-btn" onclick="showToast('已下载 ${r.title}.md')" title="下载 Markdown">${icons.download}</button>
+              <button class="icon-btn" onclick="closeOverlay('reportDrawerOverlay')">${icons.close}</button>
+            </div>
+          </header>
+          <div class="report-canvas-meta">
+            <span class="badge badge-emerald">${r.type === 'weekly' ? '周报' : r.type === 'daily' ? '日报' : '月报'}</span>
+            <span class="badge badge-neutral num">${r.docs} 篇文章 · ${r.sources} 个来源</span>
+            <span class="badge badge-indigo">${r.model}</span>
+            <span style="margin-left:auto;font-size:12.5px;color:var(--ink-3);">${r.createdAt}</span>
+          </div>
+          <div class="report-canvas-body">
+            ${state.reportDrawerEdit ? `
+              <textarea class="textarea" style="min-height:460px;font-family:var(--font-mono);font-size:13px;"># ${r.title}\n\n${r.excerpt}\n\n（此处可直接编辑报告 Markdown 正文，保存后自动记录新版本）</textarea>
+              <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px;">
+                <button class="btn btn-secondary btn-sm" onclick="state.reportDrawerEdit=false; openReportDrawer('${id}')">取消</button>
+                <button class="btn btn-primary btn-sm" onclick="state.reportDrawerEdit=false; showToast('已保存新版本并更新归档'); openReportDrawer('${id}')">保存修改</button>
+              </div>
+            ` : r.markdown}
+          </div>
+        </aside>`;
+    }
+
+    function openImportDrawer() {
+      const overlay = document.getElementById("importDrawerOverlay");
+      overlay.className = "overlay drawer-mode open";
+      overlay.onclick = (e) => { if (e.target === overlay) closeOverlay("importDrawerOverlay"); };
+      overlay.innerHTML = `
+        <aside class="drawer-panel narrow">
+          <header class="reader-head">
+            <div>
+              <h3 style="margin:0;font-size:16px;">批量导入公众号历史文章</h3>
+              <span style="font-size:12.5px;color:var(--ink-3);">HTTP 优先 + Playwright 自动回退 · 自动生成 AI 摘要</span>
+            </div>
+            <button class="icon-btn" onclick="closeOverlay('importDrawerOverlay')">${icons.close}</button>
+          </header>
+          <form style="flex:1;display:flex;flex-direction:column;" onsubmit="event.preventDefault(); closeOverlay('importDrawerOverlay'); showToast('批量导入完成：成功入库 2 篇并生成 AI 摘要');">
+            <div class="modal-body" style="flex:1;">
+              <div>
+                <label class="field-label"><span>文章链接（每行一条，单批最多 50 篇）</span><span class="badge badge-neutral">支持 mp.weixin.qq.com</span></label>
+                <textarea class="textarea" rows="8" placeholder="https://mp.weixin.qq.com/s/xxxxxxxx&#10;https://mp.weixin.qq.com/s/yyyyyyyy"></textarea>
+              </div>
+              <div style="padding:12px 14px;border-radius:10px;background:var(--surface-subtle);border:1px solid var(--border);font-size:13px;color:var(--ink-2);line-height:1.6;">
+                <strong>提示：</strong>导入会自动按公众号归档并执行去重；如果部分链接因访问受限失败，系统会自动保留失败 URL 便于重试。
+              </div>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn btn-secondary" onclick="closeOverlay('importDrawerOverlay')">取消</button>
+              <button type="submit" class="btn btn-primary">开始解析并入库</button>
+            </div>
+          </form>
+        </aside>`;
+    }
+
+    function openAddSourceModal() {
+      openModal(`
+        <div class="modal-head"><h3>添加公众号订阅</h3><button class="icon-btn" onclick="closeOverlay('modalOverlay')">${icons.close}</button></div>
+        <form onsubmit="event.preventDefault(); closeOverlay('modalOverlay'); showToast('已登记整号订阅，后续发文将在 2–3 小时内自动同步');">
+          <div class="modal-body">
+            <div>
+              <label class="field-label">任意一篇该公众号的文章链接</label>
+              <input class="input" type="url" required placeholder="https://mp.weixin.qq.com/s/..." />
+              <small style="display:block;margin-top:6px;color:var(--ink-3);font-size:12.5px;">系统调用 Mp2RSS 识别并登记整号订阅（不抓取示例文，历史文章可通过批量导入补录）。</small>
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label class="field-label">归入研究分组</label>
+                <select class="select">${groups.map(g => `<option>${g.name}</option>`).join("")}</select>
+              </div>
+              <div>
+                <label class="field-label">自动同步频率</label>
+                <select class="select"><option>15 分钟</option><option selected>30 分钟</option><option>1 小时</option><option>6 小时</option></select>
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-secondary" onclick="closeOverlay('modalOverlay')">取消</button>
+            <button type="submit" class="btn btn-primary">确认添加订阅</button>
+          </div>
+        </form>`);
+    }
+
+    function openGroupManagerModal() {
+      openModal(`
+        <div class="modal-head"><h3>管理研究分组</h3><button class="icon-btn" onclick="closeOverlay('modalOverlay')">${icons.close}</button></div>
+        <div class="modal-body">
+          <div style="display:flex;gap:8px;">
+            <input class="input" id="newGroupInput" placeholder="输入新分组名称，例如：消费电子…" />
+            <button class="btn btn-primary" onclick="addGroupDemo()">创建</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+            ${groups.map(g => `
+              <div style="padding:10px 12px;border:1px solid var(--border);border-radius:9px;display:flex;align-items:center;justify-content:space-between;">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <span style="width:12px;height:12px;border-radius:50%;background:${g.color};"></span>
+                  <strong>${g.name}</strong>
+                  <span class="badge badge-neutral num">${g.count} 个号</span>
+                </div>
+                <button class="btn btn-danger-ghost btn-sm" onclick="showToast('已更新分组设置')">删除</button>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+        <div class="modal-foot"><button class="btn btn-secondary" onclick="closeOverlay('modalOverlay')">完成</button></div>`);
+    }
+
+    function openGenerateReportModal() {
+      openModal(`
+        <div class="modal-head"><h3>立即生成市场报告</h3><button class="icon-btn" onclick="closeOverlay('modalOverlay')">${icons.close}</button></div>
+        <form onsubmit="event.preventDefault(); closeOverlay('modalOverlay'); showToast('报告已生成并归档至报告中心'); openReportDrawer('r2');">
+          <div class="modal-body">
+            <div>
+              <label class="field-label">报告周期类型</label>
+              <div class="pill-row">
+                <button type="button" class="filter-pill active">日报（近 24h）</button>
+                <button type="button" class="filter-pill">周报（近 7 天）</button>
+                <button type="button" class="filter-pill">月报（近 30 天）</button>
+              </div>
+            </div>
+            <div>
+              <label class="field-label">包含研究分组（不选则覆盖全部）</label>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                ${groups.map(g => `<label style="padding:9px 11px;border:1px solid var(--border);border-radius:8px;display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13.5px;"><input type="checkbox" checked style="accent-color:var(--primary);" /><span>${g.name}</span></label>`).join("")}
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-secondary" onclick="closeOverlay('modalOverlay')">取消</button>
+            <button type="submit" class="btn btn-primary">${icons.sparkle} 开始生成报告</button>
+          </div>
+        </form>`);
+    }
+
+    function openSendReportModal(reportId) {
+      const r = getReport(reportId);
+      openModal(`
+        <div class="modal-head"><h3>投递报告</h3><button class="icon-btn" onclick="closeOverlay('modalOverlay')">${icons.close}</button></div>
+        <form onsubmit="event.preventDefault(); closeOverlay('modalOverlay'); showToast('报告已通过邮件 + Webhook 成功投递');">
+          <div class="modal-body">
+            <div style="padding:10px 12px;border-radius:8px;background:var(--surface-subtle);font-size:13.5px;font-weight:600;">${r ? r.title : '当前报告'}</div>
+            <div>
+              <label class="field-label">投递渠道</label>
+              <div style="display:flex;gap:14px;">
+                <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" checked style="accent-color:var(--primary);" /> SMTP 邮件</label>
+                <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" checked style="accent-color:var(--primary);" /> 飞书 Webhook</label>
+              </div>
+            </div>
+            <div>
+              <label class="field-label">邮件收件人（多个用逗号分隔）</label>
+              <input class="input" value="research@wec-work.internal, partner@wec-work.internal" />
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-secondary" onclick="closeOverlay('modalOverlay')">取消</button>
+            <button type="submit" class="btn btn-primary">${icons.send} 立即发送</button>
+          </div>
+        </form>`);
+    }
+
+    function openHistorySyncModal(sourceId) {
+      const s = getSource(sourceId);
+      openModal(`
+        <div class="modal-head"><h3>历史文章回补 · ${s.name}</h3><button class="icon-btn" onclick="closeOverlay('modalOverlay')">${icons.close}</button></div>
+        <div class="modal-body">
+          <p style="margin:0;color:var(--ink-2);font-size:13.5px;">选择向 Mp2RSS 拉取的历史时间范围，系统将自动去重并补齐缺失的 AI 摘要。</p>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <button class="btn btn-secondary" style="height:56px;flex-direction:column;gap:2px;" onclick="closeOverlay('modalOverlay'); showToast('已启动「${s.name}」近 7 天历史同步');"><strong>近 7 天</strong><small style="color:var(--ink-3);font-weight:400;">推荐常规补录</small></button>
+            <button class="btn btn-secondary" style="height:56px;flex-direction:column;gap:2px;" onclick="closeOverlay('modalOverlay'); showToast('已启动「${s.name}」近 30 天历史同步');"><strong>近 30 天</strong><small style="color:var(--ink-3);font-weight:400;">深度历史回溯</small></button>
+          </div>
+        </div>`);
+    }
+
+    function openScheduleModal(id) {
+      const sc = schedules.find(x => x.id === id);
+      openModal(`
+        <div class="modal-head"><h3>${sc ? '编辑定时推送计划' : '新建定时推送计划'}</h3><button class="icon-btn" onclick="closeOverlay('modalOverlay')">${icons.close}</button></div>
+        <form onsubmit="event.preventDefault(); closeOverlay('modalOverlay'); showToast('定时推送计划已保存并启用');">
+          <div class="modal-body">
+            <div class="form-grid-2">
+              <div class="span-2"><label class="field-label">计划名称</label><input class="input" value="${sc ? sc.name : '每日早间市场简报'}" /></div>
+              <div><label class="field-label">报告周期</label><select class="select"><option>日报</option><option ${sc?.type==='weekly'?'selected':''}>周报</option><option ${sc?.type==='monthly'?'selected':''}>月报</option></select></div>
+              <div><label class="field-label">触发时间</label><input class="input" type="time" value="08:30" /></div>
+              <div class="span-2"><label class="field-label">邮件收件人</label><input class="input" placeholder="analyst@example.com" value="research@wec-work.internal" /></div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-secondary" onclick="closeOverlay('modalOverlay')">取消</button>
+            <button type="submit" class="btn btn-primary">保存计划</button>
+          </div>
+        </form>`);
+    }
+
+    function confirmDelete(title, desc, onConfirm) {
+      openModal(`
+        <div class="modal-head"><h3 style="color:var(--crimson);">${title}</h3><button class="icon-btn" onclick="closeOverlay('modalOverlay')">${icons.close}</button></div>
+        <div class="modal-body"><p style="margin:0;color:var(--ink-2);line-height:1.7;">${desc}</p></div>
+        <div class="modal-foot">
+          <button class="btn btn-secondary" onclick="closeOverlay('modalOverlay')">取消</button>
+          <button class="btn btn-danger" id="confirmDelBtn">确认永久删除</button>
+        </div>`);
+      document.getElementById("confirmDelBtn").onclick = () => { closeOverlay("modalOverlay"); onConfirm(); };
+    }
+
+    function openModal(html) {
+      const overlay = document.getElementById("modalOverlay");
+      overlay.className = "overlay open";
+      overlay.onclick = (e) => { if (e.target === overlay) closeOverlay("modalOverlay"); };
+      overlay.innerHTML = `<div class="modal-panel">${html}</div>`;
+    }
+
+    function openCmdPalette() {
+      const overlay = document.getElementById("cmdOverlay");
+      overlay.className = "overlay open";
+      overlay.onclick = (e) => { if (e.target === overlay) closeOverlay("cmdOverlay"); };
+      overlay.innerHTML = `
+        <div class="cmd-panel">
+          <div class="cmd-input-row">
+            <span style="color:var(--ink-3);display:flex;">${icons.search}</span>
+            <input id="cmdInput" placeholder="搜索文章、公众号、报告，或快速执行命令…" oninput="filterCmd(this.value)" autofocus />
+            <kbd style="padding:2px 6px;border-radius:5px;border:1px solid var(--border);font-size:12px;color:var(--ink-3);">ESC</kbd>
+          </div>
+          <div class="cmd-results" id="cmdResults"></div>
+        </div>`;
+      filterCmd("");
+      setTimeout(() => document.getElementById("cmdInput")?.focus(), 20);
+    }
+
+    function filterCmd(q) {
+      const query = q.trim().toLowerCase();
+      const actions = [
+        { label: "发起新 AI 市场分析对话", tag: "智能助手", run: () => navigate("agent") },
+        { label: "批量导入公众号历史文章 URL", tag: "快捷操作", run: () => openImportDrawer() },
+        { label: "添加新的 Mp2RSS 公众号订阅", tag: "快捷操作", run: () => { navigate("sources"); openAddSourceModal(); } },
+        ...articles.slice(0, 3).map(a => ({ label: a.title, tag: a.sourceName, run: () => openArticleReader(a.id) })),
+        ...reports.slice(0, 2).map(r => ({ label: r.title, tag: "报告归档", run: () => openReportDrawer(r.id) })),
+      ].filter(item => !query || item.label.toLowerCase().includes(query) || item.tag.toLowerCase().includes(query));
+
+      const box = document.getElementById("cmdResults");
+      box.innerHTML = actions.map((item, idx) => `
+        <button class="cmd-item" data-idx="${idx}">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${item.label}</span>
+          <span class="badge badge-neutral">${item.tag}</span>
+        </button>`).join("");
+      box.querySelectorAll(".cmd-item").forEach((btn, idx) => {
+        btn.onclick = () => { closeOverlay("cmdOverlay"); actions[idx].run(); };
+      });
+    }
+
+    function closeOverlay(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.remove("open");
+    }
+
+    // ================= INTERACTIVE HANDLERS =================
+    function sendArticleToAgent(docId) {
+      const doc = getArticle(docId);
+      if (!doc) return;
+      navigate("agent");
+      setTimeout(() => {
+        const input = document.getElementById("agentInput");
+        if (input) {
+          input.value = `请基于文章《${doc.title}》（${doc.sourceName}），结合近期同分组入库文章，分析核心产业链影响与后续跟踪指标。`;
+          input.focus();
+        }
+        showToast("已将文章上下文带入智能报告助手");
+      }, 30);
+    }
+
+    function sendSourceToAgent(sourceName) {
+      navigate("agent");
+      setTimeout(() => {
+        const input = document.getElementById("agentInput");
+        if (input) { input.value = `请梳理公众号「${sourceName}」最近 14 天的文章观点演变，并提炼 3 个核心市场信号。`; input.focus(); }
+      }, 30);
+    }
+
+    function newAgentConversation() {
+      const id = "c-" + Date.now();
+      conversations.unshift({
+        id, group: "今天", title: "新市场情报分析", time: "刚刚", hasReport: false, preview: "等待输入分析目标…",
+        messages: [{ role: "assistant", content: "<p>你好，我已就绪。请在上方选择关注的研究分组与时间窗口，告诉我你想追踪的行业主题、公司动态或价格信号。</p>" }]
+      });
+      state.activeConvId = id;
+      state.agentPreviewReportId = "";
+      renderView();
+    }
+
+    function fillPrompt(text) {
+      const input = document.getElementById("agentInput");
+      if (input) { input.value = text; input.focus(); }
+    }
+
+    function handleAgentSend(e) {
+      e.preventDefault();
+      const input = document.getElementById("agentInput");
+      const text = input?.value.trim();
+      if (!text) return;
+      const conv = conversations.find(c => c.id === state.activeConvId);
+      conv.messages.push({ role: "user", content: text });
+      conv.messages.push({
+        role: "assistant",
+        process: {
+          summary: "1 段思考 · 2 次工具调用 · 耗时 2.8s",
+          steps: [
+            { name: "search_articles", label: "按限定范围检索入库文章", detail: `范围：${state.agentScopeGroup} · ${state.agentScopeRange} · 命中 14 篇` },
+            { name: "update_report", label: "按指令修订报告版本", detail: "已同步更新右侧报告画布内容" }
+          ]
+        },
+        content: `<p>已按你的要求（<em>${text}</em>）完成梳理，并结合 <strong>${state.agentScopeGroup} · ${state.agentScopeRange}</strong> 的最新入库数据更新了核心要点。你可以点击右侧面板直接查看、编辑或一键投递。</p>`,
+        reportId: "r1"
+      });
+      conv.preview = text;
+      state.agentPreviewReportId = "r1";
+      renderView();
+      const stream = document.getElementById("agentChatStream");
+      if (stream) stream.scrollTop = stream.scrollHeight;
+    }
+
+    function toggleAgentPreview() {
+      state.agentPreviewReportId = state.agentPreviewReportId ? "" : "r1";
+      renderView();
+    }
+
+    function changeSourceGroup(id, groupId) {
+      const s = getSource(id);
+      if (s) { s.groupId = groupId; showToast(`已将「${s.name}」移至「${getGroup(groupId).name}」`); renderView(); }
+    }
+
+    function toggleSourceEnable(id) {
+      const s = getSource(id);
+      if (!s || s.provider !== "mp2rss") return;
+      s.enabled = !s.enabled;
+      showToast(s.enabled ? `已恢复「${s.name}」自动同步` : `已暂停「${s.name}」自动同步`);
+      renderView();
+    }
+
+    function toggleSchedule(id) {
+      const sc = schedules.find(x => x.id === id);
+      if (sc) { sc.enabled = !sc.enabled; showToast(sc.enabled ? `已启用「${sc.name}」` : `已暂停「${sc.name}」`); renderView(); }
+    }
+
+    function addGroupDemo() {
+      const val = document.getElementById("newGroupInput")?.value.trim();
+      if (!val) return;
+      groups.push({ id: "g-" + Date.now(), name: val, color: "#1c8a75", count: 0, signals7d: 0 });
+      showToast(`分组「${val}」已创建`);
+      openGroupManagerModal();
+      renderView();
+    }
+
+    function togglePass(id) {
+      const input = document.getElementById(id);
+      if (input) input.type = input.type === "password" ? "text" : "password";
+    }
+
+    function applyLlmPreset(url, model) {
+      document.getElementById("llmUrlInput").value = url;
+      document.getElementById("llmModelInput").value = model;
+      showToast(`已填充 ${model} 推荐预设`);
+    }
+
+    function closeHealth() { document.getElementById("healthPopover").classList.remove("open"); }
+
+    // ================= GLOBAL EVENT BINDINGS =================
+    document.getElementById("collapseSidebarBtn").onclick = () => {
+      state.sidebarCollapsed = !state.sidebarCollapsed;
+      document.getElementById("sidebar").classList.toggle("collapsed", state.sidebarCollapsed);
+    };
+    document.getElementById("healthBtn").onclick = (e) => {
+      e.stopPropagation();
+      document.getElementById("healthPopover").classList.toggle("open");
+    };
+    document.addEventListener("click", (e) => {
+      const pop = document.getElementById("healthPopover");
+      if (pop.classList.contains("open") && !pop.contains(e.target) && e.target.id !== "healthBtn") pop.classList.remove("open");
+    });
+    document.getElementById("quickActionBtn").onclick = () => openImportDrawer();
+    document.getElementById("openCmdBtn").onclick = () => openCmdPalette();
+    document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openCmdPalette(); }
+      if (e.key === "Escape") {
+        ["articleReaderOverlay", "reportDrawerOverlay", "importDrawerOverlay", "modalOverlay", "cmdOverlay"].forEach(closeOverlay);
+        closeHealth();
+      }
+    });
+
+    // ================= URL PARAM INITIALIZATION =================
+    (function init() {
+      const params = new URLSearchParams(window.location.search);
+      const view = params.get("view");
+      navigate(["dashboard","agent","sources","articles","timeline","reports","settings"].includes(view) ? view : "dashboard");
+      if (params.get("reader") === "1") openArticleReader("a1");
+      if (params.get("cmd") === "1") openCmdPalette();
+      if (params.get("import") === "1") openImportDrawer();
+      if (params.get("report") === "1") openReportDrawer("r1");
+    })();
+  </script>
+</body>
+</html>
