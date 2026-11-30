@@ -201,4 +201,31 @@ describe("DocumentsService manual import", () => {
       ["source-1", 20, 0],
     );
   });
+
+  it("filters document list by summary_status when provided", async () => {
+    const db = {
+      query: jest.fn()
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: "document-1", summary_status: "ready" }] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ count: "1" }] }),
+    } as unknown as PostgresService;
+    const service = new DocumentsService(
+      db,
+      { fetch: jest.fn() } as unknown as WechatArticleFetcher,
+      summaries,
+    );
+
+    await expect(service.list({
+      group_id: "group-1",
+      summary_status: "ready",
+      limit: 20,
+      offset: 0,
+    })).resolves.toMatchObject({
+      total: 1,
+      items: [{ id: "document-1", summary_status: "ready" }],
+    });
+    expect(db.query).toHaveBeenCalledWith(
+      expect.stringContaining("d.summary_status=$2"),
+      ["group-1", "ready", 20, 0],
+    );
+  });
 });

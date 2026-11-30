@@ -4,6 +4,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsDateString,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -29,6 +30,7 @@ export class ListDocumentsDto {
   @IsOptional() @IsString() source_id?: string;
   @IsOptional() @IsString() group_id?: string;
   @IsOptional() @IsString() search?: string;
+  @IsOptional() @IsIn(["pending", "ready", "failed"]) summary_status?: "pending" | "ready" | "failed";
   @IsOptional() @IsDateString() published_after?: string;
   @IsOptional() @IsDateString() published_before?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit = 30;

@@ -229,6 +229,7 @@ export class DocumentsService {
     };
     if (query.source_id) where.push(`d.source_id=${add(query.source_id)}`);
     if (query.group_id) where.push(`s.group_id=${add(query.group_id)}`);
+    if (query.summary_status) where.push(`d.summary_status=${add(query.summary_status)}`);
     if (query.search) {
       const p = add(`%${query.search}%`);
       where.push(`(d.title ILIKE ${p} OR d.content_markdown ILIKE ${p} OR s.name ILIKE ${p})`);
