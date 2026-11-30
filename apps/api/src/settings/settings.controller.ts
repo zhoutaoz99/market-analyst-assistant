@@ -1,4 +1,5 @@
 import { BadRequestException, Body, Controller, Get, Put } from "@nestjs/common";
+import { Roles } from "../auth/auth.decorators";
 import { DEFAULT_MP2RSS_BASE_URL, SettingsService } from "./settings.service";
 import {
   UpdateDeliverySettingsDto,
@@ -6,16 +7,23 @@ import {
   UpdateMp2RssSettingsDto,
 } from "./settings.dto";
 
-@Controller("settings")
+@Controller()
 export class SettingsController {
   constructor(private readonly settings: SettingsService) {}
 
-  @Get("llm")
+  @Get("system/readiness")
+  getReadiness() {
+    return this.settings.getReadiness();
+  }
+
+  @Roles("admin")
+  @Get("settings/llm")
   async getLlm() {
     return this.settings.publicView("llm", await this.settings.get("llm"));
   }
 
-  @Put("llm")
+  @Roles("admin")
+  @Put("settings/llm")
   async updateLlm(@Body() dto: UpdateLlmSettingsDto) {
     const current = await this.settings.get("llm");
     const next = await this.settings.update("llm", {
@@ -25,12 +33,14 @@ export class SettingsController {
     return this.settings.publicView("llm", next);
   }
 
-  @Get("mp2rss")
+  @Roles("admin")
+  @Get("settings/mp2rss")
   async getMp2Rss() {
     return this.settings.publicView("mp2rss", await this.settings.get("mp2rss"));
   }
 
-  @Put("mp2rss")
+  @Roles("admin")
+  @Put("settings/mp2rss")
   async updateMp2Rss(@Body() dto: UpdateMp2RssSettingsDto) {
     const current = await this.settings.get("mp2rss");
     const baseUrl = normalizeHttpBaseUrl(dto.baseUrl?.trim() || DEFAULT_MP2RSS_BASE_URL);
@@ -39,12 +49,14 @@ export class SettingsController {
     return this.settings.publicView("mp2rss", next);
   }
 
-  @Get("delivery")
+  @Roles("admin")
+  @Get("settings/delivery")
   async getDelivery() {
     return this.settings.publicView("delivery", await this.settings.get("delivery"));
   }
 
-  @Put("delivery")
+  @Roles("admin")
+  @Put("settings/delivery")
   async updateDelivery(@Body() dto: UpdateDeliverySettingsDto) {
     const current = await this.settings.get("delivery");
     const next = await this.settings.update("delivery", {

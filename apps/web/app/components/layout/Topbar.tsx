@@ -2,21 +2,25 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ViewName } from "../../lib/types";
-import { PlusIcon, SearchIcon } from "../ui/Icons";
+import { MenuIcon, PlusIcon, SearchIcon } from "../ui/Icons";
 import { ALL_NAV_ITEMS } from "./Sidebar";
 import { SystemHealthPopover } from "./SystemHealthPopover";
 import type { ShellHealthSummary } from "./AppContext";
 
 export function Topbar({
   view,
+  isAdmin,
   health,
+  onOpenMobileNav,
   onOpenCmd,
   onOpenImport,
   onNavigate,
   onRefreshHealth,
 }: {
   view: ViewName;
+  isAdmin: boolean;
   health: ShellHealthSummary;
+  onOpenMobileNav: () => void;
   onOpenCmd: () => void;
   onOpenImport: () => void;
   onNavigate: (view: ViewName) => void;
@@ -61,9 +65,19 @@ export function Topbar({
 
   return (
     <header className="topbar">
-      <div className="topbar-title">
-        <h1>{current.label}</h1>
-        <span>{dynamicSubtitle}</span>
+      <div className="topbar-left">
+        <button
+          type="button"
+          className="icon-btn mobile-menu-btn"
+          onClick={onOpenMobileNav}
+          aria-label="打开导航菜单"
+        >
+          <MenuIcon />
+        </button>
+        <div className="topbar-title">
+          <h1>{current.label}</h1>
+          <span>{dynamicSubtitle}</span>
+        </div>
       </div>
 
       <button type="button" className="cmd-trigger" onClick={onOpenCmd}>
@@ -76,14 +90,14 @@ export function Topbar({
         <button
           type="button"
           className="health-pill"
-          onClick={() => setHealthOpen((value) => !value)}
+          onClick={() => setHealthOpen((curr) => !curr)}
           aria-expanded={healthOpen}
         >
           <span className={hasAttention ? "health-dot-warn" : "health-dot-ok"} />
-          <span>{pillText}</span>
+          <span className="health-pill-text">{pillText}</span>
         </button>
 
-        <button type="button" className="btn btn-primary btn-sm" onClick={onOpenImport}>
+        <button type="button" className="btn btn-primary btn-sm topbar-import-btn" onClick={onOpenImport}>
           <PlusIcon width={14} height={14} />
           <span>快捷导入</span>
         </button>
@@ -91,6 +105,7 @@ export function Topbar({
         {healthOpen && (
           <SystemHealthPopover
             health={health}
+            isAdmin={isAdmin}
             onNavigate={onNavigate}
             onRefresh={onRefreshHealth}
             onClose={() => setHealthOpen(false)}

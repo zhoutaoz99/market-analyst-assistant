@@ -25,6 +25,7 @@ function greetingPrefix() {
 export function DashboardView() {
   const {
     health,
+    isAdmin,
     dataVersion,
     navigate,
     openArticleReader,
@@ -174,16 +175,30 @@ export function DashboardView() {
           <span className="brief-text">
             <strong>快速启动引导：</strong>
             {!health.mp2rssConfigured || !health.llmConfigured
-              ? "请先前往「系统配置」填入 Mp2RSS Feed 密钥与大语言模型 API Key，再添加订阅公众号。"
+              ? isAdmin
+                ? "请先前往「系统配置」填入 Mp2RSS Feed 密钥与大语言模型 API Key，再添加订阅公众号。"
+                : "系统核心数据源或大语言模型尚未就绪，请联系系统管理员完成「系统配置」。"
               : "核心配置已就绪，请前往「公众号订阅」添加目标公众号或点击右上角批量导入历史文章。"}
           </span>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => navigate(!health.mp2rssConfigured || !health.llmConfigured ? "settings" : "sources")}
-          >
-            {!health.mp2rssConfigured || !health.llmConfigured ? "前往系统配置 →" : "去添加公众号 →"}
-          </button>
+          {(!health.mp2rssConfigured || !health.llmConfigured) ? (
+            isAdmin && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => navigate("settings")}
+              >
+                前往系统配置 →
+              </button>
+            )
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => navigate("sources")}
+            >
+              去添加公众号 →
+            </button>
+          )}
         </div>
       )}
 

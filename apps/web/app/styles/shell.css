@@ -97,6 +97,7 @@
 .sidebar.collapsed .nav-label,
 .sidebar.collapsed .nav-badge,
 .sidebar.collapsed .sidebar-foot-text,
+.sidebar.collapsed .sidebar-account-chevron,
 .sidebar.collapsed .collapse-btn {
   display: none;
 }
@@ -209,33 +210,73 @@
 }
 
 .sidebar-foot {
-  padding: 12px;
+  padding: 8px 10px;
   border-top: 1px solid var(--border);
+  position: relative;
 }
 
-.deploy-pill {
-  padding: 10px 12px;
-  border-radius: 9px;
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
+.sidebar-account-btn {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: transparent;
+  border: 0;
+  color: var(--ink);
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.sidebar.collapsed .deploy-pill {
-  justify-content: center;
-  padding: 10px 0;
+  text-align: left;
   cursor: pointer;
+  transition: background 0.15s, color 0.15s;
 }
 
-.pulse-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #17a372;
-  box-shadow: 0 0 0 4px rgba(23, 163, 114, 0.16);
-  flex: 0 0 8px;
+.sidebar-account-btn:hover {
+  background: var(--surface-subtle);
+}
+
+.sidebar-account-btn.open {
+  background: var(--surface-muted);
+}
+
+.sidebar-account-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.sidebar-account-chevron {
+  color: var(--ink-4);
+  flex-shrink: 0;
+  margin-left: auto;
+  opacity: 0.75;
+  transition: color 0.15s, opacity 0.15s;
+}
+
+.sidebar-account-btn:hover .sidebar-account-chevron,
+.sidebar-account-btn.open .sidebar-account-chevron {
+  color: var(--ink-2);
+  opacity: 1;
+}
+
+.sidebar.collapsed .sidebar-foot {
+  padding: 8px 10px;
+}
+
+.sidebar.collapsed .sidebar-account-btn {
+  justify-content: center;
+  padding: 7px 0;
+}
+
+.sidebar.collapsed .sidebar-account-btn:hover {
+  background: var(--surface-subtle);
+}
+
+.sidebar.collapsed .sidebar-account-btn.open {
+  background: var(--surface-muted);
+}
+
+.sidebar-foot-text {
+  min-width: 0;
+  flex: 1;
 }
 
 .sidebar-foot-text strong {
@@ -243,6 +284,10 @@
   font-size: 13px;
   font-weight: 600;
   color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
 }
 
 .sidebar-foot-text small {
@@ -250,6 +295,10 @@
   font-size: 12px;
   color: var(--ink-3);
   margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
 }
 
 /* ================= WORKSPACE & TOPBAR ================= */
@@ -283,6 +332,19 @@
   min-width: 0;
 }
 
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mobile-menu-btn,
+.mobile-close-btn,
+.sidebar-backdrop {
+  display: none;
+}
+
 .topbar-title h1 {
   margin: 0;
   font-size: 16px;
@@ -300,7 +362,7 @@
 }
 
 .cmd-trigger {
-  width: min(380px, 34vw);
+  width: min(330px, 28vw);
   height: 34px;
   padding: 0 10px 0 12px;
   border-radius: 8px;
@@ -311,6 +373,8 @@
   align-items: center;
   gap: 8px;
   font-size: 13px;
+  flex-shrink: 1;
+  min-width: 180px;
   transition: 0.15s;
 }
 
@@ -343,6 +407,7 @@
   align-items: center;
   gap: 10px;
   position: relative;
+  flex-shrink: 0;
 }
 
 .health-pill {
@@ -357,6 +422,8 @@
   gap: 7px;
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .health-pill:hover {
@@ -463,4 +530,268 @@
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+/* ================= ACCOUNT AVATAR & POPOVER ================= */
+.account-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 99px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  border: 1px solid var(--primary-border);
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.account-avatar.md {
+  width: 30px;
+  height: 30px;
+  font-size: 13px;
+}
+
+.account-avatar.lg {
+  width: 38px;
+  height: 38px;
+  font-size: 15px;
+}
+
+.account-popover {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 10px;
+  width: 300px;
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  padding: 14px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+  z-index: 65;
+}
+
+.sidebar.collapsed .account-popover {
+  bottom: 10px;
+  left: calc(100% + 10px);
+}
+
+.account-popover-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--surface-muted);
+}
+
+.account-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.account-meta strong {
+  display: block;
+  font-size: 14.5px;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+.account-meta small {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-top: 2px;
+  word-break: break-all;
+}
+
+.account-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 7px;
+}
+
+.account-detail-box {
+  padding: 9px 10px;
+  margin-top: 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.account-menu-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.account-menu-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  padding: 8px 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  transition: background 0.15s, color 0.15s;
+}
+
+.account-menu-item svg {
+  margin-top: 2px;
+}
+
+.account-menu-item:hover {
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+
+.account-menu-item.danger {
+  color: var(--crimson);
+}
+
+.account-menu-item.danger:hover {
+  background: var(--crimson-bg);
+  color: var(--crimson);
+}
+
+.account-menu-item-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.account-menu-item-col small {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+
+.account-menu-divider {
+  height: 1px;
+  background: var(--surface-muted);
+  margin: 5px 0;
+}
+
+/* ================= RESPONSIVE MOBILE SHELL ================= */
+@media (max-width: 900px) {
+  .app-frame {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 260px;
+    flex: none;
+    transform: translateX(-104%);
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 0.2s ease, visibility 0.2s ease;
+    box-shadow: var(--shadow-lg);
+    z-index: 75;
+  }
+
+  .sidebar.collapsed {
+    width: 260px;
+  }
+
+  .sidebar.collapsed .sidebar-head {
+    justify-content: space-between;
+    padding: 0 14px;
+  }
+
+  .sidebar.collapsed .brand-text,
+  .sidebar.collapsed .nav-group-label,
+  .sidebar.collapsed .nav-label,
+  .sidebar.collapsed .nav-badge,
+  .sidebar.collapsed .sidebar-foot-text,
+  .sidebar.collapsed .sidebar-account-chevron {
+    display: block;
+  }
+
+  .sidebar.collapsed .nav-item {
+    justify-content: flex-start;
+    padding: 0 10px;
+  }
+
+  .sidebar.collapsed .sidebar-foot {
+    padding: 8px 10px;
+  }
+
+  .sidebar.collapsed .sidebar-account-btn {
+    justify-content: flex-start;
+    padding: 8px 10px;
+  }
+
+  .sidebar.collapsed .account-popover {
+    bottom: calc(100% + 4px);
+    left: 10px;
+  }
+
+  .sidebar.mobile-open {
+    transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 25, 22, 0.36);
+    z-index: 70;
+  }
+
+  .collapse-btn {
+    display: none;
+  }
+
+  .mobile-menu-btn,
+  .mobile-close-btn {
+    display: inline-flex;
+  }
+
+  .topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .topbar-title span,
+  .cmd-trigger,
+  .health-pill-text,
+  .topbar-import-btn span {
+    display: none;
+  }
+
+  .topbar-import-btn {
+    padding: 0 9px;
+  }
+
+  .health-popover,
+  .account-popover {
+    width: min(300px, calc(100vw - 24px));
+  }
+
+  .main-scroll {
+    padding: 16px 14px 36px;
+  }
 }

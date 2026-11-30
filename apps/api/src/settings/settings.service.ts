@@ -1,17 +1,54 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { PostgresService } from "../data/postgres.service";
-import { DeliverySettings, LlmSettings, Mp2RssSettings } from "./settings.types";
+import {
+  DeliverySettings,
+  LlmSettings,
+  Mp2RssSettings,
+  OidcSettings,
+  OidcTokenAuthMethod,
+} from "./settings.types";
 
 export const DEFAULT_MP2RSS_BASE_URL = "https://mp2rss.bugcode.dev";
+export const DEFAULT_OIDC_SCOPES = "openid profile email employee";
+export const DEFAULT_OIDC_BUTTON_LABEL = "使用 wec-work 统一认证登录";
 
 interface SettingsMap {
   llm: LlmSettings;
   mp2rss: Mp2RssSettings;
   delivery: DeliverySettings;
+  oidc: OidcSettings;
 }
 
 type SettingKey = keyof SettingsMap;
+
+function parseEnvBool(raw: string | undefined, fallback: boolean): boolean {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const normalized = raw.trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(normalized)) return true;
+  if (["0", "false", "no", "off"].includes(normalized)) return false;
+  return fallback;
+}
+
+function parseEmployeeNoList(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const part of raw.split(/[\s,;，；]+/)) {
+    const cleaned = part.trim().toUpperCase();
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      list.push(cleaned);
+    }
+  }
+  return list;
+}
+
+function clampSessionTtl(value: unknown, fallback = 8): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(24, Math.max(1, Math.round(num)));
+}
 
 function defaultSetting<K extends SettingKey>(key: K): SettingsMap[K] {
   if (key === "llm") {
@@ -28,6 +65,33 @@ function defaultSetting<K extends SettingKey>(key: K): SettingsMap[K] {
       baseUrl: process.env.MP2RSS_BASE_URL?.trim() || DEFAULT_MP2RSS_BASE_URL,
       feedKey: process.env.MP2RSS_FEED_KEY?.trim() || "",
     } satisfies Mp2RssSettings as SettingsMap[K];
+  }
+  if (key === "oidc") {
+    const isPublic = parseEnvBool(process.env.OIDC_IS_PUBLIC, false);
+    const rawMethod = process.env.OIDC_TOKEN_AUTH_METHOD?.trim();
+    const tokenEndpointAuthMethod: OidcTokenAuthMethod = isPublic
+      ? "none"
+      : rawMethod === "client_secret_post"
+        ? "client_secret_post"
+        : "client_secret_basic";
+    return {
+      enabled: parseEnvBool(process.env.OIDC_ENABLED, false),
+      issuer: process.env.OIDC_ISSUER?.trim() || "",
+      clientId: process.env.OIDC_CLIENT_ID?.trim() || "",
+      clientSecret: process.env.OIDC_CLIENT_SECRET?.trim() || "",
+      isPublic,
+      tokenEndpointAuthMethod,
+      redirectUri: process.env.OIDC_REDIRECT_URI?.trim() || "",
+      postLogoutRedirectUri: process.env.OIDC_POST_LOGOUT_REDIRECT_URI?.trim() || "",
+      scopes: process.env.OIDC_SCOPES?.trim() || DEFAULT_OIDC_SCOPES,
+      allowJit: parseEnvBool(process.env.OIDC_ALLOW_JIT, true),
+      requireEmployeeNo: parseEnvBool(process.env.OIDC_REQUIRE_EMPLOYEE_NO, true),
+      adminEmployeeNos: parseEmployeeNoList(process.env.OIDC_ADMIN_EMPLOYEE_NOS),
+      localLoginEnabled: parseEnvBool(process.env.AUTH_LOCAL_LOGIN_ENABLED, true),
+      sessionTtlHours: clampSessionTtl(process.env.SESSION_TTL_HOURS, 8),
+      buttonLabel: process.env.OIDC_BUTTON_LABEL?.trim() || DEFAULT_OIDC_BUTTON_LABEL,
+      autoRedirect: parseEnvBool(process.env.OIDC_AUTO_REDIRECT, false),
+    } satisfies OidcSettings as SettingsMap[K];
   }
   return {
     smtpHost: "",
@@ -67,6 +131,38 @@ export class SettingsService {
           feedKey: mp2rss.feedKey?.trim() || envDefaults.feedKey,
         } as SettingsMap[K];
       }
+      if (key === "oidc") {
+        const oidc = merged as OidcSettings;
+        const envDefaults = base as OidcSettings;
+        const isPublic = Boolean(oidc.isPublic);
+        const tokenEndpointAuthMethod: OidcTokenAuthMethod = isPublic
+          ? "none"
+          : oidc.tokenEndpointAuthMethod === "client_secret_post"
+            ? "client_secret_post"
+            : "client_secret_basic";
+        return {
+          ...oidc,
+          issuer: oidc.issuer?.trim() || "",
+          clientId: oidc.clientId?.trim() || "",
+          clientSecret: oidc.clientSecret?.trim() || envDefaults.clientSecret,
+          isPublic,
+          tokenEndpointAuthMethod,
+          redirectUri: oidc.redirectUri?.trim() || "",
+          postLogoutRedirectUri: oidc.postLogoutRedirectUri?.trim() || "",
+          scopes: oidc.scopes?.trim() || DEFAULT_OIDC_SCOPES,
+          adminEmployeeNos: Array.isArray(oidc.adminEmployeeNos)
+            ? Array.from(
+                new Set(
+                  oidc.adminEmployeeNos
+                    .map((item) => String(item).trim().toUpperCase())
+                    .filter(Boolean),
+                ),
+              )
+            : envDefaults.adminEmployeeNos,
+          sessionTtlHours: clampSessionTtl(oidc.sessionTtlHours, envDefaults.sessionTtlHours),
+          buttonLabel: oidc.buttonLabel?.trim() || DEFAULT_OIDC_BUTTON_LABEL,
+        } as SettingsMap[K];
+      }
       return merged;
     } catch {
       return base;
@@ -91,6 +187,7 @@ export class SettingsService {
       llm: ["apiKey"],
       mp2rss: ["feedKey"],
       delivery: ["smtpPassword", "webhookBearerToken"],
+      oidc: ["clientSecret"],
     };
     for (const field of secretFields[key]) {
       const hasValue = Boolean(copy[field]);
@@ -98,6 +195,22 @@ export class SettingsService {
       copy[field] = "";
     }
     return copy;
+  }
+
+  async getReadiness() {
+    const [mp2rss, llm, delivery, oidc] = await Promise.all([
+      this.get("mp2rss"),
+      this.get("llm"),
+      this.get("delivery"),
+      this.get("oidc"),
+    ]);
+    return {
+      mp2rssConfigured: Boolean(mp2rss.feedKey),
+      llmConfigured: Boolean(llm.apiKey),
+      llmModel: llm.model || "",
+      deliveryConfigured: Boolean(delivery.smtpHost || delivery.webhookUrl),
+      oidcEnabled: Boolean(oidc.enabled && oidc.issuer && oidc.clientId && oidc.redirectUri),
+    };
   }
 
   private encrypt(plainText: string) {

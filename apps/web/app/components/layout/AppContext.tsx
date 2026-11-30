@@ -1,7 +1,11 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type { DeliveryConfig, LlmConfig, Mp2RssConfig, ViewName } from "../../lib/types";
+import type {
+  AuthSessionInfo,
+  AuthUser,
+  ViewName,
+} from "../../lib/types";
 
 export interface ShellHealthSummary {
   sourceCount: number;
@@ -14,14 +18,16 @@ export interface ShellHealthSummary {
   llmConfigured: boolean;
   llmModel: string;
   deliveryConfigured: boolean;
+  oidcEnabled: boolean;
   loaded: boolean;
-  mp2rss?: Mp2RssConfig;
-  llm?: LlmConfig;
-  delivery?: DeliveryConfig;
 }
 
 export interface AppContextValue {
   view: ViewName;
+  user: AuthUser;
+  session: AuthSessionInfo;
+  isAdmin: boolean;
+  canGlobalLogout: boolean;
   health: ShellHealthSummary;
   dataVersion: number;
   pendingAgentPrompt: string;
@@ -30,8 +36,11 @@ export interface AppContextValue {
   openArticleReader: (documentId: string, siblingIds?: string[]) => void;
   openImportDrawer: () => void;
   openCommandPalette: () => void;
+  openChangePassword: () => void;
   navigate: (view: ViewName, query?: Record<string, string | undefined>) => void;
   refreshShell: () => void;
+  refreshAuth: () => Promise<void>;
+  logout: (mode: "local" | "global") => Promise<void>;
   bumpDataVersion: () => void;
 }
 

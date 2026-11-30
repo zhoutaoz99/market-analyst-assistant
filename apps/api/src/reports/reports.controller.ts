@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from "@nestjs/common";
+import { Roles } from "../auth/auth.decorators";
 import { LlmService } from "./llm.service";
 import {
   CreateReportScheduleDto,
@@ -51,6 +52,7 @@ export class ReportsController {
     return this.reports.sendReport(id, body.channels, body.recipients);
   }
 
+  @Roles("admin")
   @Post("settings/llm/test")
   testLlm() { return this.llm.test(); }
 }

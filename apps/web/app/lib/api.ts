@@ -1,3 +1,28 @@
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export const UNAUTHORIZED_EVENT = "maa:unauthorized";
+
+function notifyUnauthorizedIfNeeded(path: string) {
+  if (typeof window === "undefined") return;
+  if (
+    path.startsWith("/v1/auth/me") ||
+    path.startsWith("/v1/auth/login") ||
+    path.startsWith("/v1/auth/setup") ||
+    path.startsWith("/v1/auth/status")
+  ) {
+    return;
+  }
+  window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
   const attempts = method === "GET" || method === "HEAD" ? 2 : 1;
@@ -6,7 +31,12 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       const response = await fetch(`/backend${path}`, {
         ...init,
-        headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "fetch",
+          ...(init?.headers ?? {}),
+        },
         cache: "no-store",
       });
       const text = await response.text();
@@ -16,20 +46,27 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
         continue;
       }
 
+      if (response.status === 401) {
+        notifyUnauthorizedIfNeeded(path);
+      }
+
       let body: Record<string, unknown> | null = null;
       if (text) {
         try {
           body = JSON.parse(text) as Record<string, unknown>;
         } catch {
           const plainMessage = text.trim().slice(0, 500);
-          if (!response.ok) throw new Error(plainMessage || `请求失败 (${response.status})`);
-          throw new Error("服务端返回了无法解析的响应");
+          if (!response.ok) throw new ApiError(plainMessage || `请求失败 (${response.status})`, response.status);
+          throw new ApiError("服务端返回了无法解析的响应", response.status);
         }
       }
       if (!response.ok) {
         const rawMessage = body?.message;
         const message = Array.isArray(rawMessage) ? rawMessage.join("；") : rawMessage;
-        throw new Error(typeof message === "string" && message ? message : `请求失败 (${response.status})`);
+        throw new ApiError(
+          typeof message === "string" && message ? message : `请求失败 (${response.status})`,
+          response.status,
+        );
       }
       return body as T;
     } catch (error) {
@@ -48,17 +85,25 @@ export async function streamApi<T>(
 ) {
   const response = await fetch(`/backend${path}`, {
     ...init,
-    headers: { "Content-Type": "application/json", ...(init.headers ?? {}) },
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Requested-With": "fetch",
+      ...(init.headers ?? {}),
+    },
     cache: "no-store",
   });
   if (!response.ok) {
+    if (response.status === 401) {
+      notifyUnauthorizedIfNeeded(path);
+    }
     const text = await response.text();
     let message = "";
     try {
       const body = JSON.parse(text) as { message?: string | string[] };
       message = Array.isArray(body.message) ? body.message.join("；") : body.message ?? "";
     } catch { /* fall back to the plain response body */ }
-    throw new Error(message || text.trim().slice(0, 500) || `请求失败 (${response.status})`);
+    throw new ApiError(message || text.trim().slice(0, 500) || `请求失败 (${response.status})`, response.status);
   }
   if (!response.body) throw new Error("浏览器不支持读取流式响应");
 

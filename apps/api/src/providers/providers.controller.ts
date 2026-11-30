@@ -1,4 +1,5 @@
 import { Controller, Get, Post } from "@nestjs/common";
+import { Roles } from "../auth/auth.decorators";
 import { Mp2RssProvider } from "./mp2rss.provider";
 
 @Controller()
@@ -15,6 +16,7 @@ export class ProvidersController {
     return this.mp2rss.healthCheck();
   }
 
+  @Roles("admin")
   @Post("settings/mp2rss/test")
   testSettings() {
     return this.mp2rss.healthCheck();

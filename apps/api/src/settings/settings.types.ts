@@ -22,3 +22,25 @@ export interface DeliverySettings {
   webhookBearerToken: string;
 }
 
+export type OidcTokenAuthMethod = "client_secret_basic" | "client_secret_post" | "none";
+
+export interface OidcSettings {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  isPublic: boolean;
+  tokenEndpointAuthMethod: OidcTokenAuthMethod;
+  redirectUri: string;
+  postLogoutRedirectUri: string;
+  scopes: string;
+  allowJit: boolean;
+  requireEmployeeNo: boolean;
+  adminEmployeeNos: string[];
+  localLoginEnabled: boolean;
+  sessionTtlHours: number;
+  buttonLabel: string;
+  autoRedirect: boolean;
+}
+
+

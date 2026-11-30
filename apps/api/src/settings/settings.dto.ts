@@ -1,5 +1,16 @@
 import { Type } from "class-transformer";
-import { IsBoolean, IsInt, IsNumber, IsOptional, IsString, Max, Min } from "class-validator";
+import {
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+} from "class-validator";
+import { OidcTokenAuthMethod } from "./settings.types";
 
 export class UpdateLlmSettingsDto {
   @IsString() baseUrl!: string;
@@ -24,4 +35,29 @@ export class UpdateDeliverySettingsDto {
   @IsOptional() @IsString() webhookUrl?: string;
   @IsOptional() @IsString() webhookBearerToken?: string;
 }
+
+export class UpdateOidcSettingsDto {
+  @IsBoolean() enabled!: boolean;
+  @IsString() issuer!: string;
+  @IsString() clientId!: string;
+  @IsOptional() @IsString() clientSecret?: string;
+  @IsBoolean() isPublic!: boolean;
+  @IsOptional()
+  @IsIn(["client_secret_basic", "client_secret_post", "none"])
+  tokenEndpointAuthMethod?: OidcTokenAuthMethod;
+  @IsString() redirectUri!: string;
+  @IsOptional() @IsString() postLogoutRedirectUri?: string;
+  @IsString() scopes!: string;
+  @IsBoolean() allowJit!: boolean;
+  @IsBoolean() requireEmployeeNo!: boolean;
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  adminEmployeeNos?: string[];
+  @IsBoolean() localLoginEnabled!: boolean;
+  @Type(() => Number) @IsInt() @Min(1) @Max(24) sessionTtlHours!: number;
+  @IsOptional() @IsString() buttonLabel?: string;
+  @IsOptional() @IsBoolean() autoRedirect?: boolean;
+}
+
 

@@ -290,6 +290,75 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS message_order BIGSERIAL;
       CREATE INDEX IF NOT EXISTS ix_agent_messages_conversation
         ON agent_messages(conversation_id, message_order);
+
+      CREATE TABLE IF NOT EXISTS users (
+        id VARCHAR(40) PRIMARY KEY,
+        username VARCHAR(64) NOT NULL UNIQUE,
+        employee_no VARCHAR(64),
+        display_name TEXT NOT NULL,
+        email TEXT,
+        department TEXT,
+        department_id TEXT,
+        leader TEXT,
+        role VARCHAR(16) NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+        disabled BOOLEAN NOT NULL DEFAULT FALSE,
+        password_hash TEXT,
+        oidc_sub TEXT,
+        auth_source VARCHAR(16) NOT NULL DEFAULT 'local',
+        last_login_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_users_employee_no
+        ON users(employee_no) WHERE employee_no IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS ix_users_role_disabled ON users(role, disabled);
+
+      CREATE TABLE IF NOT EXISTS user_sessions (
+        id VARCHAR(40) PRIMARY KEY,
+        token_hash VARCHAR(64) NOT NULL UNIQUE,
+        user_id VARCHAR(40) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        auth_method VARCHAR(24) NOT NULL DEFAULT 'local',
+        employee_no VARCHAR(64),
+        oidc_sub TEXT,
+        oidc_sid TEXT,
+        id_token_enc TEXT,
+        expires_at TIMESTAMPTZ NOT NULL,
+        revoked_at TIMESTAMPTZ,
+        ip_address TEXT,
+        user_agent TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS ix_user_sessions_user ON user_sessions(user_id, revoked_at);
+      CREATE INDEX IF NOT EXISTS ix_user_sessions_expires ON user_sessions(expires_at);
+
+      CREATE TABLE IF NOT EXISTS oidc_auth_states (
+        state_hash VARCHAR(64) PRIMARY KEY,
+        nonce TEXT NOT NULL,
+        code_verifier_enc TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        return_to TEXT NOT NULL DEFAULT '/dashboard',
+        browser_nonce_hash VARCHAR(64) NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        consumed_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS ix_oidc_auth_states_expires ON oidc_auth_states(expires_at);
+
+      CREATE TABLE IF NOT EXISTS auth_audit_logs (
+        id VARCHAR(40) PRIMARY KEY,
+        event_type VARCHAR(64) NOT NULL,
+        user_id VARCHAR(40),
+        employee_no VARCHAR(64),
+        oidc_sub TEXT,
+        actor_user_id VARCHAR(40),
+        ip_address TEXT,
+        user_agent TEXT,
+        detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS ix_auth_audit_logs_created ON auth_audit_logs(created_at DESC);
+      CREATE INDEX IF NOT EXISTS ix_auth_audit_logs_event ON auth_audit_logs(event_type, created_at DESC);
     `);
     this.logger.log("PostgreSQL schema is ready");
   }

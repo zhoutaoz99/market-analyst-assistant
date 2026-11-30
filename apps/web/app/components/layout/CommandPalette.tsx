@@ -32,7 +32,7 @@ export function CommandPalette({
   onClose: () => void;
   onOpenReport: (report: Report) => void;
 }) {
-  const { navigate, openArticleReader, openImportDrawer } = useAppShell();
+  const { navigate, openArticleReader, openImportDrawer, isAdmin } = useAppShell();
 
   const [query, setQuery] = useState("");
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
@@ -85,7 +85,7 @@ export function CommandPalette({
         icon: <PlusIcon />,
         run: () => openImportDrawer(),
       },
-      ...ALL_NAV_ITEMS.map((item) => {
+      ...ALL_NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin).map((item) => {
         const Icon = item.icon;
         return {
           id: `nav-${item.id}`,
@@ -153,7 +153,7 @@ export function CommandPalette({
     }
 
     return list;
-  }, [docs, navigate, onOpenReport, openArticleReader, openImportDrawer, query, reports, sources]);
+  }, [docs, isAdmin, navigate, onOpenReport, openArticleReader, openImportDrawer, query, reports, sources]);
 
   useEffect(() => {
     setFocusIdx(0);

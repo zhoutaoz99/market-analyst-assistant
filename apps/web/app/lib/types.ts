@@ -5,7 +5,103 @@ export type ViewName =
   | "timeline"
   | "articles"
   | "reports"
-  | "settings";
+  | "settings"
+  | "users";
+
+export type UserRole = "admin" | "user";
+export type AuthSource = "local" | "wec_work";
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  employeeNo: string | null;
+  displayName: string;
+  email: string | null;
+  department: string | null;
+  departmentId: string | null;
+  leader: string | null;
+  role: UserRole;
+  disabled: boolean;
+  authSource: AuthSource;
+  hasPassword: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  activeSessionCount?: number;
+}
+
+export interface AuthSessionInfo {
+  id: string;
+  authMethod: AuthSource;
+  employeeNo: string | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface AuthMeResponse {
+  user: AuthUser;
+  session: AuthSessionInfo;
+  capabilities: {
+    oidcEnabled: boolean;
+    localLoginEnabled: boolean;
+    canGlobalLogout: boolean;
+  };
+}
+
+export interface AuthPublicStatus {
+  initialized: boolean;
+  localLoginEnabled: boolean;
+  forceLocalLogin: boolean;
+  oidc: {
+    enabled: boolean;
+    buttonLabel: string;
+    autoRedirect: boolean;
+    allowJit: boolean;
+  };
+}
+
+export interface SystemReadiness {
+  mp2rssConfigured: boolean;
+  llmConfigured: boolean;
+  llmModel: string;
+  deliveryConfigured: boolean;
+  oidcEnabled: boolean;
+}
+
+export interface OidcConfig {
+  enabled: boolean;
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  hasClientSecret?: boolean;
+  isPublic: boolean;
+  tokenEndpointAuthMethod: "client_secret_basic" | "client_secret_post" | "none";
+  redirectUri: string;
+  postLogoutRedirectUri: string;
+  scopes: string;
+  allowJit: boolean;
+  requireEmployeeNo: boolean;
+  adminEmployeeNos: string[];
+  localLoginEnabled: boolean;
+  sessionTtlHours: number;
+  buttonLabel: string;
+  autoRedirect: boolean;
+}
+
+export interface AuthAuditLogItem {
+  id: string;
+  eventType: string;
+  userId: string | null;
+  userDisplayName: string | null;
+  userUsername: string | null;
+  employeeNo: string | null;
+  oidcSub: string | null;
+  actorUserId: string | null;
+  actorDisplayName: string | null;
+  ipAddress: string | null;
+  detail: Record<string, unknown>;
+  createdAt: string;
+}
 
 export interface Group {
   id: string;
