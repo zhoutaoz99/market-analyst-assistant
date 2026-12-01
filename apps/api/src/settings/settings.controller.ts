@@ -1,5 +1,12 @@
 import { BadRequestException, Body, Controller, Get, Put } from "@nestjs/common";
-import { Roles } from "../auth/auth.decorators";
+import {
+  CurrentTenantId,
+  CurrentUser,
+  RequirePermissions,
+  Roles,
+  SkipTenantScope,
+} from "../auth/auth.decorators";
+import { PublicUser } from "../auth/auth.types";
 import { DEFAULT_MP2RSS_BASE_URL, SettingsService } from "./settings.service";
 import {
   UpdateDeliverySettingsDto,
@@ -12,16 +19,18 @@ export class SettingsController {
   constructor(private readonly settings: SettingsService) {}
 
   @Get("system/readiness")
-  getReadiness() {
-    return this.settings.getReadiness();
+  getReadiness(@CurrentTenantId() tenantId?: string) {
+    return this.settings.getReadiness(tenantId);
   }
 
+  @SkipTenantScope()
   @Roles("admin")
   @Get("settings/llm")
   async getLlm() {
     return this.settings.publicView("llm", await this.settings.get("llm"));
   }
 
+  @SkipTenantScope()
   @Roles("admin")
   @Put("settings/llm")
   async updateLlm(@Body() dto: UpdateLlmSettingsDto) {
@@ -33,12 +42,14 @@ export class SettingsController {
     return this.settings.publicView("llm", next);
   }
 
+  @SkipTenantScope()
   @Roles("admin")
   @Get("settings/mp2rss")
   async getMp2Rss() {
     return this.settings.publicView("mp2rss", await this.settings.get("mp2rss"));
   }
 
+  @SkipTenantScope()
   @Roles("admin")
   @Put("settings/mp2rss")
   async updateMp2Rss(@Body() dto: UpdateMp2RssSettingsDto) {
@@ -49,20 +60,20 @@ export class SettingsController {
     return this.settings.publicView("mp2rss", next);
   }
 
+  @RequirePermissions("settings:manage")
   @Get("settings/delivery")
-  async getDelivery() {
-    return this.settings.publicView("delivery", await this.settings.get("delivery"));
+  async getDelivery(@CurrentTenantId() tenantId: string) {
+    return this.settings.publicView("delivery", await this.settings.getTenantDelivery(tenantId));
   }
 
+  @RequirePermissions("settings:manage")
   @Put("settings/delivery")
-  async updateDelivery(@Body() dto: UpdateDeliverySettingsDto) {
-    const current = await this.settings.get("delivery");
-    const next = await this.settings.update("delivery", {
-      ...dto,
-      smtpPassword: dto.smtpPassword || current.smtpPassword,
-      webhookUrl: dto.webhookUrl ?? current.webhookUrl,
-      webhookBearerToken: dto.webhookBearerToken || current.webhookBearerToken,
-    });
+  async updateDelivery(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Body() dto: UpdateDeliverySettingsDto,
+  ) {
+    const next = await this.settings.updateTenantDelivery(tenantId, dto, actor?.id);
     return this.settings.publicView("delivery", next);
   }
 }

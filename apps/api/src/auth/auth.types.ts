@@ -1,3 +1,5 @@
+import type { TenantRequestContext } from "../tenants/tenant.types";
+
 export type UserRole = "admin" | "user";
 export type AuthSource = "local" | "wec_work";
 
@@ -11,6 +13,8 @@ export interface UserRow {
   department_id: string | null;
   leader: string | null;
   role: UserRole;
+  is_platform_admin?: boolean;
+  default_tenant_id?: string | null;
   disabled: boolean;
   password_hash: string | null;
   oidc_sub: string | null;
@@ -30,6 +34,8 @@ export interface PublicUser {
   departmentId: string | null;
   leader: string | null;
   role: UserRole;
+  isPlatformAdmin: boolean;
+  defaultTenantId: string | null;
   disabled: boolean;
   authSource: AuthSource;
   hasPassword: boolean;
@@ -45,6 +51,7 @@ export interface AuthenticatedSession {
   employeeNo: string | null;
   oidcSub: string | null;
   oidcSid: string | null;
+  activeTenantId: string | null;
   expiresAt: string;
   createdAt: string;
 }
@@ -61,6 +68,7 @@ export interface RequestWithAuth {
   secure?: boolean;
   socket?: { remoteAddress?: string };
   auth?: AuthenticatedSession;
+  tenantContext?: TenantRequestContext;
 }
 
 function toIsoString(value: Date | string | null | undefined): string | null {
@@ -69,6 +77,7 @@ function toIsoString(value: Date | string | null | undefined): string | null {
 }
 
 export function toPublicUser(row: UserRow): PublicUser {
+  const isPlatformAdmin = Boolean(row.is_platform_admin ?? row.role === "admin");
   return {
     id: row.id,
     username: row.username,
@@ -78,7 +87,9 @@ export function toPublicUser(row: UserRow): PublicUser {
     department: row.department ?? null,
     departmentId: row.department_id ?? null,
     leader: row.leader ?? null,
-    role: row.role === "admin" ? "admin" : "user",
+    role: isPlatformAdmin ? "admin" : "user",
+    isPlatformAdmin,
+    defaultTenantId: row.default_tenant_id ?? null,
     disabled: Boolean(row.disabled),
     authSource: row.auth_source === "wec_work" ? "wec_work" : "local",
     hasPassword: Boolean(row.password_hash),

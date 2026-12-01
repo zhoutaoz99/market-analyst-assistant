@@ -3,8 +3,15 @@ import { PostgresService } from "../data/postgres.service";
 import { LlmToolDefinition } from "../llm/llm.service";
 import { ReportsService } from "../reports/reports.service";
 import { REPORT_TYPES, ReportType } from "../reports/reports.types";
+import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
 
 type ToolInput = Record<string, unknown>;
+
+export interface AgentToolScope {
+  tenantId: string;
+  userId?: string;
+  canWriteReports?: boolean;
+}
 
 @Injectable()
 export class AgentToolsService {
@@ -47,55 +54,75 @@ export class AgentToolsService {
 
   constructor(private readonly db: PostgresService, private readonly reports: ReportsService) {}
 
-  async execute(name: string, input: ToolInput, model: string) {
+  async execute(
+    name: string,
+    input: ToolInput,
+    model: string,
+    scope: AgentToolScope = { tenantId: DEFAULT_TENANT_ID, canWriteReports: true },
+  ) {
+    const tenantId = scope.tenantId || DEFAULT_TENANT_ID;
     switch (name) {
-      case "list_groups": return this.listGroups();
-      case "list_sources": return this.listSources(input);
-      case "search_articles": return this.searchArticles(input);
-      case "get_article": return this.getArticle(requireString(input, "articleId"));
-      case "list_reports": return this.listReports(input);
-      case "get_report": return this.reports.getReport(requireString(input, "reportId"));
-      case "create_report": return this.createReport(input, model);
-      case "update_report": return this.updateReport(input);
+      case "list_groups": return this.listGroups(tenantId);
+      case "list_sources": return this.listSources(tenantId, input);
+      case "search_articles": return this.searchArticles(tenantId, input);
+      case "get_article": return this.getArticle(tenantId, requireString(input, "articleId"));
+      case "list_reports": return this.listReports(tenantId, input);
+      case "get_report": return this.reports.getReport(tenantId, requireString(input, "reportId"));
+      case "create_report": return this.createReport(tenantId, input, model, scope);
+      case "update_report": return this.updateReport(tenantId, input, scope);
       default: throw new Error(`未知工具：${name}`);
     }
   }
 
-  private async listGroups() {
+  private async listGroups(tenantId: string) {
     const result = await this.db.query(
-      `SELECT g.id,g.name,g.description,g.color,count(s.id)::int AS source_count
-       FROM source_groups g LEFT JOIN sources s
-         ON s.group_id=g.id
+      `SELECT g.id, g.name, g.description, g.color, count(ts.id)::int AS source_count
+       FROM source_groups g
+       LEFT JOIN tenant_sources ts ON ts.group_id = g.id AND ts.tenant_id = $1
+       WHERE g.tenant_id = $1
        GROUP BY g.id ORDER BY g.name`,
+      [tenantId],
     );
     return { groups: result.rows };
   }
 
-  private async listSources(input: ToolInput) {
+  private async listSources(tenantId: string, input: ToolInput) {
     const groupIds = stringArray(input.groupIds, 50);
     const name = optionalString(input.name);
-    const values: unknown[] = [];
-    const where: string[] = [];
+    const values: unknown[] = [tenantId];
+    const where: string[] = ["ts.tenant_id = $1"];
     if (groupIds.length) {
       values.push(groupIds);
-      where.push(`s.group_id=ANY($${values.length}::varchar[])`);
+      where.push(`ts.group_id=ANY($${values.length}::varchar[])`);
     }
     if (name) {
       values.push(`%${name}%`);
-      where.push(`s.name ILIKE $${values.length}`);
+      where.push(`COALESCE(NULLIF(ts.alias_name, ''), s.name) ILIKE $${values.length}`);
     }
     const result = await this.db.query(
-      `SELECT s.id,s.name,s.group_id,g.name AS group_name,s.enabled,
-              (SELECT count(*)::int FROM documents d WHERE d.source_id=s.id) AS article_count
-       FROM sources s LEFT JOIN source_groups g ON g.id=s.group_id
-       ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY s.enabled DESC,s.name LIMIT 100`,
+      `SELECT s.id,
+              COALESCE(NULLIF(ts.alias_name, ''), s.name) AS name,
+              ts.group_id,
+              g.name AS group_name,
+              ts.enabled,
+              (SELECT count(*)::int FROM documents d
+               WHERE d.source_id = s.id
+                 AND (d.owner_tenant_id = $1 OR d.owner_tenant_id IS NULL)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM tenant_document_exclusions ex
+                   WHERE ex.tenant_id = $1 AND ex.document_id = d.id
+                 )) AS article_count
+       FROM tenant_sources ts
+       JOIN sources s ON s.id = ts.source_id
+       LEFT JOIN source_groups g ON g.id = ts.group_id AND g.tenant_id = $1
+       WHERE ${where.join(" AND ")}
+       ORDER BY ts.enabled DESC, COALESCE(NULLIF(ts.alias_name, ''), s.name) LIMIT 100`,
       values,
     );
     return { sources: result.rows };
   }
 
-  private async searchArticles(input: ToolInput) {
+  private async searchArticles(tenantId: string, input: ToolInput) {
     const groupIds = stringArray(input.groupIds, 50);
     const sourceIds = stringArray(input.sourceIds, 100);
     const publishedAfter = optionalIsoDate(input.publishedAfter, "publishedAfter");
@@ -103,10 +130,14 @@ export class AgentToolsService {
     const keyword = optionalString(input.keyword);
     const rawLimit = typeof input.limit === "number" ? input.limit : 20;
     const limit = Math.min(Math.max(Math.trunc(rawLimit), 1), 30);
-    const values: unknown[] = [];
-    const where: string[] = ["d.status='ready'"];
+    const values: unknown[] = [tenantId];
+    const where: string[] = [
+      "d.status='ready'",
+      "(d.owner_tenant_id = $1 OR (d.owner_tenant_id IS NULL AND ts.id IS NOT NULL))",
+      "NOT EXISTS (SELECT 1 FROM tenant_document_exclusions ex WHERE ex.tenant_id = $1 AND ex.document_id = d.id)",
+    ];
     const add = (value: unknown) => { values.push(value); return `$${values.length}`; };
-    if (groupIds.length) where.push(`s.group_id=ANY(${add(groupIds)}::varchar[])`);
+    if (groupIds.length) where.push(`ts.group_id=ANY(${add(groupIds)}::varchar[])`);
     if (sourceIds.length) where.push(`d.source_id=ANY(${add(sourceIds)}::varchar[])`);
     if (publishedAfter) where.push(`d.published_at>=${add(publishedAfter)}`);
     if (publishedBefore) where.push(`d.published_at<=${add(publishedBefore)}`);
@@ -116,58 +147,79 @@ export class AgentToolsService {
     }
     const limitParameter = add(limit);
     const result = await this.db.query(
-      `SELECT d.id,d.title,d.author,d.canonical_url,d.published_at,s.id AS source_id,
-              s.name AS source_name,g.id AS group_id,g.name AS group_name,
-              COALESCE(NULLIF(d.summary,''),left(d.content_markdown,2600)) AS content
-       FROM documents d JOIN sources s ON s.id=d.source_id
-       LEFT JOIN source_groups g ON g.id=s.group_id
+      `SELECT d.id, d.title, d.author, d.canonical_url, d.published_at, s.id AS source_id,
+              COALESCE(NULLIF(ts.alias_name, ''), s.name) AS source_name,
+              g.id AS group_id, g.name AS group_name,
+              COALESCE(NULLIF(d.summary,''), left(d.content_markdown, 2600)) AS content
+       FROM documents d
+       JOIN sources s ON s.id = d.source_id
+       LEFT JOIN tenant_sources ts ON ts.tenant_id = $1 AND ts.source_id = d.source_id
+       LEFT JOIN source_groups g ON g.id = ts.group_id AND g.tenant_id = $1
        WHERE ${where.join(" AND ")}
-       ORDER BY d.published_at DESC NULLS LAST,d.first_seen_at DESC
+       ORDER BY d.published_at DESC NULLS LAST, d.first_seen_at DESC
        LIMIT ${limitParameter}`,
       values,
     );
     return { count: result.rows.length, articles: result.rows };
   }
 
-  private async getArticle(articleId: string) {
+  private async getArticle(tenantId: string, articleId: string) {
     const result = await this.db.query(
-      `SELECT d.id,d.title,d.author,d.canonical_url,d.published_at,s.name AS source_name,
-              g.name AS group_name,left(d.content_markdown,20000) AS content_markdown
-       FROM documents d JOIN sources s ON s.id=d.source_id
-       LEFT JOIN source_groups g ON g.id=s.group_id WHERE d.id=$1`,
-      [articleId],
+      `SELECT d.id, d.title, d.author, d.canonical_url, d.published_at,
+              COALESCE(NULLIF(ts.alias_name, ''), s.name) AS source_name,
+              g.name AS group_name, left(d.content_markdown, 20000) AS content_markdown
+       FROM documents d
+       JOIN sources s ON s.id = d.source_id
+       LEFT JOIN tenant_sources ts ON ts.tenant_id = $1 AND ts.source_id = d.source_id
+       LEFT JOIN source_groups g ON g.id = ts.group_id AND g.tenant_id = $1
+       WHERE d.id = $2
+         AND (d.owner_tenant_id = $1 OR (d.owner_tenant_id IS NULL AND ts.id IS NOT NULL))
+         AND NOT EXISTS (
+           SELECT 1 FROM tenant_document_exclusions ex
+           WHERE ex.tenant_id = $1 AND ex.document_id = d.id
+         )`,
+      [tenantId, articleId],
     );
     if (!result.rowCount) throw new Error("文章不存在");
     return result.rows[0];
   }
 
-  private async listReports(input: ToolInput) {
+  private async listReports(tenantId: string, input: ToolInput) {
     const rawLimit = typeof input.limit === "number" ? input.limit : 10;
-    const result = await this.reports.listReports(Math.min(Math.max(Math.trunc(rawLimit), 1), 20));
-    return { reports: result.items.map((item) => ({
-      id: item.id,
-      title: item.title,
-      report_type: item.report_type,
-      status: item.status,
-      updated_at: item.updated_at,
-      created_at: item.created_at,
-    })) };
+    const result = await this.reports.listReports(tenantId, Math.min(Math.max(Math.trunc(rawLimit), 1), 20));
+    return {
+      reports: result.items.map((item) => ({
+        id: item.id,
+        title: item.title,
+        report_type: item.report_type,
+        status: item.status,
+        updated_at: item.updated_at,
+        created_at: item.created_at,
+      })),
+    };
   }
 
-  private createReport(input: ToolInput, model: string) {
+  private createReport(tenantId: string, input: ToolInput, model: string, scope: AgentToolScope) {
+    if (scope.canWriteReports === false) {
+      throw new Error("当前工作空间角色无权创建报告，仅支持情报检索与问答");
+    }
     const reportType = requireString(input, "reportType") as ReportType;
     if (!(REPORT_TYPES as readonly string[]).includes(reportType)) throw new Error("不支持的报告类型");
-    return this.reports.createAgentReport({
+    return this.reports.createAgentReport(tenantId, {
       title: requireString(input, "title"),
       reportType,
       contentMarkdown: requireString(input, "contentMarkdown", 200000),
       documentIds: stringArray(input.documentIds, 100),
       model,
+      createdByUserId: scope.userId,
     });
   }
 
-  private updateReport(input: ToolInput) {
-    return this.reports.updateReport(requireString(input, "reportId"), {
+  private updateReport(tenantId: string, input: ToolInput, scope: AgentToolScope) {
+    if (scope.canWriteReports === false) {
+      throw new Error("当前工作空间角色无权编辑报告，仅支持情报检索与问答");
+    }
+    return this.reports.updateReport(tenantId, requireString(input, "reportId"), {
       title: optionalString(input.title),
       contentMarkdown: requireString(input, "contentMarkdown", 200000),
       editInstruction: optionalString(input.editInstruction),
@@ -181,11 +233,14 @@ function tool(
   properties: Record<string, unknown>,
   required: string[] = [],
 ): LlmToolDefinition {
-  return { type: "function", function: {
-    name,
-    description,
-    parameters: { type: "object", properties, required, additionalProperties: false },
-  } };
+  return {
+    type: "function",
+    function: {
+      name,
+      description,
+      parameters: { type: "object", properties, required, additionalProperties: false },
+    },
+  };
 }
 
 function requireString(input: ToolInput, key: string, maxLength = 12000) {

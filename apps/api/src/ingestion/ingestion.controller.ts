@@ -1,4 +1,5 @@
 import { BadGatewayException, Body, Controller, Param, Post, Query } from "@nestjs/common";
+import { CurrentTenantId, RequirePermissions } from "../auth/auth.decorators";
 import { ProviderError } from "../providers/provider.types";
 import { SyncHistoryDto } from "./ingestion.dto";
 import { IngestionService } from "./ingestion.service";
@@ -7,8 +8,14 @@ import { IngestionService } from "./ingestion.service";
 export class IngestionController {
   constructor(private readonly ingestion: IngestionService) {}
 
+  @RequirePermissions("sources:write")
   @Post(":id/sync")
-  async sync(@Param("id") id: string, @Query("refresh") refresh?: string) {
+  async sync(
+    @CurrentTenantId() tenantId: string,
+    @Param("id") id: string,
+    @Query("refresh") refresh?: string,
+  ) {
+    await this.ingestion.assertTenantHasSource(tenantId, id);
     try {
       return await this.ingestion.syncSource(id, refresh !== "false");
     } catch (error) {
@@ -17,8 +24,14 @@ export class IngestionController {
     }
   }
 
+  @RequirePermissions("sources:write")
   @Post(":id/history-sync")
-  async syncHistory(@Param("id") id: string, @Body() dto: SyncHistoryDto) {
+  async syncHistory(
+    @CurrentTenantId() tenantId: string,
+    @Param("id") id: string,
+    @Body() dto: SyncHistoryDto,
+  ) {
+    await this.ingestion.assertTenantHasSource(tenantId, id);
     try {
       return await this.ingestion.syncHistory(id, dto.range);
     } catch (error) {

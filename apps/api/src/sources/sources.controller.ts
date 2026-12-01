@@ -10,6 +10,8 @@ import {
   Post,
   Query,
 } from "@nestjs/common";
+import { CurrentTenantId, CurrentUser, RequirePermissions } from "../auth/auth.decorators";
+import { PublicUser } from "../auth/auth.types";
 import { ProviderError } from "../providers/provider.types";
 import {
   CreateGroupDto,
@@ -24,58 +26,89 @@ import { SourcesService } from "./sources.service";
 export class SourcesController {
   constructor(private readonly sources: SourcesService) {}
 
+  @RequirePermissions("sources:read")
   @Get("groups")
-  listGroups() {
-    return this.sources.listGroups();
+  listGroups(@CurrentTenantId() tenantId: string) {
+    return this.sources.listGroups(tenantId);
   }
 
+  @RequirePermissions("sources:write")
   @Post("groups")
-  createGroup(@Body() dto: CreateGroupDto) {
-    return this.sources.createGroup(dto);
+  createGroup(@CurrentTenantId() tenantId: string, @Body() dto: CreateGroupDto) {
+    return this.sources.createGroup(tenantId, dto);
   }
 
+  @RequirePermissions("sources:write")
   @Patch("groups/:id")
-  updateGroup(@Param("id") id: string, @Body() dto: UpdateGroupDto) {
-    return this.sources.updateGroup(id, dto);
+  updateGroup(
+    @CurrentTenantId() tenantId: string,
+    @Param("id") id: string,
+    @Body() dto: UpdateGroupDto,
+  ) {
+    return this.sources.updateGroup(tenantId, id, dto);
   }
 
+  @RequirePermissions("sources:write")
   @Delete("groups/:id")
-  deleteGroup(@Param("id") id: string) {
-    return this.sources.deleteGroup(id);
+  deleteGroup(@CurrentTenantId() tenantId: string, @Param("id") id: string) {
+    return this.sources.deleteGroup(tenantId, id);
   }
 
+  @RequirePermissions("sources:read")
   @Get("sources")
-  listSources(@Query("group_id") groupId?: string) {
-    return this.sources.listSources(groupId);
+  listSources(
+    @CurrentTenantId() tenantId: string,
+    @Query("group_id") groupId?: string,
+  ) {
+    return this.sources.listSources(tenantId, groupId);
   }
 
+  @RequirePermissions("sources:write")
   @Post("sources/mp2rss")
-  async createMp2RssSource(@Body() dto: CreateMp2RssSourceDto) {
+  async createMp2RssSource(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Body() dto: CreateMp2RssSourceDto,
+  ) {
     try {
-      return await this.sources.createMp2RssSource(dto);
+      return await this.sources.createMp2RssSource(tenantId, dto, actor?.id);
     } catch (error) {
       throw mapProviderHttpError(error);
     }
   }
 
+  @RequirePermissions("sources:write")
   @Post("sources/mp2rss/sync-subscriptions")
-  async syncMp2RssSubscriptions(@Body() dto: SyncMp2RssSubscriptionsDto) {
+  async syncMp2RssSubscriptions(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Body() dto: SyncMp2RssSubscriptionsDto,
+  ) {
     try {
-      return await this.sources.syncMp2RssSubscriptions(dto);
+      return await this.sources.syncMp2RssSubscriptions(tenantId, dto, actor?.id);
     } catch (error) {
       throw mapProviderHttpError(error);
     }
   }
 
+  @RequirePermissions("sources:write")
   @Patch("sources/:id")
-  updateSource(@Param("id") id: string, @Body() dto: UpdateSourceDto) {
-    return this.sources.updateSource(id, dto);
+  updateSource(
+    @CurrentTenantId() tenantId: string,
+    @Param("id") id: string,
+    @Body() dto: UpdateSourceDto,
+  ) {
+    return this.sources.updateSource(tenantId, id, dto);
   }
 
+  @RequirePermissions("sources:write")
   @Delete("sources/:id")
-  async deleteSource(@Param("id") id: string) {
+  async deleteSource(
+    @CurrentTenantId() tenantId: string,
+    @Param("id") id: string,
+  ) {
     try {
-      return await this.sources.deleteSource(id);
+      return await this.sources.deleteSource(tenantId, id);
     } catch (error) {
       throw mapProviderHttpError(error);
     }

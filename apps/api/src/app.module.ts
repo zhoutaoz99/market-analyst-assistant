@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { APP_GUARD } from "@nestjs/core";
 import { ScheduleModule } from "@nestjs/schedule";
 import { AgentModule } from "./agent/agent.module";
+import { AuditModule } from "./auth/audit.module";
 import { RolesGuard, SessionAuthGuard } from "./auth/auth.guards";
 import { AuthModule } from "./auth/auth.module";
 import { DashboardModule } from "./dashboard/dashboard.module";
@@ -13,12 +14,16 @@ import { ProvidersModule } from "./providers/providers.module";
 import { ReportsModule } from "./reports/reports.module";
 import { SettingsModule } from "./settings/settings.module";
 import { SourcesModule } from "./sources/sources.module";
+import { PermissionsGuard, TenantContextGuard } from "./tenants/tenants.guards";
+import { TenantsModule } from "./tenants/tenants.module";
 
 @Module({
   imports: [
     ScheduleModule.forRoot(),
     DataModule,
+    AuditModule,
     SettingsModule,
+    TenantsModule,
     AuthModule,
     ProvidersModule,
     SourcesModule,
@@ -32,6 +37,8 @@ import { SourcesModule } from "./sources/sources.module";
   providers: [
     { provide: APP_GUARD, useClass: SessionAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
+    { provide: APP_GUARD, useClass: TenantContextGuard },
+    { provide: APP_GUARD, useClass: PermissionsGuard },
   ],
 })
 export class AppModule {}

@@ -5,11 +5,13 @@ import {
   Injectable,
   Logger,
   OnModuleInit,
+  Optional,
   UnauthorizedException,
 } from "@nestjs/common";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import { SettingsService } from "../settings/settings.service";
+import { TenantsService } from "../tenants/tenants.service";
 import { AuthAuditService } from "./auth.audit.service";
 import {
   hashPassword,
@@ -41,6 +43,7 @@ interface SessionJoinedRow extends UserRow {
   session_employee_no: string | null;
   session_oidc_sub: string | null;
   session_oidc_sid: string | null;
+  session_active_tenant_id?: string | null;
   session_expires_at: Date | string;
   session_created_at: Date | string;
   session_last_seen_at: Date | string;
@@ -56,6 +59,7 @@ export class AuthService implements OnModuleInit {
     private readonly db: PostgresService,
     private readonly settings: SettingsService,
     private readonly audit: AuthAuditService,
+    @Optional() private readonly tenants?: TenantsService,
   ) {}
 
   async onModuleInit() {
@@ -122,8 +126,8 @@ export class AuthService implements OnModuleInit {
       const id = createId("usr");
       const insertRes = await client.query<UserRow>(
         `INSERT INTO users
-         (id, username, employee_no, display_name, email, role, disabled, password_hash, auth_source, last_login_at)
-         VALUES ($1, $2, $3, $4, $5, 'admin', FALSE, $6, 'local', now())
+         (id, username, employee_no, display_name, email, role, is_platform_admin, disabled, password_hash, auth_source, last_login_at)
+         VALUES ($1, $2, $3, $4, $5, 'admin', TRUE, FALSE, $6, 'local', now())
          RETURNING *`,
         [id, username, employeeNo, displayName, email, passwordHash],
       );
@@ -131,9 +135,13 @@ export class AuthService implements OnModuleInit {
     });
 
     const user = toPublicUser(created);
+    const ensured = this.tenants
+      ? await this.tenants.ensurePersonalTenantAndRedeemInvitations(user, meta)
+      : null;
     const session = await this.createSession({
       user,
       authMethod: "local",
+      activeTenantId: ensured?.activeTenantId ?? user.defaultTenantId,
       meta,
     });
     await this.audit.record({
@@ -217,13 +225,18 @@ export class AuthService implements OnModuleInit {
       [row.id],
     );
     const user = toPublicUser(updated.rows[0] ?? row);
+    const ensured = this.tenants
+      ? await this.tenants.ensurePersonalTenantAndRedeemInvitations(user, meta)
+      : null;
     const session = await this.createSession({
       user,
       authMethod: "local",
+      activeTenantId: ensured?.activeTenantId ?? user.defaultTenantId,
       meta,
     });
     await this.audit.record({
       eventType: "login.local.success",
+      tenantId: ensured?.activeTenantId ?? null,
       userId: user.id,
       employeeNo: user.employeeNo,
       meta,
@@ -238,6 +251,7 @@ export class AuthService implements OnModuleInit {
     oidcSub?: string | null;
     oidcSid?: string | null;
     idToken?: string | null;
+    activeTenantId?: string | null;
     meta?: RequestMeta;
   }) {
     const oidc = await this.settings.get("oidc");
@@ -251,8 +265,8 @@ export class AuthService implements OnModuleInit {
 
     await this.db.query(
       `INSERT INTO user_sessions
-       (id, token_hash, user_id, auth_method, employee_no, oidc_sub, oidc_sid, id_token_enc, expires_at, ip_address, user_agent)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+       (id, token_hash, user_id, auth_method, employee_no, oidc_sub, oidc_sid, id_token_enc, active_tenant_id, expires_at, ip_address, user_agent)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [
         sessionId,
         tokenHash,
@@ -262,6 +276,7 @@ export class AuthService implements OnModuleInit {
         params.oidcSub ?? null,
         params.oidcSid ?? null,
         idTokenEnc,
+        params.activeTenantId ?? params.user.defaultTenantId ?? null,
         expiresAt.toISOString(),
         params.meta?.ipAddress ?? null,
         params.meta?.userAgent ?? null,
@@ -288,6 +303,7 @@ export class AuthService implements OnModuleInit {
               s.employee_no AS session_employee_no,
               s.oidc_sub AS session_oidc_sub,
               s.oidc_sid AS session_oidc_sid,
+              s.active_tenant_id AS session_active_tenant_id,
               s.expires_at AS session_expires_at,
               s.created_at AS session_created_at,
               s.last_seen_at AS session_last_seen_at
@@ -323,6 +339,7 @@ export class AuthService implements OnModuleInit {
       employeeNo: row.session_employee_no ?? row.employee_no ?? null,
       oidcSub: row.session_oidc_sub ?? row.oidc_sub ?? null,
       oidcSid: row.session_oidc_sid ?? null,
+      activeTenantId: row.session_active_tenant_id ?? row.default_tenant_id ?? null,
       expiresAt:
         row.session_expires_at instanceof Date
           ? row.session_expires_at.toISOString()
@@ -459,8 +476,8 @@ export class AuthService implements OnModuleInit {
       const id = createId("usr");
       const res = await client.query<UserRow>(
         `INSERT INTO users
-         (id, username, employee_no, display_name, role, disabled, password_hash, auth_source)
-         VALUES ($1, $2, $3, $4, 'admin', FALSE, $5, 'local')
+         (id, username, employee_no, display_name, role, is_platform_admin, disabled, password_hash, auth_source)
+         VALUES ($1, $2, $3, $4, 'admin', TRUE, FALSE, $5, 'local')
          RETURNING *`,
         [id, username, employeeNo, displayName, passwordHash],
       );
@@ -468,6 +485,9 @@ export class AuthService implements OnModuleInit {
     });
 
     if (created) {
+      if (this.tenants) {
+        await this.tenants.ensurePersonalTenantAndRedeemInvitations(toPublicUser(created));
+      }
       this.logger.log(`Bootstrapped initial admin user "${created.username}" from environment`);
       await this.audit.record({
         eventType: "setup.admin_bootstrapped",

@@ -1,10 +1,11 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req } from "@nestjs/common";
 import { extractRequestMeta } from "./auth.crypto";
-import { CurrentUser, Roles } from "./auth.decorators";
+import { CurrentUser, Roles, SkipTenantScope } from "./auth.decorators";
 import { CreateUserDto, ResetUserPasswordDto, UpdateUserDto } from "./auth.dto";
 import { PublicUser, RequestWithAuth } from "./auth.types";
 import { UsersService } from "./users.service";
 
+@SkipTenantScope()
 @Controller("users")
 @Roles("admin")
 export class UsersController {

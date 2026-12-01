@@ -2,11 +2,13 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Interval } from "@nestjs/schedule";
 import { DateTime } from "luxon";
 import { PostgresService } from "../data/postgres.service";
+import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
 import { ReportsService } from "./reports.service";
 import { ReportType } from "./reports.types";
 
 interface ScheduleRow {
   id: string;
+  tenant_id: string | null;
   report_type: ReportType;
   group_ids: string[];
   timezone: string;
@@ -29,7 +31,11 @@ export class ReportsScheduler {
     if (process.env.REPORT_SCHEDULER_ENABLED === "false" || this.running) return;
     this.running = true;
     try {
-      const schedules = await this.db.query<ScheduleRow>("SELECT * FROM report_schedules WHERE enabled");
+      const schedules = await this.db.query<ScheduleRow>(
+        `SELECT s.* FROM report_schedules s
+         LEFT JOIN tenants t ON t.id = s.tenant_id
+         WHERE s.enabled AND (t.id IS NULL OR t.disabled = FALSE)`,
+      );
       for (const schedule of schedules.rows) {
         const now = DateTime.now().setZone(schedule.timezone);
         if (!now.isValid) {
@@ -50,6 +56,7 @@ export class ReportsScheduler {
             : `monthly:${now.toFormat("yyyy-LL")}`;
         try {
           await this.reports.generate({
+            tenantId: schedule.tenant_id || DEFAULT_TENANT_ID,
             reportType: schedule.report_type,
             groupIds: schedule.group_ids ?? [],
             scheduleId: schedule.id,

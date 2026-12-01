@@ -3,10 +3,12 @@ import { PostgresService } from "../src/data/postgres.service";
 import { Mp2RssProvider } from "../src/providers/mp2rss.provider";
 import { DEFAULT_MP2RSS_POLL_INTERVAL_SEC, SourcesService } from "../src/sources/sources.service";
 
+const TENANT_A = "tnt_alpha";
+
 describe("SourcesService", () => {
   const emptyMp2Rss = {} as Mp2RssProvider;
 
-  it("creates a new Mp2RSS source with default 30-minute interval and registers binding", async () => {
+  it("creates a new Mp2RSS source with default 30-minute interval and registers tenant binding", async () => {
     const mp2rss = {
       subscribeByArticleUrl: jest.fn().mockResolvedValue({
         mpId: 2234567,
@@ -21,8 +23,12 @@ describe("SourcesService", () => {
     const clientQuery = jest.fn(async (sql: string, _params?: unknown[]) => {
       if (sql.includes("FROM source_provider_bindings")) return { rowCount: 0, rows: [] };
       if (sql.includes("FROM sources s")) return { rowCount: 0, rows: [] };
+      if (sql.includes("SELECT id FROM tenant_sources")) return { rowCount: 0, rows: [] };
       if (sql.includes("INSERT INTO sources")) {
         return { rowCount: 1, rows: [{ id: "src_1", name: "半导体行业观察", poll_interval_sec: 1800 }] };
+      }
+      if (sql.includes("INSERT INTO tenant_sources")) {
+        return { rowCount: 1, rows: [{ id: "tsrc_1", group_id: null, enabled: true, priority: 100 }] };
       }
       return { rowCount: 1, rows: [] };
     });
@@ -31,7 +37,7 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    const result = await new SourcesService(db, mp2rss).createMp2RssSource({
+    const result = await new SourcesService(db, mp2rss).createMp2RssSource(TENANT_A, {
       articleUrl: "https://mp.weixin.qq.com/s/test-article",
     });
 
@@ -44,6 +50,10 @@ describe("SourcesService", () => {
     });
     const insertSourceCall = clientQuery.mock.calls.find(([sql]) => (sql as string).includes("INSERT INTO sources"));
     expect(insertSourceCall?.[1]).toEqual(expect.arrayContaining(["mp2rss:2234567", DEFAULT_MP2RSS_POLL_INTERVAL_SEC]));
+    expect(clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("INSERT INTO tenant_sources"),
+      expect.arrayContaining([TENANT_A, "src_1"]),
+    );
   });
 
   it("links an existing manual source with the same name instead of creating a duplicate", async () => {
@@ -58,11 +68,15 @@ describe("SourcesService", () => {
       }),
     } as unknown as Mp2RssProvider;
 
-    const clientQuery = jest.fn(async (sql: string) => {
+    const clientQuery = jest.fn(async (sql: string, _params?: unknown[]) => {
       if (sql.includes("FROM sources s")) return { rowCount: 1, rows: [{ id: "src_manual_1" }] };
       if (sql.includes("FROM source_provider_bindings")) return { rowCount: 0, rows: [] };
+      if (sql.includes("SELECT id FROM tenant_sources")) return { rowCount: 0, rows: [] };
       if (sql.includes("UPDATE sources")) {
         return { rowCount: 1, rows: [{ id: "src_manual_1", name: "晚点 LatePost", poll_interval_sec: 1800 }] };
+      }
+      if (sql.includes("INSERT INTO tenant_sources")) {
+        return { rowCount: 1, rows: [{ id: "tsrc_2", group_id: null, enabled: true, priority: 100 }] };
       }
       return { rowCount: 1, rows: [] };
     });
@@ -71,7 +85,7 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    const result = await new SourcesService(db, mp2rss).createMp2RssSource({
+    const result = await new SourcesService(db, mp2rss).createMp2RssSource(TENANT_A, {
       articleUrl: "https://mp.weixin.qq.com/s/latepost",
     });
 
@@ -84,7 +98,7 @@ describe("SourcesService", () => {
     expect(clientQuery).not.toHaveBeenCalledWith(expect.stringContaining("INSERT INTO sources"), expect.anything());
   });
 
-  it("throws conflict when adding an already-bound Mp2RSS source", async () => {
+  it("throws conflict when adding an already-subscribed source in the same tenant", async () => {
     const mp2rss = {
       subscribeByArticleUrl: jest.fn().mockResolvedValue({
         mpId: 2234567,
@@ -95,21 +109,29 @@ describe("SourcesService", () => {
         mpLastArticleAtMs: null,
       }),
     } as unknown as Mp2RssProvider;
-    const clientQuery = jest.fn().mockResolvedValueOnce({
-      rowCount: 1,
-      rows: [{ binding_id: "bind_1", source_id: "src_1" }],
+    const clientQuery = jest.fn(async (sql: string, _params?: unknown[]) => {
+      if (sql.includes("FROM source_provider_bindings")) {
+        return { rowCount: 1, rows: [{ binding_id: "bind_1", source_id: "src_1" }] };
+      }
+      if (sql.includes("UPDATE sources")) {
+        return { rowCount: 1, rows: [{ id: "src_1", name: "已存在公众号" }] };
+      }
+      if (sql.includes("SELECT id FROM tenant_sources")) {
+        return { rowCount: 1, rows: [{ id: "tsrc_existing" }] };
+      }
+      return { rowCount: 1, rows: [] };
     });
     const db = {
       transaction: jest.fn(async (callback: (client: { query: jest.Mock }) => Promise<unknown>) =>
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    await expect(new SourcesService(db, mp2rss).createMp2RssSource({
+    await expect(new SourcesService(db, mp2rss).createMp2RssSource(TENANT_A, {
       articleUrl: "https://mp.weixin.qq.com/s/dup",
     })).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it("syncs remote Mp2RSS subscriptions and counts created, linked, and updated", async () => {
+  it("syncs remote Mp2RSS subscriptions into tenant_sources and counts created, linked, and updated", async () => {
     const mp2rss = {
       listSubscriptions: jest.fn().mockResolvedValue([
         { mpId: 1, mpName: "已绑定号", mpAvatarUrl: null, createdAt: null, mpLastArticleAt: null, mpLastArticleAtMs: null },
@@ -127,7 +149,19 @@ describe("SourcesService", () => {
         if (params?.[0] === "1") return { rowCount: 1, rows: [{ binding_id: "bind_1", source_id: "src_1" }] };
         return { rowCount: 0, rows: [] };
       }
-      if (sql.includes("RETURNING *")) return { rowCount: 1, rows: [{ id: "src_x" }] };
+      if (sql.includes("SELECT id FROM tenant_sources")) {
+        if (params?.[1] === "src_1") return { rowCount: 1, rows: [{ id: "tsrc_1" }] };
+        return { rowCount: 0, rows: [] };
+      }
+      if (sql.includes("UPDATE sources") && params?.[0] === "src_1") {
+        return { rowCount: 1, rows: [{ id: "src_1" }] };
+      }
+      if (sql.includes("UPDATE sources") && params?.[0] === "src_2") {
+        return { rowCount: 1, rows: [{ id: "src_2" }] };
+      }
+      if (sql.includes("INSERT INTO sources")) {
+        return { rowCount: 1, rows: [{ id: "src_3" }] };
+      }
       return { rowCount: 1, rows: [] };
     });
     const db = {
@@ -135,7 +169,7 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    await expect(new SourcesService(db, mp2rss).syncMp2RssSubscriptions()).resolves.toEqual({
+    await expect(new SourcesService(db, mp2rss).syncMp2RssSubscriptions(TENANT_A)).resolves.toEqual({
       total: 3,
       created: 1,
       linked: 1,
@@ -143,13 +177,15 @@ describe("SourcesService", () => {
     });
   });
 
-  it("unsubscribes from Mp2RSS before deleting a bound source and its local documents", async () => {
+  it("unsubscribes from Mp2RSS only when the last subscribed tenant deletes the source (ADR-1)", async () => {
     const mp2rss = {
       unsubscribe: jest.fn().mockResolvedValue(undefined),
     } as unknown as Mp2RssProvider;
-    const clientQuery = jest.fn(async (sql: string) => {
-      if (sql.includes("SELECT id, name FROM sources")) return { rowCount: 1, rows: [{ id: "source-1", name: "测试公众号" }] };
-      if (sql.includes("SELECT count(*)")) return { rowCount: 1, rows: [{ count: "3" }] };
+    const clientQuery = jest.fn(async (sql: string, _params?: unknown[]) => {
+      if (sql.includes("SELECT id FROM tenant_sources")) return { rowCount: 1, rows: [{ id: "tsrc_1" }] };
+      if (sql.includes("FROM documents d")) return { rowCount: 1, rows: [{ count: "3" }] };
+      if (sql.includes("FROM tenant_sources WHERE source_id")) return { rowCount: 1, rows: [{ count: 0 }] };
+      if (sql.includes("FROM documents WHERE source_id")) return { rowCount: 1, rows: [{ count: 0 }] };
       return { rowCount: 1, rows: [] };
     });
     const db = {
@@ -161,7 +197,7 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    await expect(new SourcesService(db, mp2rss).deleteSource("source-1")).resolves.toEqual({
+    await expect(new SourcesService(db, mp2rss).deleteSource(TENANT_A, "source-1")).resolves.toEqual({
       deleted: true,
       id: "source-1",
       name: "测试公众号",
@@ -169,14 +205,47 @@ describe("SourcesService", () => {
       provider_deleted: true,
     });
     expect(mp2rss.unsubscribe).toHaveBeenCalledWith("2234567");
-    expect(clientQuery).toHaveBeenCalledWith("DELETE FROM sources WHERE id=$1", ["source-1"]);
+    expect(clientQuery).toHaveBeenCalledWith("DELETE FROM sources WHERE id = $1", ["source-1"]);
+  });
+
+  it("keeps global source and skips Mp2RSS unsubscribe when another tenant still subscribes", async () => {
+    const mp2rss = {
+      unsubscribe: jest.fn().mockResolvedValue(undefined),
+    } as unknown as Mp2RssProvider;
+    const clientQuery = jest.fn(async (sql: string, _params?: unknown[]) => {
+      if (sql.includes("SELECT id FROM tenant_sources")) return { rowCount: 1, rows: [{ id: "tsrc_1" }] };
+      if (sql.includes("FROM documents d")) return { rowCount: 1, rows: [{ count: "5" }] };
+      if (sql.includes("FROM tenant_sources WHERE source_id")) return { rowCount: 1, rows: [{ count: 1 }] };
+      if (sql.includes("FROM documents WHERE source_id")) return { rowCount: 1, rows: [{ count: 0 }] };
+      return { rowCount: 1, rows: [] };
+    });
+    const db = {
+      query: jest.fn().mockResolvedValue({
+        rowCount: 1,
+        rows: [{ id: "source-shared", name: "共享公众号", provider: "mp2rss", provider_source_id: "999" }],
+      }),
+      transaction: jest.fn(async (callback: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        callback({ query: clientQuery })),
+    } as unknown as PostgresService;
+
+    await expect(new SourcesService(db, mp2rss).deleteSource(TENANT_A, "source-shared")).resolves.toEqual({
+      deleted: true,
+      id: "source-shared",
+      name: "共享公众号",
+      deleted_documents: 5,
+      provider_deleted: false,
+    });
+    expect(mp2rss.unsubscribe).not.toHaveBeenCalled();
+    expect(clientQuery).not.toHaveBeenCalledWith("DELETE FROM sources WHERE id = $1", ["source-shared"]);
   });
 
   it("deletes a manual source without calling Mp2RSS unsubscribe", async () => {
     const mp2rss = { unsubscribe: jest.fn() } as unknown as Mp2RssProvider;
-    const clientQuery = jest.fn(async (sql: string) => {
-      if (sql.includes("SELECT id, name FROM sources")) return { rowCount: 1, rows: [{ id: "source-2", name: "手动号" }] };
-      if (sql.includes("SELECT count(*)")) return { rowCount: 1, rows: [{ count: "1" }] };
+    const clientQuery = jest.fn(async (sql: string, _params?: unknown[]) => {
+      if (sql.includes("SELECT id FROM tenant_sources")) return { rowCount: 1, rows: [{ id: "tsrc_2" }] };
+      if (sql.includes("FROM documents d")) return { rowCount: 1, rows: [{ count: "1" }] };
+      if (sql.includes("FROM tenant_sources WHERE source_id")) return { rowCount: 1, rows: [{ count: 0 }] };
+      if (sql.includes("FROM documents WHERE source_id")) return { rowCount: 1, rows: [{ count: 0 }] };
       return { rowCount: 1, rows: [] };
     });
     const db = {
@@ -188,7 +257,7 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    await expect(new SourcesService(db, mp2rss).deleteSource("source-2")).resolves.toEqual({
+    await expect(new SourcesService(db, mp2rss).deleteSource(TENANT_A, "source-2")).resolves.toEqual({
       deleted: true,
       id: "source-2",
       name: "手动号",
@@ -198,8 +267,8 @@ describe("SourcesService", () => {
     expect(mp2rss.unsubscribe).not.toHaveBeenCalled();
   });
 
-  it("returns not found when deleting a missing source", async () => {
+  it("returns not found when deleting a source not owned by the tenant", async () => {
     const db = { query: jest.fn().mockResolvedValue({ rowCount: 0, rows: [] }) } as unknown as PostgresService;
-    await expect(new SourcesService(db, emptyMp2Rss).deleteSource("missing")).rejects.toBeInstanceOf(NotFoundException);
+    await expect(new SourcesService(db, emptyMp2Rss).deleteSource(TENANT_A, "missing")).rejects.toBeInstanceOf(NotFoundException);
   });
 });

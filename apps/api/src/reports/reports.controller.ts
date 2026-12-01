@@ -1,5 +1,12 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from "@nestjs/common";
-import { Roles } from "../auth/auth.decorators";
+import {
+  CurrentTenantId,
+  CurrentUser,
+  RequirePermissions,
+  Roles,
+  SkipTenantScope,
+} from "../auth/auth.decorators";
+import { PublicUser } from "../auth/auth.types";
 import { LlmService } from "./llm.service";
 import {
   CreateReportScheduleDto,
@@ -13,46 +20,96 @@ import { ReportsService } from "./reports.service";
 export class ReportsController {
   constructor(private readonly reports: ReportsService, private readonly llm: LlmService) {}
 
+  @RequirePermissions("schedules:read")
   @Get("report-schedules")
-  listSchedules() { return this.reports.listSchedules(); }
+  listSchedules(@CurrentTenantId() tenantId: string) {
+    return this.reports.listSchedules(tenantId);
+  }
 
+  @RequirePermissions("schedules:write")
   @Post("report-schedules")
-  createSchedule(@Body() dto: CreateReportScheduleDto) { return this.reports.createSchedule(dto); }
+  createSchedule(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Body() dto: CreateReportScheduleDto,
+  ) {
+    return this.reports.createSchedule(tenantId, dto, actor?.id);
+  }
 
+  @RequirePermissions("schedules:write")
   @Patch("report-schedules/:id")
-  updateSchedule(@Param("id") id: string, @Body() dto: UpdateReportScheduleDto) {
-    return this.reports.updateSchedule(id, dto);
+  updateSchedule(
+    @CurrentTenantId() tenantId: string,
+    @Param("id") id: string,
+    @Body() dto: UpdateReportScheduleDto,
+  ) {
+    return this.reports.updateSchedule(tenantId, id, dto);
   }
 
+  @RequirePermissions("schedules:write")
   @Delete("report-schedules/:id")
-  deleteSchedule(@Param("id") id: string) { return this.reports.deleteSchedule(id); }
+  deleteSchedule(@CurrentTenantId() tenantId: string, @Param("id") id: string) {
+    return this.reports.deleteSchedule(tenantId, id);
+  }
 
+  @RequirePermissions("reports:read")
   @Get("reports")
-  list(@Query("limit") limit?: string) { return this.reports.listReports(Number(limit ?? 50)); }
+  list(@CurrentTenantId() tenantId: string, @Query("limit") limit?: string) {
+    return this.reports.listReports(tenantId, Number(limit ?? 50));
+  }
 
+  @RequirePermissions("reports:read")
   @Get("reports/:id")
-  get(@Param("id") id: string) { return this.reports.getReport(id); }
+  get(@CurrentTenantId() tenantId: string, @Param("id") id: string) {
+    return this.reports.getReport(tenantId, id);
+  }
 
+  @RequirePermissions("reports:write")
   @Patch("reports/:id")
-  update(@Param("id") id: string, @Body() dto: UpdateReportContentDto) {
-    return this.reports.updateReport(id, dto, "manual");
+  update(
+    @CurrentTenantId() tenantId: string,
+    @Param("id") id: string,
+    @Body() dto: UpdateReportContentDto,
+  ) {
+    return this.reports.updateReport(tenantId, id, dto, "manual");
   }
 
+  @RequirePermissions("reports:write")
   @Delete("reports/:id")
-  delete(@Param("id") id: string) { return this.reports.deleteReport(id); }
-
-  @Get("reports/:id/versions")
-  versions(@Param("id") id: string) { return this.reports.listVersions(id); }
-
-  @Post("reports/generate")
-  generate(@Body() dto: GenerateReportDto) { return this.reports.generateManual(dto); }
-
-  @Post("reports/:id/send")
-  send(@Param("id") id: string, @Body() body: { channels?: string[]; recipients?: string[] }) {
-    return this.reports.sendReport(id, body.channels, body.recipients);
+  delete(@CurrentTenantId() tenantId: string, @Param("id") id: string) {
+    return this.reports.deleteReport(tenantId, id);
   }
 
+  @RequirePermissions("reports:read")
+  @Get("reports/:id/versions")
+  versions(@CurrentTenantId() tenantId: string, @Param("id") id: string) {
+    return this.reports.listVersions(tenantId, id);
+  }
+
+  @RequirePermissions("reports:write")
+  @Post("reports/generate")
+  generate(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Body() dto: GenerateReportDto,
+  ) {
+    return this.reports.generateManual(tenantId, dto, actor?.id);
+  }
+
+  @RequirePermissions("reports:send")
+  @Post("reports/:id/send")
+  send(
+    @CurrentTenantId() tenantId: string,
+    @Param("id") id: string,
+    @Body() body: { channels?: string[]; recipients?: string[] },
+  ) {
+    return this.reports.sendReport(tenantId, id, body.channels, body.recipients);
+  }
+
+  @SkipTenantScope()
   @Roles("admin")
   @Post("settings/llm/test")
-  testLlm() { return this.llm.test(); }
+  testLlm() {
+    return this.llm.test();
+  }
 }

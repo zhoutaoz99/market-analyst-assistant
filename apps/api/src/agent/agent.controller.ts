@@ -1,6 +1,9 @@
 import { Body, Controller, Delete, Get, HttpException, Param, Patch, Post, Res } from "@nestjs/common";
-import { AgentProgressEvent, AgentService } from "./agent.service";
+import { CurrentTenant, CurrentUser, RequirePermissions } from "../auth/auth.decorators";
+import { PublicUser } from "../auth/auth.types";
+import { TenantRequestContext } from "../tenants/tenant.types";
 import { CreateAgentConversationDto, SendAgentMessageDto } from "./agent.dto";
+import { AgentActorScope, AgentProgressEvent, AgentService } from "./agent.service";
 
 interface StreamResponse {
   writableEnded: boolean;
@@ -12,67 +15,120 @@ interface StreamResponse {
   end(): unknown;
 }
 
+function toScope(tenant: TenantRequestContext, user: PublicUser): AgentActorScope {
+  return {
+    tenantId: tenant.tenantId,
+    userId: user.id,
+    canWriteReports: tenant.permissions.includes("reports:write"),
+  };
+}
+
+@RequirePermissions("agent:use")
 @Controller("agent/conversations")
 export class AgentController {
   constructor(private readonly agent: AgentService) {}
 
   @Get()
-  list() { return this.agent.listConversations(); }
+  list(@CurrentTenant() tenant: TenantRequestContext, @CurrentUser() user: PublicUser) {
+    return this.agent.listConversations(toScope(tenant, user));
+  }
 
   @Post()
-  create(@Body() dto: CreateAgentConversationDto) { return this.agent.createConversation(dto.title); }
+  create(
+    @CurrentTenant() tenant: TenantRequestContext,
+    @CurrentUser() user: PublicUser,
+    @Body() dto: CreateAgentConversationDto,
+  ) {
+    return this.agent.createConversation(toScope(tenant, user), dto.title);
+  }
 
   @Get(":id")
-  get(@Param("id") id: string) { return this.agent.getConversation(id); }
+  get(
+    @CurrentTenant() tenant: TenantRequestContext,
+    @CurrentUser() user: PublicUser,
+    @Param("id") id: string,
+  ) {
+    return this.agent.getConversation(toScope(tenant, user), id);
+  }
 
   @Delete(":id")
-  delete(@Param("id") id: string) { return this.agent.deleteConversation(id); }
+  delete(
+    @CurrentTenant() tenant: TenantRequestContext,
+    @CurrentUser() user: PublicUser,
+    @Param("id") id: string,
+  ) {
+    return this.agent.deleteConversation(toScope(tenant, user), id);
+  }
 
   @Post(":id/messages")
-  send(@Param("id") id: string, @Body() dto: SendAgentMessageDto) {
-    return this.agent.sendMessage(id, dto.content);
+  send(
+    @CurrentTenant() tenant: TenantRequestContext,
+    @CurrentUser() user: PublicUser,
+    @Param("id") id: string,
+    @Body() dto: SendAgentMessageDto,
+  ) {
+    return this.agent.sendMessage(toScope(tenant, user), id, dto.content);
   }
 
   @Post(":id/messages/stream")
   stream(
+    @CurrentTenant() tenant: TenantRequestContext,
+    @CurrentUser() user: PublicUser,
     @Param("id") id: string,
     @Body() dto: SendAgentMessageDto,
     @Res() response: StreamResponse,
   ) {
-    return streamResponse(response, (emit) => this.agent.sendMessage(id, dto.content, emit));
+    return streamResponse(response, (emit) =>
+      this.agent.sendMessage(toScope(tenant, user), id, dto.content, emit),
+    );
   }
 
   @Post(":id/messages/:messageId/retry")
-  retry(@Param("id") id: string, @Param("messageId") messageId: string) {
-    return this.agent.retryMessage(id, messageId);
+  retry(
+    @CurrentTenant() tenant: TenantRequestContext,
+    @CurrentUser() user: PublicUser,
+    @Param("id") id: string,
+    @Param("messageId") messageId: string,
+  ) {
+    return this.agent.retryMessage(toScope(tenant, user), id, messageId);
   }
 
   @Post(":id/messages/:messageId/retry/stream")
   retryStream(
+    @CurrentTenant() tenant: TenantRequestContext,
+    @CurrentUser() user: PublicUser,
     @Param("id") id: string,
     @Param("messageId") messageId: string,
     @Res() response: StreamResponse,
   ) {
-    return streamResponse(response, (emit) => this.agent.retryMessage(id, messageId, emit));
+    return streamResponse(response, (emit) =>
+      this.agent.retryMessage(toScope(tenant, user), id, messageId, emit),
+    );
   }
 
   @Patch(":id/messages/:messageId")
   edit(
+    @CurrentTenant() tenant: TenantRequestContext,
+    @CurrentUser() user: PublicUser,
     @Param("id") id: string,
     @Param("messageId") messageId: string,
     @Body() dto: SendAgentMessageDto,
   ) {
-    return this.agent.editMessage(id, messageId, dto.content);
+    return this.agent.editMessage(toScope(tenant, user), id, messageId, dto.content);
   }
 
   @Patch(":id/messages/:messageId/stream")
   editStream(
+    @CurrentTenant() tenant: TenantRequestContext,
+    @CurrentUser() user: PublicUser,
     @Param("id") id: string,
     @Param("messageId") messageId: string,
     @Body() dto: SendAgentMessageDto,
     @Res() response: StreamResponse,
   ) {
-    return streamResponse(response, (emit) => this.agent.editMessage(id, messageId, dto.content, emit));
+    return streamResponse(response, (emit) =>
+      this.agent.editMessage(toScope(tenant, user), id, messageId, dto.content, emit),
+    );
   }
 }
 
@@ -106,8 +162,10 @@ function errorMessage(error: unknown) {
   if (error instanceof HttpException) {
     const body = error.getResponse();
     if (typeof body === "string") return body;
-    const message = (body as { message?: string | string[] }).message;
-    return Array.isArray(message) ? message.join("；") : message || error.message;
+    if (body && typeof body === "object" && "message" in body) {
+      const message = (body as { message?: string | string[] }).message;
+      return Array.isArray(message) ? message.join("；") : message || error.message;
+    }
   }
   return error instanceof Error ? error.message : String(error);
 }

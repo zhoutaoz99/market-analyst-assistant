@@ -1,7 +1,8 @@
 import { Controller, Get, Post } from "@nestjs/common";
-import { Roles } from "../auth/auth.decorators";
+import { Roles, SkipTenantScope } from "../auth/auth.decorators";
 import { Mp2RssProvider } from "./mp2rss.provider";
 
+@SkipTenantScope()
 @Controller()
 export class ProvidersController {
   constructor(private readonly mp2rss: Mp2RssProvider) {}

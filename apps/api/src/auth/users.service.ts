@@ -123,8 +123,8 @@ export class UsersService {
     try {
       const res = await this.db.query<UserRow>(
         `INSERT INTO users
-         (id, username, employee_no, display_name, email, department, role, disabled, password_hash, auth_source)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $8, $9)
+         (id, username, employee_no, display_name, email, department, role, is_platform_admin, disabled, password_hash, auth_source)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, $9, $10)
          RETURNING *`,
         [
           id,
@@ -134,6 +134,7 @@ export class UsersService {
           dto.email?.trim() || null,
           dto.department?.trim() || null,
           role,
+          role === "admin",
           passwordHash,
           authSource,
         ],
@@ -198,11 +199,12 @@ export class UsersService {
              email = $4,
              department = $5,
              role = $6,
-             disabled = $7,
+             is_platform_admin = $7,
+             disabled = $8,
              updated_at = now()
          WHERE id = $1
          RETURNING *`,
-        [id, nextDisplayName, nextEmployeeNo, nextEmail, nextDepartment, nextRole, nextDisabled],
+        [id, nextDisplayName, nextEmployeeNo, nextEmail, nextDepartment, nextRole, nextRole === "admin", nextDisabled],
       );
       updated = res.rows[0];
     } catch (error) {
@@ -285,6 +287,16 @@ export class UsersService {
         throw new BadRequestException("系统至少需要保留一名启用状态的管理员");
       }
     }
+    const ownedTeamTenants = await this.db.query<{ id: string; name: string }>(
+      "SELECT id, name FROM tenants WHERE owner_user_id = $1 AND type = 'team' LIMIT 1",
+      [id],
+    );
+    if (ownedTeamTenants.rowCount) {
+      throw new BadRequestException(
+        `该用户仍是团队空间「${ownedTeamTenants.rows[0].name}」的所有者，请先转让该空间所有权或停用该账号`,
+      );
+    }
+    await this.db.query("DELETE FROM tenants WHERE owner_user_id = $1 AND type = 'personal'", [id]);
     await this.db.query("DELETE FROM users WHERE id = $1", [id]);
     await this.audit.record({
       eventType: "user.deleted",

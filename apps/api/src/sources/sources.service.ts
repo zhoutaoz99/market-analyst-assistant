@@ -1,8 +1,9 @@
-import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import { PoolClient } from "pg";
-import { PostgresService } from "../data/postgres.service";
 import { createId } from "../common/id";
+import { PostgresService } from "../data/postgres.service";
 import { Mp2RssProvider, Mp2RssSubscription } from "../providers/mp2rss.provider";
+import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
 import {
   CreateGroupDto,
   CreateMp2RssSourceDto,
@@ -20,23 +21,26 @@ export class SourcesService {
     private readonly mp2rss: Mp2RssProvider,
   ) {}
 
-  async listGroups() {
+  async listGroups(tenantId = DEFAULT_TENANT_ID) {
     const result = await this.db.query(
-      `SELECT g.*, count(s.id)::int AS source_count,
-              count(s.id) FILTER (WHERE s.enabled)::int AS enabled_source_count
-       FROM source_groups g LEFT JOIN sources s
-         ON s.group_id = g.id
+      `SELECT g.*, count(ts.id)::int AS source_count,
+              count(ts.id) FILTER (WHERE ts.enabled)::int AS enabled_source_count
+       FROM source_groups g
+       LEFT JOIN tenant_sources ts
+         ON ts.group_id = g.id AND ts.tenant_id = $1
+       WHERE g.tenant_id = $1
        GROUP BY g.id ORDER BY g.created_at`,
+      [tenantId],
     );
     return result.rows;
   }
 
-  async createGroup(dto: CreateGroupDto) {
+  async createGroup(tenantId: string, dto: CreateGroupDto) {
     try {
       const result = await this.db.query(
-        `INSERT INTO source_groups(id, name, description, color)
-         VALUES ($1, $2, $3, $4) RETURNING *`,
-        [createId("grp"), dto.name.trim(), dto.description?.trim() ?? "", dto.color ?? "#16a085"],
+        `INSERT INTO source_groups(id, tenant_id, name, description, color)
+         VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+        [createId("grp"), tenantId, dto.name.trim(), dto.description?.trim() ?? "", dto.color ?? "#16a085"],
       );
       return result.rows[0];
     } catch (error) {
@@ -45,55 +49,120 @@ export class SourcesService {
     }
   }
 
-  async updateGroup(id: string, dto: UpdateGroupDto) {
-    const result = await this.db.query(
-      `UPDATE source_groups SET name=$2, description=$3, color=$4, updated_at=now()
-       WHERE id=$1 RETURNING *`,
-      [id, dto.name.trim(), dto.description?.trim() ?? "", dto.color ?? "#16a085"],
-    );
-    if (!result.rowCount) throw new NotFoundException("分组不存在");
-    return result.rows[0];
+  async updateGroup(tenantId: string, id: string, dto: UpdateGroupDto) {
+    try {
+      const result = await this.db.query(
+        `UPDATE source_groups SET name=$3, description=$4, color=$5, updated_at=now()
+         WHERE id=$1 AND tenant_id=$2 RETURNING *`,
+        [id, tenantId, dto.name.trim(), dto.description?.trim() ?? "", dto.color ?? "#16a085"],
+      );
+      if (!result.rowCount) throw new NotFoundException("分组不存在");
+      return result.rows[0];
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") throw new ConflictException("分组名称已存在");
+      throw error;
+    }
   }
 
-  async deleteGroup(id: string) {
-    const result = await this.db.query("DELETE FROM source_groups WHERE id=$1 RETURNING id", [id]);
+  async deleteGroup(tenantId: string, id: string) {
+    const result = await this.db.query(
+      "DELETE FROM source_groups WHERE id=$1 AND tenant_id=$2 RETURNING id",
+      [id, tenantId],
+    );
     if (!result.rowCount) throw new NotFoundException("分组不存在");
     return { deleted: true };
   }
 
-  async listSources(groupId?: string) {
+  async listSources(tenantId = DEFAULT_TENANT_ID, groupId?: string) {
     const result = await this.db.query(
-      `SELECT s.*, g.name AS group_name, g.color AS group_color,
-              b.id AS binding_id, b.provider, b.provider_source_id,
+      `SELECT s.id,
+              ts.group_id,
+              s.platform,
+              COALESCE(NULLIF(ts.alias_name, ''), s.name) AS name,
+              s.canonical_key,
+              ts.enabled,
+              ts.priority,
+              s.poll_interval_sec,
+              s.next_poll_at,
+              s.last_document_at,
+              ts.created_at,
+              ts.updated_at,
+              g.name AS group_name,
+              g.color AS group_color,
+              b.id AS binding_id,
+              b.provider,
+              b.provider_source_id,
               b.provider_config->>'mp_avatar_url' AS avatar_url,
               COALESCE(b.status, 'manual') AS provider_status,
-              b.last_success_at, b.last_error_at, b.last_error,
-              (SELECT count(*)::int FROM documents d WHERE d.source_id=s.id) AS document_count
-       FROM sources s
-       LEFT JOIN source_groups g ON g.id=s.group_id
+              b.last_success_at,
+              b.last_error_at,
+              b.last_error,
+              (SELECT count(*)::int FROM documents d
+               WHERE d.source_id = s.id
+                 AND (d.owner_tenant_id = $1 OR d.owner_tenant_id IS NULL)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM tenant_document_exclusions ex
+                   WHERE ex.tenant_id = $1 AND ex.document_id = d.id
+                 )) AS document_count
+       FROM tenant_sources ts
+       JOIN sources s ON s.id = ts.source_id
+       LEFT JOIN source_groups g ON g.id = ts.group_id AND g.tenant_id = $1
        LEFT JOIN LATERAL (
-         SELECT * FROM source_provider_bindings b0 WHERE b0.source_id=s.id AND b0.enabled
+         SELECT * FROM source_provider_bindings b0 WHERE b0.source_id = s.id AND b0.enabled
          ORDER BY b0.priority LIMIT 1
        ) b ON true
-       WHERE ($1::text IS NULL OR s.group_id=$1)
-       ORDER BY s.enabled DESC, s.priority, s.name`,
-      [groupId ?? null],
+       WHERE ts.tenant_id = $1 AND ($2::text IS NULL OR ts.group_id = $2)
+       ORDER BY ts.enabled DESC, ts.priority, COALESCE(NULLIF(ts.alias_name, ''), s.name)`,
+      [tenantId, groupId ?? null],
     );
     return result.rows;
   }
 
-  async createMp2RssSource(dto: CreateMp2RssSourceDto) {
+  async createMp2RssSource(
+    tenantId: string,
+    dto: CreateMp2RssSourceDto,
+    actorUserId?: string,
+  ) {
+    if (dto.groupId) {
+      await this.assertGroupBelongsToTenant(tenantId, dto.groupId);
+    }
     const subscription = await this.mp2rss.subscribeByArticleUrl(dto.articleUrl);
     try {
       return await this.db.transaction(async (client) => {
         const upserted = await this.upsertMp2RssSubscription(client, subscription, {
-          groupId: dto.groupId || null,
           pollIntervalSec: dto.pollIntervalSec ?? DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
           priority: dto.priority ?? 100,
-          conflictIfBound: true,
         });
+        const sourceId = String(upserted.source.id);
+
+        const existingLink = await client.query<{ id: string }>(
+          "SELECT id FROM tenant_sources WHERE tenant_id = $1 AND source_id = $2",
+          [tenantId, sourceId],
+        );
+        if (existingLink.rowCount) {
+          throw new ConflictException(`公众号「${subscription.mpName}」已订阅`);
+        }
+
+        const linkRes = await client.query(
+          `INSERT INTO tenant_sources(id, tenant_id, source_id, group_id, enabled, priority, created_by_user_id)
+           VALUES ($1, $2, $3, $4, TRUE, $5, $6)
+           RETURNING *`,
+          [
+            createId("tsrc"),
+            tenantId,
+            sourceId,
+            dto.groupId || null,
+            dto.priority ?? 100,
+            actorUserId ?? null,
+          ],
+        );
+        const link = linkRes.rows[0] as Record<string, unknown>;
+
         return {
           ...upserted.source,
+          group_id: link.group_id ?? null,
+          enabled: link.enabled ?? true,
+          priority: link.priority ?? (dto.priority ?? 100),
           binding_id: upserted.bindingId,
           provider: "mp2rss",
           provider_source_id: String(subscription.mpId),
@@ -110,7 +179,14 @@ export class SourcesService {
     }
   }
 
-  async syncMp2RssSubscriptions(dto: SyncMp2RssSubscriptionsDto = {}) {
+  async syncMp2RssSubscriptions(
+    tenantId: string,
+    dto: SyncMp2RssSubscriptionsDto = {},
+    actorUserId?: string,
+  ) {
+    if (dto.groupId) {
+      await this.assertGroupBelongsToTenant(tenantId, dto.groupId);
+    }
     const subscriptions = await this.mp2rss.listSubscriptions();
     return this.db.transaction(async (client) => {
       let created = 0;
@@ -118,14 +194,34 @@ export class SourcesService {
       let updated = 0;
       for (const subscription of subscriptions) {
         const result = await this.upsertMp2RssSubscription(client, subscription, {
-          groupId: dto.groupId || null,
           pollIntervalSec: dto.pollIntervalSec ?? DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
           priority: 100,
-          conflictIfBound: false,
         });
-        if (result.action === "created") created += 1;
-        else if (result.action === "linked") linked += 1;
-        else updated += 1;
+        const sourceId = String(result.source.id);
+        const existingTenantLink = await client.query<{ id: string }>(
+          "SELECT id FROM tenant_sources WHERE tenant_id = $1 AND source_id = $2",
+          [tenantId, sourceId],
+        );
+        if (!existingTenantLink.rowCount) {
+          await client.query(
+            `INSERT INTO tenant_sources(id, tenant_id, source_id, group_id, enabled, priority, created_by_user_id)
+             VALUES ($1, $2, $3, $4, TRUE, 100, $5)
+             ON CONFLICT (tenant_id, source_id) DO NOTHING`,
+            [createId("tsrc"), tenantId, sourceId, dto.groupId || null, actorUserId ?? null],
+          );
+          if (result.action === "created") created += 1;
+          else linked += 1;
+        } else {
+          if (dto.groupId) {
+            await client.query(
+              `UPDATE tenant_sources
+               SET group_id = COALESCE(group_id, $3), updated_at = now()
+               WHERE tenant_id = $1 AND source_id = $2`,
+              [tenantId, sourceId, dto.groupId],
+            );
+          }
+          updated += 1;
+        }
       }
       return {
         total: subscriptions.length,
@@ -136,90 +232,208 @@ export class SourcesService {
     });
   }
 
-  async updateSource(id: string, dto: UpdateSourceDto) {
-    const current = await this.db.query("SELECT * FROM sources WHERE id=$1", [id]);
-    if (!current.rowCount) throw new NotFoundException("公众号不存在");
-    const source = current.rows[0] as Record<string, unknown>;
-    const result = await this.db.query(
-      `UPDATE sources SET group_id=$2, name=$3, enabled=$4, priority=$5,
-          poll_interval_sec=$6, next_poll_at=CASE WHEN $4 THEN LEAST(next_poll_at, now()) ELSE next_poll_at END,
-          updated_at=now()
-       WHERE id=$1 RETURNING *`,
-      [
-        id,
-        dto.groupId === undefined ? source.group_id : dto.groupId || null,
-        dto.name?.trim() ?? source.name,
-        dto.enabled ?? source.enabled,
-        dto.priority ?? source.priority,
-        dto.pollIntervalSec ?? source.poll_interval_sec,
-      ],
+  async updateSource(tenantId: string, id: string, dto: UpdateSourceDto) {
+    const current = await this.db.query<{
+      ts_id: string;
+      source_id: string;
+      group_id: string | null;
+      alias_name: string | null;
+      enabled: boolean;
+      priority: number;
+      global_name: string;
+      poll_interval_sec: number;
+    }>(
+      `SELECT ts.id AS ts_id, ts.source_id, ts.group_id, ts.alias_name, ts.enabled, ts.priority,
+              s.name AS global_name, s.poll_interval_sec
+       FROM tenant_sources ts
+       JOIN sources s ON s.id = ts.source_id
+       WHERE ts.tenant_id = $1 AND ts.source_id = $2`,
+      [tenantId, id],
     );
-    return result.rows[0];
+    if (!current.rowCount) throw new NotFoundException("公众号不存在");
+    const row = current.rows[0];
+
+    if (dto.groupId) {
+      await this.assertGroupBelongsToTenant(tenantId, dto.groupId);
+    }
+
+    const nextGroupId = dto.groupId === undefined ? row.group_id : dto.groupId || null;
+    const nextEnabled = dto.enabled ?? row.enabled;
+    const nextPriority = dto.priority ?? row.priority;
+    const nextAliasName =
+      dto.name === undefined
+        ? row.alias_name
+        : dto.name.trim() === row.global_name
+          ? null
+          : dto.name.trim();
+
+    await this.db.transaction(async (client) => {
+      await client.query(
+        `UPDATE tenant_sources
+         SET group_id = $3, alias_name = $4, enabled = $5, priority = $6, updated_at = now()
+         WHERE tenant_id = $1 AND source_id = $2`,
+        [tenantId, id, nextGroupId, nextAliasName, nextEnabled, nextPriority],
+      );
+
+      const nextPoll = dto.pollIntervalSec ?? row.poll_interval_sec;
+      await client.query(
+        `UPDATE sources
+         SET poll_interval_sec = $2,
+             enabled = EXISTS (SELECT 1 FROM tenant_sources ts2 WHERE ts2.source_id = $1 AND ts2.enabled = TRUE),
+             next_poll_at = CASE WHEN $3 THEN LEAST(next_poll_at, now()) ELSE next_poll_at END,
+             updated_at = now()
+         WHERE id = $1`,
+        [id, nextPoll, nextEnabled],
+      );
+    });
+
+    const refreshed = await this.listSources(tenantId);
+    return refreshed.find((item) => item.id === id) ?? { id, group_id: nextGroupId, enabled: nextEnabled };
   }
 
-  async deleteSource(id: string) {
+  async deleteSource(tenantId: string, id: string) {
     const current = await this.db.query<{
       id: string;
       name: string;
       provider: string | null;
       provider_source_id: string | null;
     }>(
-      `SELECT s.id, s.name, b.provider, b.provider_source_id
-       FROM sources s
+      `SELECT s.id,
+              COALESCE(NULLIF(ts.alias_name, ''), s.name) AS name,
+              b.provider,
+              b.provider_source_id
+       FROM tenant_sources ts
+       JOIN sources s ON s.id = ts.source_id
        LEFT JOIN LATERAL (
          SELECT provider, provider_source_id
          FROM source_provider_bindings b0
-         WHERE b0.source_id=s.id AND b0.enabled
+         WHERE b0.source_id = s.id AND b0.enabled
          ORDER BY b0.priority LIMIT 1
        ) b ON true
-       WHERE s.id=$1`,
-      [id],
+       WHERE ts.tenant_id = $1 AND ts.source_id = $2`,
+      [tenantId, id],
     );
     if (!current.rowCount) throw new NotFoundException("公众号不存在");
 
     const binding = current.rows[0];
-    let providerDeleted: boolean | null = null;
-    if (binding.provider === "mp2rss" && binding.provider_source_id) {
-      await this.mp2rss.unsubscribe(binding.provider_source_id);
-      providerDeleted = true;
-    }
 
-    const deleted = await this.db.transaction(async (client) => {
-      const source = await client.query<{ id: string; name: string }>(
-        "SELECT id, name FROM sources WHERE id=$1 FOR UPDATE",
-        [id],
+    const txResult = await this.db.transaction(async (client) => {
+      const link = await client.query<{ id: string }>(
+        "SELECT id FROM tenant_sources WHERE tenant_id = $1 AND source_id = $2 FOR UPDATE",
+        [tenantId, id],
       );
-      if (!source.rowCount) throw new NotFoundException("公众号不存在");
+      if (!link.rowCount) throw new NotFoundException("公众号不存在");
 
-      const documents = await client.query<{ count: string }>(
-        "SELECT count(*)::text AS count FROM documents WHERE source_id=$1",
-        [id],
+      const visibleDocs = await client.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM documents d
+         WHERE d.source_id = $2
+           AND (d.owner_tenant_id = $1 OR d.owner_tenant_id IS NULL)
+           AND NOT EXISTS (
+             SELECT 1 FROM tenant_document_exclusions ex
+             WHERE ex.tenant_id = $1 AND ex.document_id = d.id
+           )`,
+        [tenantId, id],
+      );
+
+      // Remove tenant subscription and tenant-owned documents/exclusions
+      await client.query(
+        "DELETE FROM tenant_sources WHERE tenant_id = $1 AND source_id = $2",
+        [tenantId, id],
       );
       await client.query(
         `DELETE FROM outbox_events
-         WHERE aggregate_id IN (SELECT id FROM documents WHERE source_id=$1)`,
+         WHERE aggregate_id IN (SELECT id FROM documents WHERE source_id = $2 AND owner_tenant_id = $1)`,
+        [tenantId, id],
+      );
+      await client.query(
+        "DELETE FROM documents WHERE source_id = $2 AND owner_tenant_id = $1",
+        [tenantId, id],
+      );
+      await client.query(
+        `DELETE FROM tenant_document_exclusions
+         WHERE tenant_id = $1 AND document_id IN (SELECT id FROM documents WHERE source_id = $2)`,
+        [tenantId, id],
+      );
+
+      // Check whether any other tenant still references this global source (ADR-1)
+      const remainingTenants = await client.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM tenant_sources WHERE source_id = $1",
         [id],
       );
-      await client.query("DELETE FROM sources WHERE id=$1", [id]);
+      const remainingPrivateDocs = await client.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM documents WHERE source_id = $1 AND owner_tenant_id IS NOT NULL",
+        [id],
+      );
+      const shouldCleanupGlobal =
+        (remainingTenants.rows[0]?.count ?? 0) === 0 &&
+        (remainingPrivateDocs.rows[0]?.count ?? 0) === 0;
+
+      if (!shouldCleanupGlobal) {
+        await client.query(
+          `UPDATE sources
+           SET enabled = EXISTS (SELECT 1 FROM tenant_sources ts2 WHERE ts2.source_id = $1 AND ts2.enabled = TRUE),
+               updated_at = now()
+           WHERE id = $1`,
+          [id],
+        );
+      }
 
       return {
-        deleted: true,
-        id,
-        name: source.rows[0].name,
-        deleted_documents: Number(documents.rows[0]?.count ?? 0),
+        shouldCleanupGlobal,
+        deletedDocuments: Number(visibleDocs.rows[0]?.count ?? 0),
       };
     });
-    return { ...deleted, provider_deleted: providerDeleted };
+
+    let providerDeleted: boolean | null = false;
+    if (txResult.shouldCleanupGlobal) {
+      if (binding.provider === "mp2rss" && binding.provider_source_id) {
+        await this.mp2rss.unsubscribe(binding.provider_source_id);
+        providerDeleted = true;
+      } else {
+        providerDeleted = null;
+      }
+      await this.db.transaction(async (client) => {
+        // Re-check before removing global source to guard against concurrent re-subscribe
+        const recheck = await client.query<{ count: number }>(
+          "SELECT count(*)::int AS count FROM tenant_sources WHERE source_id = $1",
+          [id],
+        );
+        if ((recheck.rows[0]?.count ?? 0) === 0) {
+          await client.query(
+            `DELETE FROM outbox_events
+             WHERE aggregate_id IN (SELECT id FROM documents WHERE source_id = $1)`,
+            [id],
+          );
+          await client.query("DELETE FROM sources WHERE id = $1", [id]);
+        }
+      });
+    }
+
+    return {
+      deleted: true,
+      id,
+      name: binding.name,
+      deleted_documents: txResult.deletedDocuments,
+      provider_deleted: providerDeleted,
+    };
+  }
+
+  private async assertGroupBelongsToTenant(tenantId: string, groupId: string) {
+    const res = await this.db.query<{ id: string }>(
+      "SELECT id FROM source_groups WHERE id = $1 AND tenant_id = $2",
+      [groupId, tenantId],
+    );
+    if (!res.rowCount) {
+      throw new BadRequestException("所选分组不存在或不属于当前工作空间");
+    }
   }
 
   private async upsertMp2RssSubscription(
     client: PoolClient,
     subscription: Mp2RssSubscription,
     options: {
-      groupId: string | null;
       pollIntervalSec: number;
       priority: number;
-      conflictIfBound: boolean;
     },
   ) {
     const providerSourceId = String(subscription.mpId);
@@ -241,97 +455,110 @@ export class SourcesService {
     );
 
     if (existingBinding.rowCount) {
-      if (options.conflictIfBound) {
-        throw new ConflictException(`公众号「${subscription.mpName}」已订阅`);
-      }
       const { binding_id: bindingId, source_id: sourceId } = existingBinding.rows[0];
       const updatedSource = await client.query(
         `UPDATE sources
          SET name=$2,
-             group_id=COALESCE(group_id, $3),
+             enabled=TRUE,
              updated_at=now()
          WHERE id=$1
          RETURNING *`,
-        [sourceId, subscription.mpName, options.groupId],
+        [sourceId, subscription.mpName],
       );
       await client.query(
         `UPDATE source_provider_bindings
          SET enabled=true,
              provider_config=provider_config || $2::jsonb,
+             status=CASE WHEN status='degraded' THEN 'active' ELSE status END,
              updated_at=now()
          WHERE id=$1`,
         [bindingId, configPatch],
       );
-      return { action: "updated" as const, source: updatedSource.rows[0], bindingId };
+      return {
+        action: "updated" as const,
+        source: updatedSource.rows[0] as Record<string, unknown>,
+        bindingId,
+      };
     }
 
-    const manualMatch = await client.query<{ id: string }>(
+    const existingManualSource = await client.query<{ id: string }>(
       `SELECT s.id
        FROM sources s
-       WHERE s.platform='wechat_mp' AND lower(s.name)=lower($1)
+       WHERE s.platform='wechat_mp'
+         AND lower(s.name)=lower($1)
          AND NOT EXISTS (
            SELECT 1 FROM source_provider_bindings b
            WHERE b.source_id=s.id AND b.provider='mp2rss'
          )
-       ORDER BY s.created_at
-       LIMIT 1 FOR UPDATE`,
+       ORDER BY s.created_at ASC
+       LIMIT 1
+       FOR UPDATE`,
       [subscription.mpName],
     );
 
-    const bindingId = createId("bind");
-    if (manualMatch.rowCount) {
-      const sourceId = manualMatch.rows[0].id;
-      const linkedSource = await client.query(
+    if (existingManualSource.rowCount) {
+      const sourceId = existingManualSource.rows[0].id;
+      const bindingId = createId("bnd");
+      const updatedSource = await client.query(
         `UPDATE sources
          SET name=$2,
-             group_id=COALESCE(group_id, $3),
              enabled=true,
-             poll_interval_sec=$4,
-             next_poll_at=now(),
+             poll_interval_sec=$3,
+             next_poll_at=LEAST(next_poll_at, now()),
              updated_at=now()
          WHERE id=$1
          RETURNING *`,
-        [sourceId, subscription.mpName, options.groupId, options.pollIntervalSec],
+        [sourceId, subscription.mpName, options.pollIntervalSec],
       );
       await client.query(
         `INSERT INTO source_provider_bindings(
-           id, source_id, provider, provider_source_id, priority, status, provider_config
-         ) VALUES($1,$2,'mp2rss',$3,10,'active',$4::jsonb)`,
+           id, source_id, provider, provider_source_id, priority, enabled, status, provider_config
+         ) VALUES($1,$2,'mp2rss',$3,100,true,'active',$4::jsonb)`,
         [bindingId, sourceId, providerSourceId, configPatch],
       );
       await client.query(
-        `INSERT INTO ingestion_cursors(binding_id, cursor_type)
-         VALUES($1,'published_at')
+        `INSERT INTO ingestion_cursors(binding_id, cursor_type, cursor_value)
+         VALUES($1,'mp2rss_page','{}'::jsonb)
          ON CONFLICT(binding_id) DO NOTHING`,
         [bindingId],
       );
-      return { action: "linked" as const, source: linkedSource.rows[0], bindingId };
+      return {
+        action: "linked" as const,
+        source: updatedSource.rows[0] as Record<string, unknown>,
+        bindingId,
+      };
     }
 
     const sourceId = createId("src");
-    const createdSource = await client.query(
+    const bindingId = createId("bnd");
+    const insertedSource = await client.query(
       `INSERT INTO sources(
-         id, group_id, platform, name, canonical_key, priority, poll_interval_sec, next_poll_at
-       ) VALUES($1,$2,'wechat_mp',$3,$4,$5,$6,now()) RETURNING *`,
+         id, platform, name, canonical_key, enabled, priority, poll_interval_sec, next_poll_at
+       ) VALUES($1,'wechat_mp',$2,$3,true,$4,$5,now())
+       RETURNING *`,
       [
         sourceId,
-        options.groupId,
         subscription.mpName,
-        `mp2rss:${subscription.mpId}`,
+        `mp2rss:${providerSourceId}`,
         options.priority,
         options.pollIntervalSec,
       ],
     );
     await client.query(
       `INSERT INTO source_provider_bindings(
-         id, source_id, provider, provider_source_id, priority, status, provider_config
-       ) VALUES($1,$2,'mp2rss',$3,10,'active',$4::jsonb)`,
+         id, source_id, provider, provider_source_id, priority, enabled, status, provider_config
+       ) VALUES($1,$2,'mp2rss',$3,100,true,'active',$4::jsonb)`,
       [bindingId, sourceId, providerSourceId, configPatch],
     );
     await client.query(
-      `INSERT INTO ingestion_cursors(binding_id, cursor_type) VALUES($1,'published_at')`,
+      `INSERT INTO ingestion_cursors(binding_id, cursor_type, cursor_value)
+       VALUES($1,'mp2rss_page','{}'::jsonb)`,
       [bindingId],
     );
-    return { action: "created" as const, source: createdSource.rows[0], bindingId };
+    return {
+      action: "created" as const,
+      source: insertedSource.rows[0] as Record<string, unknown>,
+      bindingId,
+    };
   }
 }

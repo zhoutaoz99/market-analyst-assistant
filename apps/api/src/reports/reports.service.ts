@@ -1,9 +1,10 @@
-import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { DateTime } from "luxon";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import { DocumentsService } from "../documents/documents.service";
 import { SettingsService } from "../settings/settings.service";
+import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
 import { DeliveryService } from "./delivery.service";
 import { LlmService } from "./llm.service";
 import {
@@ -15,6 +16,8 @@ import {
 import { REPORT_PERIOD_UNITS, REPORT_TYPE_LABELS, ReportType } from "./reports.types";
 
 interface GenerateOptions {
+  tenantId: string;
+  createdByUserId?: string | null;
   reportType: ReportType;
   groupIds: string[];
   scheduleId?: string;
@@ -38,33 +41,65 @@ export class ReportsService {
     private readonly settings: SettingsService,
   ) {}
 
-  async listSchedules() {
-    return (await this.db.query("SELECT * FROM report_schedules ORDER BY created_at")).rows;
+  async listSchedules(tenantId = DEFAULT_TENANT_ID) {
+    return (
+      await this.db.query(
+        "SELECT * FROM report_schedules WHERE tenant_id = $1 ORDER BY created_at",
+        [tenantId],
+      )
+    ).rows;
   }
 
-  async createSchedule(dto: CreateReportScheduleDto) {
+  async createSchedule(tenantId: string, dto: CreateReportScheduleDto, createdByUserId?: string) {
+    if (dto.groupIds?.length) {
+      await this.assertGroupsBelongToTenant(tenantId, dto.groupIds);
+    }
     const result = await this.db.query(
-      `INSERT INTO report_schedules(id,name,report_type,group_ids,timezone,send_time,week_day,month_day,channels,recipients,enabled)
-       VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11) RETURNING *`,
+      `INSERT INTO report_schedules(
+         id, tenant_id, created_by_user_id, name, report_type, group_ids, timezone,
+         send_time, week_day, month_day, channels, recipients, enabled
+       )
+       VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13) RETURNING *`,
       [
-        createId("sch"), dto.name.trim(), dto.reportType, JSON.stringify(dto.groupIds ?? []),
-        dto.timezone ?? "Asia/Shanghai", dto.sendTime, dto.weekDay ?? 5,
-        dto.monthDay ?? 31, JSON.stringify(dto.channels), JSON.stringify(dto.recipients ?? []),
+        createId("sch"),
+        tenantId,
+        createdByUserId ?? null,
+        dto.name.trim(),
+        dto.reportType,
+        JSON.stringify(dto.groupIds ?? []),
+        dto.timezone ?? "Asia/Shanghai",
+        dto.sendTime,
+        dto.weekDay ?? 5,
+        dto.monthDay ?? 31,
+        JSON.stringify(dto.channels),
+        JSON.stringify(dto.recipients ?? []),
         dto.enabled ?? true,
       ],
     );
     return result.rows[0];
   }
 
-  async updateSchedule(id: string, dto: UpdateReportScheduleDto) {
+  async updateSchedule(tenantId: string, id: string, dto: UpdateReportScheduleDto) {
+    if (dto.groupIds?.length) {
+      await this.assertGroupsBelongToTenant(tenantId, dto.groupIds);
+    }
     const result = await this.db.query(
-      `UPDATE report_schedules SET name=$2,report_type=$3,group_ids=$4::jsonb,timezone=$5,send_time=$6,
-         week_day=$7,month_day=$8,channels=$9::jsonb,recipients=$10::jsonb,enabled=$11,updated_at=now()
-       WHERE id=$1 RETURNING *`,
+      `UPDATE report_schedules
+       SET name=$3, report_type=$4, group_ids=$5::jsonb, timezone=$6, send_time=$7,
+           week_day=$8, month_day=$9, channels=$10::jsonb, recipients=$11::jsonb, enabled=$12, updated_at=now()
+       WHERE id=$1 AND tenant_id=$2 RETURNING *`,
       [
-        id, dto.name.trim(), dto.reportType, JSON.stringify(dto.groupIds ?? []),
-        dto.timezone ?? "Asia/Shanghai", dto.sendTime, dto.weekDay ?? 5,
-        dto.monthDay ?? 31, JSON.stringify(dto.channels), JSON.stringify(dto.recipients ?? []),
+        id,
+        tenantId,
+        dto.name.trim(),
+        dto.reportType,
+        JSON.stringify(dto.groupIds ?? []),
+        dto.timezone ?? "Asia/Shanghai",
+        dto.sendTime,
+        dto.weekDay ?? 5,
+        dto.monthDay ?? 31,
+        JSON.stringify(dto.channels),
+        JSON.stringify(dto.recipients ?? []),
         dto.enabled ?? true,
       ],
     );
@@ -72,49 +107,60 @@ export class ReportsService {
     return result.rows[0];
   }
 
-  async deleteSchedule(id: string) {
-    const result = await this.db.query("DELETE FROM report_schedules WHERE id=$1 RETURNING id", [id]);
+  async deleteSchedule(tenantId: string, id: string) {
+    const result = await this.db.query(
+      "DELETE FROM report_schedules WHERE id=$1 AND tenant_id=$2 RETURNING id",
+      [id, tenantId],
+    );
     if (!result.rowCount) throw new NotFoundException("报告计划不存在");
     return { deleted: true };
   }
 
-  async listReports(limit = 50) {
+  async listReports(tenantId = DEFAULT_TENANT_ID, limit = 50) {
     const result = await this.db.query(
-      `SELECT r.*,s.name AS schedule_name,
+      `SELECT r.*, s.name AS schedule_name,
          COALESCE((SELECT json_agg(d ORDER BY d.created_at) FROM report_deliveries d WHERE d.report_id=r.id),'[]') AS deliveries
-       FROM reports r LEFT JOIN report_schedules s ON s.id=r.schedule_id
-       ORDER BY r.created_at DESC LIMIT $1`,
-      [Math.min(Math.max(limit, 1), 200)],
+       FROM reports r
+       LEFT JOIN report_schedules s ON s.id=r.schedule_id AND s.tenant_id=r.tenant_id
+       WHERE r.tenant_id = $1
+       ORDER BY r.created_at DESC LIMIT $2`,
+      [tenantId, Math.min(Math.max(limit, 1), 200)],
     );
     return { items: result.rows };
   }
 
-  async getReport(id: string) {
+  async getReport(tenantId: string, id: string) {
     const result = await this.db.query(
-      `SELECT r.*,COALESCE((SELECT json_agg(d ORDER BY d.created_at) FROM report_deliveries d WHERE d.report_id=r.id),'[]') AS deliveries
-       FROM reports r WHERE r.id=$1`,
-      [id],
+      `SELECT r.*,
+         COALESCE((SELECT json_agg(d ORDER BY d.created_at) FROM report_deliveries d WHERE d.report_id=r.id),'[]') AS deliveries
+       FROM reports r
+       WHERE r.id=$1 AND r.tenant_id=$2`,
+      [id, tenantId],
     );
     if (!result.rowCount) throw new NotFoundException("报告不存在");
     return result.rows[0];
   }
 
-  async deleteReport(id: string) {
+  async deleteReport(tenantId: string, id: string) {
     const result = await this.db.query<{ id: string; title: string }>(
-      "DELETE FROM reports WHERE id=$1 RETURNING id,title",
-      [id],
+      "DELETE FROM reports WHERE id=$1 AND tenant_id=$2 RETURNING id,title",
+      [id, tenantId],
     );
     if (!result.rowCount) throw new NotFoundException("报告不存在");
     return { deleted: true, ...result.rows[0] };
   }
 
-  async createAgentReport(input: {
-    title: string;
-    reportType: ReportType;
-    contentMarkdown: string;
-    documentIds?: string[];
-    model?: string;
-  }) {
+  async createAgentReport(
+    tenantId: string,
+    input: {
+      title: string;
+      reportType: ReportType;
+      contentMarkdown: string;
+      documentIds?: string[];
+      model?: string;
+      createdByUserId?: string | null;
+    },
+  ) {
     const title = input.title.trim().slice(0, 300);
     const content = input.contentMarkdown.trim();
     if (!title || !content) throw new ConflictException("报告标题和正文不能为空");
@@ -124,8 +170,15 @@ export class ReportsService {
     if (documentIds.length) {
       const counts = await this.db.query<{ document_count: number; source_count: number }>(
         `SELECT count(d.id)::int AS document_count, count(DISTINCT d.source_id)::int AS source_count
-         FROM documents d WHERE d.id=ANY($1::varchar[])`,
-        [documentIds],
+         FROM documents d
+         LEFT JOIN tenant_sources ts ON ts.tenant_id = $1 AND ts.source_id = d.source_id
+         WHERE d.id = ANY($2::varchar[])
+           AND (d.owner_tenant_id = $1 OR (d.owner_tenant_id IS NULL AND ts.id IS NOT NULL))
+           AND NOT EXISTS (
+             SELECT 1 FROM tenant_document_exclusions ex
+             WHERE ex.tenant_id = $1 AND ex.document_id = d.id
+           )`,
+        [tenantId, documentIds],
       );
       documentCount = Number(counts.rows[0]?.document_count ?? 0);
       sourceCount = Number(counts.rows[0]?.source_count ?? 0);
@@ -133,11 +186,21 @@ export class ReportsService {
     const reportId = createId("rpt");
     await this.db.transaction(async (client) => {
       await client.query(
-        `INSERT INTO reports(id,report_type,period_key,title,content_markdown,source_count,
+        `INSERT INTO reports(id,tenant_id,created_by_user_id,report_type,period_key,title,content_markdown,source_count,
            document_count,status,model,generated_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,'generated',$8,now())`,
-        [reportId, input.reportType, `agent:${new Date().toISOString()}:${reportId}`, title,
-          content, sourceCount, documentCount, input.model ?? null],
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'generated',$10,now())`,
+        [
+          reportId,
+          tenantId,
+          input.createdByUserId ?? null,
+          input.reportType,
+          `agent:${new Date().toISOString()}:${reportId}`,
+          title,
+          content,
+          sourceCount,
+          documentCount,
+          input.model ?? null,
+        ],
       );
       await client.query(
         `INSERT INTO report_versions(id,report_id,version,title,content_markdown,edit_source)
@@ -145,10 +208,11 @@ export class ReportsService {
         [createId("rv"), reportId, title, content],
       );
     });
-    return this.getReport(reportId);
+    return this.getReport(tenantId, reportId);
   }
 
   async updateReport(
+    tenantId: string,
     id: string,
     dto: UpdateReportContentDto,
     editSource: "manual" | "agent" = "manual",
@@ -157,8 +221,8 @@ export class ReportsService {
     if (!content) throw new ConflictException("报告正文不能为空");
     await this.db.transaction(async (client) => {
       const current = await client.query<{ title: string; content_markdown: string }>(
-        "SELECT title,content_markdown FROM reports WHERE id=$1 FOR UPDATE",
-        [id],
+        "SELECT title,content_markdown FROM reports WHERE id=$1 AND tenant_id=$2 FOR UPDATE",
+        [id, tenantId],
       );
       if (!current.rowCount) throw new NotFoundException("报告不存在");
       const nextTitle = dto.title?.trim().slice(0, 300) || current.rows[0].title;
@@ -180,20 +244,19 @@ export class ReportsService {
         `INSERT INTO report_versions(
            id,report_id,version,title,content_markdown,edit_source,edit_instruction
          ) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-        [createId("rv"), id, savedVersion, nextTitle, content, editSource,
-          dto.editInstruction?.trim() || null],
+        [createId("rv"), id, savedVersion, nextTitle, content, editSource, dto.editInstruction?.trim() || null],
       );
       await client.query(
-        `UPDATE reports SET title=$2,content_markdown=$3,status='generated',error=NULL,
-           updated_at=now() WHERE id=$1`,
-        [id, nextTitle, content],
+        `UPDATE reports SET title=$3,content_markdown=$4,status='generated',error=NULL,
+           updated_at=now() WHERE id=$1 AND tenant_id=$2`,
+        [id, tenantId, nextTitle, content],
       );
     });
-    return this.getReport(id);
+    return this.getReport(tenantId, id);
   }
 
-  async listVersions(id: string) {
-    await this.getReport(id);
+  async listVersions(tenantId: string, id: string) {
+    await this.getReport(tenantId, id);
     const result = await this.db.query(
       `SELECT id,report_id,version,title,content_markdown,edit_source,edit_instruction,created_at
        FROM report_versions WHERE report_id=$1 ORDER BY version DESC`,
@@ -202,8 +265,10 @@ export class ReportsService {
     return { items: result.rows };
   }
 
-  generateManual(dto: GenerateReportDto) {
+  generateManual(tenantId: string, dto: GenerateReportDto, createdByUserId?: string) {
     return this.generate({
+      tenantId,
+      createdByUserId,
       reportType: dto.reportType,
       groupIds: dto.groupIds ?? [],
       send: dto.send,
@@ -225,16 +290,17 @@ export class ReportsService {
   }
 
   private async generateReport(options: GenerateOptions) {
+    const tenantId = options.tenantId || DEFAULT_TENANT_ID;
     const zone = options.timezone ?? "Asia/Shanghai";
     const now = DateTime.now().setZone(zone);
     const start = now.startOf(REPORT_PERIOD_UNITS[options.reportType]);
     const periodKey = options.periodKey ?? `manual:${options.reportType}:${now.toFormat("yyyy-LL-dd-HHmmss")}`;
     if (options.scheduleId) {
       const exists = await this.db.query<{ id: string }>(
-        "SELECT id FROM reports WHERE schedule_id=$1 AND period_key=$2",
-        [options.scheduleId, periodKey],
+        "SELECT id FROM reports WHERE schedule_id=$1 AND period_key=$2 AND tenant_id=$3",
+        [options.scheduleId, periodKey, tenantId],
       );
-      if (exists.rowCount) return this.getReport(exists.rows[0].id);
+      if (exists.rowCount) return this.getReport(tenantId, exists.rows[0].id);
     }
 
     const reportId = createId("rpt");
@@ -252,6 +318,7 @@ export class ReportsService {
     let failure: string | null = null;
     try {
       const documents = await this.documents.listForReport(
+        tenantId,
         start.toUTC().toISO()!,
         options.groupIds,
         llmConfig.maxDocuments,
@@ -280,30 +347,52 @@ export class ReportsService {
 
     try {
       await this.db.query(
-        `INSERT INTO reports(id,schedule_id,report_type,period_key,title,content_markdown,source_count,
+        `INSERT INTO reports(id,tenant_id,created_by_user_id,schedule_id,report_type,period_key,title,content_markdown,source_count,
            document_count,status,model,error,generated_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::varchar(24),$10,$11,
-           CASE WHEN $9::text='generated' THEN now() ELSE NULL END)`,
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::varchar(24),$12,$13,
+           CASE WHEN $11::text='generated' THEN now() ELSE NULL END)`,
         [
-          reportId, options.scheduleId ?? null, options.reportType, periodKey, title, content,
-          sourceCount, documentCount, status, model, failure,
+          reportId,
+          tenantId,
+          options.createdByUserId ?? null,
+          options.scheduleId ?? null,
+          options.reportType,
+          periodKey,
+          title,
+          content,
+          sourceCount,
+          documentCount,
+          status,
+          model,
+          failure,
         ],
       );
     } catch (error) {
       if ((error as { code?: string }).code === "23505") throw new ConflictException("该周期报告已生成");
       throw error;
     }
-    let report = await this.getReport(reportId);
+    let report = await this.getReport(tenantId, reportId);
     if (options.send && status === "generated") {
-      await this.delivery.deliver(report as never, options.channels ?? [], options.recipients ?? []);
-      report = await this.getReport(reportId);
+      await this.delivery.deliver(report as never, options.channels ?? [], options.recipients ?? [], tenantId);
+      report = await this.getReport(tenantId, reportId);
     }
     return report;
   }
 
-  async sendReport(id: string, channels?: string[], recipients?: string[]) {
-    const report = await this.getReport(id) as Record<string, unknown>;
+  async sendReport(tenantId: string, id: string, channels?: string[], recipients?: string[]) {
+    const report = await this.getReport(tenantId, id) as Record<string, unknown>;
     if (report.status === "failed") throw new ConflictException("失败的报告不能发送，请先重新生成");
-    return this.delivery.deliver(report as never, channels ?? ["email"], recipients ?? []);
+    return this.delivery.deliver(report as never, channels ?? ["email"], recipients ?? [], tenantId);
+  }
+
+  private async assertGroupsBelongToTenant(tenantId: string, groupIds: string[]) {
+    const unique = [...new Set(groupIds)];
+    const res = await this.db.query<{ count: number }>(
+      "SELECT count(*)::int AS count FROM source_groups WHERE tenant_id = $1 AND id = ANY($2::varchar[])",
+      [tenantId, unique],
+    );
+    if ((res.rows[0]?.count ?? 0) !== unique.length) {
+      throw new BadRequestException("包含不存在或不属于当前工作空间的分组");
+    }
   }
 }

@@ -6,6 +6,8 @@ import { ReportsScheduler } from "../src/reports/reports.scheduler";
 import { ReportsService } from "../src/reports/reports.service";
 import { SettingsService } from "../src/settings/settings.service";
 
+const TENANT_A = "tnt_alpha";
+
 describe("monthly reports", () => {
   const originalSchedulerEnabled = process.env.REPORT_SCHEDULER_ENABLED;
 
@@ -21,11 +23,11 @@ describe("monthly reports", () => {
     jest.restoreAllMocks();
   });
 
-  it("generates a manual monthly report from the start of the current month", async () => {
+  it("generates a manual monthly report scoped to the tenant", async () => {
     jest.setSystemTime(new Date("2026-08-21T02:30:00.000Z"));
     const dbQuery = jest.fn(async (sql: string, _params: unknown[] = []) => {
       if (sql.includes("SELECT r.*")) {
-        return { rowCount: 1, rows: [{ id: "report-1", report_type: "monthly", status: "generated" }] };
+        return { rowCount: 1, rows: [{ id: "report-1", tenant_id: TENANT_A, report_type: "monthly", status: "generated" }] };
       }
       return { rowCount: 1, rows: [] };
     });
@@ -53,9 +55,10 @@ describe("monthly reports", () => {
       settings,
     );
 
-    await service.generateManual({ reportType: "monthly" });
+    await service.generateManual(TENANT_A, { reportType: "monthly" }, "usr_1");
 
     expect(documents.listForReport).toHaveBeenCalledWith(
+      TENANT_A,
       "2026-07-31T16:00:00.000Z",
       [],
       40,
@@ -66,16 +69,18 @@ describe("monthly reports", () => {
     );
     const insertCall = dbQuery.mock.calls.find(([sql]) => sql.includes("INSERT INTO reports"));
     expect(insertCall?.[1]).toEqual(expect.arrayContaining([
+      TENANT_A,
       "monthly",
       "2026年08月 市场情报月报",
       "# 月报",
     ]));
   });
 
-  it("runs a day-31 monthly schedule on the last day of a shorter month", async () => {
+  it("runs a day-31 monthly schedule on the last day of a shorter month with schedule tenantId", async () => {
     jest.setSystemTime(new Date("2026-02-28T18:01:00.000Z"));
     const schedule = {
       id: "schedule-1",
+      tenant_id: TENANT_A,
       report_type: "monthly",
       group_ids: ["group-1"],
       timezone: "UTC",
@@ -86,7 +91,7 @@ describe("monthly reports", () => {
       recipients: ["analyst@example.com"],
     };
     const db = {
-      query: jest.fn(async (sql: string) => sql.includes("SELECT * FROM report_schedules")
+      query: jest.fn(async (sql: string) => sql.includes("FROM report_schedules")
         ? { rowCount: 1, rows: [schedule] }
         : { rowCount: 1, rows: [] }),
     } as unknown as PostgresService;
@@ -98,6 +103,7 @@ describe("monthly reports", () => {
     await scheduler.tick();
 
     expect(reports.generate).toHaveBeenCalledWith({
+      tenantId: TENANT_A,
       reportType: "monthly",
       groupIds: ["group-1"],
       scheduleId: "schedule-1",

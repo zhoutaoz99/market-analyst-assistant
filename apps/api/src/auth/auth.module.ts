@@ -1,6 +1,6 @@
 import { Module } from "@nestjs/common";
 import { SettingsModule } from "../settings/settings.module";
-import { AuthAuditService } from "./auth.audit.service";
+import { TenantsModule } from "../tenants/tenants.module";
 import { AuthController } from "./auth.controller";
 import { RolesGuard, SessionAuthGuard } from "./auth.guards";
 import { AuthRateLimiter } from "./auth.rate-limiter";
@@ -11,10 +11,9 @@ import { UsersController } from "./users.controller";
 import { UsersService } from "./users.service";
 
 @Module({
-  imports: [SettingsModule],
+  imports: [SettingsModule, TenantsModule],
   controllers: [AuthController, UsersController, OidcSettingsController],
   providers: [
-    AuthAuditService,
     AuthRateLimiter,
     AuthService,
     OidcService,
@@ -22,6 +21,6 @@ import { UsersService } from "./users.service";
     SessionAuthGuard,
     RolesGuard,
   ],
-  exports: [AuthService, OidcService, AuthAuditService, SessionAuthGuard, RolesGuard],
+  exports: [AuthService, OidcService, SessionAuthGuard, RolesGuard],
 })
 export class AuthModule {}

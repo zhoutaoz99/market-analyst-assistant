@@ -5,12 +5,19 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Optional,
   Post,
   Query,
   Req,
   Res,
 } from "@nestjs/common";
 import { SettingsService } from "../settings/settings.service";
+import {
+  PERMISSION_DEFINITIONS,
+  ROLE_DEFAULT_PERMISSIONS,
+  TENANT_HEADER_NAME,
+} from "../tenants/tenant.types";
+import { TenantsService } from "../tenants/tenants.service";
 import { AuthAuditService } from "./auth.audit.service";
 import {
   extractRequestMeta,
@@ -21,7 +28,7 @@ import {
   SESSION_COOKIE_NAME,
   shouldUseSecureCookie,
 } from "./auth.crypto";
-import { CurrentAuth, Public, Roles } from "./auth.decorators";
+import { CurrentAuth, Public, Roles, SkipTenantScope } from "./auth.decorators";
 import { ChangeOwnPasswordDto, LocalLoginDto, LogoutDto, SetupAdminDto } from "./auth.dto";
 import { AuthRateLimiter } from "./auth.rate-limiter";
 import { AuthService } from "./auth.service";
@@ -35,6 +42,7 @@ interface ExpressLikeResponse {
   redirect(status: number, url: string): void;
 }
 
+@SkipTenantScope()
 @Controller("auth")
 export class AuthController {
   constructor(
@@ -43,6 +51,7 @@ export class AuthController {
     private readonly settings: SettingsService,
     private readonly audit: AuthAuditService,
     private readonly rateLimiter: AuthRateLimiter,
+    @Optional() private readonly tenants?: TenantsService,
   ) {}
 
   @Public()
@@ -121,6 +130,7 @@ export class AuthController {
   @Get("me")
   async me(
     @CurrentAuth() auth: AuthenticatedSession,
+    @Req() req: RequestWithAuth,
     @Res({ passthrough: true }) res: ExpressLikeResponse,
   ) {
     setNoStoreHeaders(res);
@@ -128,15 +138,53 @@ export class AuthController {
       this.auth.getPublicStatus(),
       this.settings.get("oidc"),
     ]);
+
+    let currentTenant = null;
+    let membership = null;
+    let permissions: string[] = [];
+    let tenants: Awaited<ReturnType<TenantsService["listUserTenants"]>> = [];
+
+    if (this.tenants) {
+      const headerTenantId = firstHeaderValue(req.headers[TENANT_HEADER_NAME]).trim() || null;
+      let ctx = null;
+      if (headerTenantId) {
+        try {
+          ctx = await this.tenants.resolveTenantContext(auth.user.id, headerTenantId, auth.activeTenantId);
+        } catch {
+          ctx = null;
+        }
+      }
+      if (!ctx) {
+        ctx = await this.tenants.resolveTenantContext(auth.user.id, null, auth.activeTenantId);
+      }
+      if (!ctx) {
+        const ensured = await this.tenants.ensurePersonalTenantAndRedeemInvitations(auth.user);
+        ctx = await this.tenants.resolveTenantContext(auth.user.id, null, ensured.activeTenantId);
+      }
+      tenants = await this.tenants.listUserTenants(auth.user.id);
+      if (ctx) {
+        currentTenant = ctx.tenant;
+        membership = ctx.membership;
+        permissions = ctx.permissions;
+      }
+    }
+
     return {
       user: auth.user,
       session: {
         id: auth.sessionId,
         authMethod: auth.authMethod,
         employeeNo: auth.employeeNo,
+        activeTenantId: currentTenant?.id ?? auth.activeTenantId,
         expiresAt: auth.expiresAt,
         createdAt: auth.createdAt,
       },
+      currentTenant,
+      membership,
+      permissions,
+      tenants,
+      permissionDefinitions: PERMISSION_DEFINITIONS,
+      roleDefaults: ROLE_DEFAULT_PERMISSIONS,
       capabilities: {
         oidcEnabled: status.oidc.enabled,
         localLoginEnabled: status.localLoginEnabled,

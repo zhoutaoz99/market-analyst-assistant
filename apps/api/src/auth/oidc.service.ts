@@ -1,10 +1,11 @@
-import { BadRequestException, Injectable, Logger } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger, Optional } from "@nestjs/common";
 import { createLocalJWKSet, decodeProtectedHeader, errors as joseErrors, JSONWebKeySet, jwtVerify } from "jose";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import { UpdateOidcSettingsDto } from "../settings/settings.dto";
 import { DEFAULT_OIDC_BUTTON_LABEL, DEFAULT_OIDC_SCOPES, SettingsService } from "../settings/settings.service";
 import { OidcSettings, OidcTokenAuthMethod } from "../settings/settings.types";
+import { TenantsService } from "../tenants/tenants.service";
 import { AuthAuditService } from "./auth.audit.service";
 import {
   generatePkcePair,
@@ -189,6 +190,7 @@ export class OidcService {
     private readonly settings: SettingsService,
     private readonly auth: AuthService,
     private readonly audit: AuthAuditService,
+    @Optional() private readonly tenants?: TenantsService,
   ) {}
 
   clearCaches() {
@@ -469,6 +471,11 @@ export class OidcService {
     // 6. Map account strictly by uppercase employee_no (never by email/name/preferred_username)
     const user = await this.resolveOrProvisionUser(claims, config, params.meta);
 
+    // 6.5 Ensure personal tenant exists and redeem any pending employee_no invitations
+    const ensured = this.tenants
+      ? await this.tenants.ensurePersonalTenantAndRedeemInvitations(user, params.meta)
+      : null;
+
     // 7. Create downstream local session (storing encrypted id_token for global logout hint)
     const session = await this.auth.createSession({
       user,
@@ -476,11 +483,13 @@ export class OidcService {
       oidcSub: claims.sub,
       oidcSid: claims.sid,
       idToken: tokenPayload.id_token,
+      activeTenantId: ensured?.activeTenantId ?? user.defaultTenantId,
       meta: params.meta,
     });
 
     await this.audit.record({
       eventType: "login.oidc.success",
+      tenantId: ensured?.activeTenantId ?? null,
       userId: user.id,
       employeeNo: user.employeeNo,
       oidcSub: claims.sub,
@@ -770,8 +779,8 @@ export class OidcService {
       const created = await this.db.query<UserRow>(
         `INSERT INTO users
          (id, username, employee_no, display_name, email, department, department_id, leader,
-          role, disabled, oidc_sub, auth_source, last_login_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, $10, 'wec_work', now())
+          role, is_platform_admin, disabled, oidc_sub, auth_source, last_login_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, FALSE, $11, 'wec_work', now())
          RETURNING *`,
         [
           id,
@@ -783,6 +792,7 @@ export class OidcService {
           claims.departmentId,
           claims.leader,
           role,
+          role === "admin",
           claims.sub,
         ],
       );

@@ -6,6 +6,8 @@ import { LlmService } from "../src/reports/llm.service";
 import { ReportsService } from "../src/reports/reports.service";
 import { SettingsService } from "../src/settings/settings.service";
 
+const TENANT_A = "tnt_alpha";
+
 function createService(query: jest.Mock) {
   return new ReportsService(
     { query } as unknown as PostgresService,
@@ -19,28 +21,28 @@ function createService(query: jest.Mock) {
 describe("report deletion", () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it("deletes a report and returns its identity", async () => {
+  it("deletes a tenant report and returns its identity", async () => {
     const query = jest.fn().mockResolvedValue({
       rowCount: 1,
       rows: [{ id: "report-1", title: "市场周报" }],
     });
     const service = createService(query);
 
-    await expect(service.deleteReport("report-1")).resolves.toEqual({
+    await expect(service.deleteReport(TENANT_A, "report-1")).resolves.toEqual({
       deleted: true,
       id: "report-1",
       title: "市场周报",
     });
     expect(query).toHaveBeenCalledWith(
-      "DELETE FROM reports WHERE id=$1 RETURNING id,title",
-      ["report-1"],
+      "DELETE FROM reports WHERE id=$1 AND tenant_id=$2 RETURNING id,title",
+      ["report-1", TENANT_A],
     );
   });
 
-  it("returns not found when deleting a missing report", async () => {
+  it("returns not found when deleting a missing or cross-tenant report", async () => {
     const query = jest.fn().mockResolvedValue({ rowCount: 0, rows: [] });
     const service = createService(query);
 
-    await expect(service.deleteReport("missing")).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.deleteReport(TENANT_A, "missing")).rejects.toBeInstanceOf(NotFoundException);
   });
 });

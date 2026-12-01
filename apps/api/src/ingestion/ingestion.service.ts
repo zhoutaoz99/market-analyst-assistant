@@ -68,6 +68,16 @@ export class IngestionService implements OnApplicationBootstrap {
     }
   }
 
+  async assertTenantHasSource(tenantId: string, sourceId: string) {
+    const res = await this.db.query<{ id: string }>(
+      "SELECT id FROM tenant_sources WHERE tenant_id = $1 AND source_id = $2",
+      [tenantId, sourceId],
+    );
+    if (!res.rowCount) {
+      throw new NotFoundException("公众号不存在");
+    }
+  }
+
   async syncSource(sourceId: string, refresh = true, onProgress?: IngestionProgressHandler) {
     return this.runSync(sourceId, refresh, undefined, onProgress);
   }
@@ -265,7 +275,7 @@ export class IngestionService implements OnApplicationBootstrap {
       summary_content_version: number | null;
     }>(
       `SELECT id, content_hash, content_version, summary_status, summary_content_version
-       FROM documents WHERE canonical_url=$1 FOR UPDATE`,
+       FROM documents WHERE canonical_url=$1 AND owner_tenant_id IS NULL FOR UPDATE`,
       [canonicalUrl],
     );
     let documentId: string;

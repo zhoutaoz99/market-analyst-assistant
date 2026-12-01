@@ -3,10 +3,11 @@ import { UpdateOidcSettingsDto } from "../settings/settings.dto";
 import { SettingsService } from "../settings/settings.service";
 import { AuthAuditService } from "./auth.audit.service";
 import { extractRequestMeta } from "./auth.crypto";
-import { CurrentUser, Roles } from "./auth.decorators";
+import { CurrentUser, Roles, SkipTenantScope } from "./auth.decorators";
 import { PublicUser, RequestWithAuth } from "./auth.types";
 import { OidcService, validateOidcSettingsUpdate } from "./oidc.service";
 
+@SkipTenantScope()
 @Controller("settings/oidc")
 @Roles("admin")
 export class OidcSettingsController {

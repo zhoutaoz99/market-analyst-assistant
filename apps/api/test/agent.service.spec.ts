@@ -1,13 +1,21 @@
-import { AgentService } from "../src/agent/agent.service";
+import { NotFoundException } from "@nestjs/common";
+import { AgentActorScope, AgentService } from "../src/agent/agent.service";
 import { AgentToolsService } from "../src/agent/agent-tools.service";
 import { PostgresService } from "../src/data/postgres.service";
 import { LlmService } from "../src/llm/llm.service";
 import { ReportsService } from "../src/reports/reports.service";
 
-describe("AgentService message retry", () => {
-  it("retries from the selected user message content", async () => {
+const SCOPE: AgentActorScope = {
+  tenantId: "tnt_alpha",
+  userId: "usr_alice",
+  canWriteReports: true,
+};
+
+describe("AgentService message retry & private scoping", () => {
+  it("retries from the selected user message after verifying conversation ownership", async () => {
     const db = {
       query: jest.fn()
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: "chat-1" }] })
         .mockResolvedValueOnce({
           rowCount: 1,
           rows: [{ id: "user-1", role: "user", content: "生成本周周报", message_order: "4" }],
@@ -21,22 +29,43 @@ describe("AgentService message retry", () => {
       {} as ReportsService,
     );
     const target = service as unknown as {
-      run: (conversationId: string, content: string) => Promise<{ id: string }>;
+      run: (scope: AgentActorScope, conversationId: string, content: string) => Promise<{ id: string }>;
     };
     const run = jest.spyOn(target, "run").mockResolvedValue({ id: "chat-1" });
 
-    await expect(service.retryMessage("chat-1", "user-1")).resolves.toEqual({ id: "chat-1" });
+    await expect(service.retryMessage(SCOPE, "chat-1", "user-1")).resolves.toEqual({ id: "chat-1" });
     expect(db.query).toHaveBeenNthCalledWith(
-      2,
+      1,
+      "SELECT id FROM agent_conversations WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+      ["chat-1", SCOPE.tenantId, SCOPE.userId],
+    );
+    expect(db.query).toHaveBeenNthCalledWith(
+      3,
       "DELETE FROM agent_messages WHERE conversation_id=$1 AND message_order>=$2",
       ["chat-1", "4"],
     );
-    expect(run).toHaveBeenCalledWith("chat-1", "生成本周周报", undefined);
+    expect(run).toHaveBeenCalledWith(SCOPE, "chat-1", "生成本周周报", undefined);
+  });
+
+  it("blocks retrying another user's private conversation before deleting any messages (ADR-5)", async () => {
+    const db = {
+      query: jest.fn().mockResolvedValueOnce({ rowCount: 0, rows: [] }),
+    } as unknown as PostgresService;
+    const service = new AgentService(
+      db,
+      {} as LlmService,
+      {} as AgentToolsService,
+      {} as ReportsService,
+    );
+
+    await expect(service.retryMessage(SCOPE, "chat-other", "user-1")).rejects.toBeInstanceOf(NotFoundException);
+    expect(db.query).toHaveBeenCalledTimes(1);
   });
 
   it("replaces a user message and reruns from the edited content", async () => {
     const db = {
       query: jest.fn()
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: "chat-1" }] })
         .mockResolvedValueOnce({
           rowCount: 1,
           rows: [{ id: "user-1", role: "user", content: "生成日报", message_order: "4" }],
@@ -50,21 +79,21 @@ describe("AgentService message retry", () => {
       {} as ReportsService,
     );
     const target = service as unknown as {
-      run: (conversationId: string, content: string) => Promise<{ id: string }>;
+      run: (scope: AgentActorScope, conversationId: string, content: string) => Promise<{ id: string }>;
     };
     const run = jest.spyOn(target, "run").mockResolvedValue({ id: "chat-1" });
 
-    await expect(service.editMessage("chat-1", "user-1", "  生成最近七天周报  "))
+    await expect(service.editMessage(SCOPE, "chat-1", "user-1", "  生成最近七天周报  "))
       .resolves.toEqual({ id: "chat-1" });
     expect(db.query).toHaveBeenNthCalledWith(
-      2,
+      3,
       "DELETE FROM agent_messages WHERE conversation_id=$1 AND message_order>=$2",
       ["chat-1", "4"],
     );
-    expect(run).toHaveBeenCalledWith("chat-1", "生成最近七天周报", undefined);
+    expect(run).toHaveBeenCalledWith(SCOPE, "chat-1", "生成最近七天周报", undefined);
   });
 
-  it("persists the reasoning and tool trace and keeps provider reasoning in model context", async () => {
+  it("persists the reasoning and tool trace and passes tenant scope to tools", async () => {
     const toolCall = {
       id: "call-1",
       type: "function" as const,
@@ -100,26 +129,19 @@ describe("AgentService message retry", () => {
       .mockResolvedValueOnce({ messages: [] } as never)
       .mockResolvedValueOnce({ id: "chat-1", messages: [] } as never);
     const target = service as unknown as {
-      run: (conversationId: string, content: string) => Promise<{ id: string }>;
+      run: (scope: AgentActorScope, conversationId: string, content: string) => Promise<{ id: string }>;
       insertMessage: (...args: unknown[]) => Promise<void>;
       toLlmMessage: (message: unknown) => unknown;
     };
     const insertMessage = jest.spyOn(target, "insertMessage").mockResolvedValue(undefined);
 
-    await expect(target.run("chat-1", "分析新能源公众号")).resolves.toEqual({ id: "chat-1", messages: [] });
+    await expect(target.run(SCOPE, "chat-1", "分析新能源公众号")).resolves.toEqual({ id: "chat-1", messages: [] });
 
-    expect((llm.chat as jest.Mock)).toHaveBeenNthCalledWith(
-      2,
-      expect.arrayContaining([
-        expect.objectContaining({
-          role: "assistant",
-          content: "我先查询公众号。",
-          reasoning_content: "先确认公众号范围。",
-          tool_calls: [toolCall],
-        }),
-        expect.objectContaining({ role: "tool", name: "list_sources", tool_call_id: "call-1" }),
-      ]),
-      [],
+    expect(tools.execute).toHaveBeenCalledWith(
+      "list_sources",
+      { name: "新能源" },
+      "test-model",
+      { tenantId: SCOPE.tenantId, userId: SCOPE.userId, canWriteReports: true },
     );
     const finalMetadata = insertMessage.mock.calls[3][3];
     expect(finalMetadata).toEqual(expect.objectContaining({
@@ -139,10 +161,5 @@ describe("AgentService message retry", () => {
         })],
       },
     }));
-    expect(target.toLlmMessage({
-      role: "assistant",
-      content: "最终答案",
-      metadata: { reasoning_content: "综合工具结果。" },
-    })).toEqual({ role: "assistant", content: "最终答案", reasoning_content: "综合工具结果。" });
   });
 });

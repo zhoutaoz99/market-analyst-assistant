@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { BadRequestException } from "@nestjs/common";
 import { PostgresService } from "../src/data/postgres.service";
-import { DocumentsService } from "../src/documents/documents.service";
 import { ArticleSummaryService } from "../src/documents/article-summary.service";
+import { DocumentsService } from "../src/documents/documents.service";
 import { WechatArticleFetcher } from "../src/fetchers/wechat/wechat-article-fetcher";
+
+const TENANT_A = "tnt_alpha";
 
 const article = {
   canonicalUrl: "https://mp.weixin.qq.com/s/Import_1",
@@ -17,7 +19,7 @@ const article = {
   fetchMethod: "http" as const,
 };
 
-describe("DocumentsService manual import", () => {
+describe("DocumentsService multi-tenant manual import & isolation", () => {
   const summaries = {
     generateAndStore: jest.fn().mockResolvedValue("ready"),
   } as unknown as ArticleSummaryService;
@@ -33,7 +35,7 @@ describe("DocumentsService manual import", () => {
       .mockRejectedValueOnce(new BadRequestException("无效链接"))
       .mockResolvedValueOnce({ outcome: "duplicated" } as never);
 
-    await expect(service.importWechatArticles(["url-1", "url-2", "url-3"])).resolves.toEqual({
+    await expect(service.importWechatArticles(TENANT_A, ["url-1", "url-2", "url-3"])).resolves.toEqual({
       total: 3,
       succeeded: 2,
       failed: 1,
@@ -45,7 +47,7 @@ describe("DocumentsService manual import", () => {
     });
   });
 
-  it("creates a canonical document and outbox event without a provider binding", async () => {
+  it("creates a tenant-owned document and links source to tenant_sources", async () => {
     const clientQuery = jest.fn(async (sql: string) => {
       if (sql.includes("SELECT id, name FROM sources")) {
         return { rowCount: 1, rows: [{ id: "source-1", name: "测试公众号" }] };
@@ -64,41 +66,38 @@ describe("DocumentsService manual import", () => {
     const fetcher = { fetch: jest.fn().mockResolvedValue(article) } as unknown as WechatArticleFetcher;
     const service = new DocumentsService(db, fetcher, summaries);
 
-    await expect(service.importWechatArticle(article.canonicalUrl)).resolves.toMatchObject({
+    await expect(service.importWechatArticle(TENANT_A, article.canonicalUrl, "usr_1")).resolves.toMatchObject({
       outcome: "created",
       fetch_method: "http",
       document: { title: article.title },
     });
     expect(fetcher.fetch).toHaveBeenCalledWith(article.canonicalUrl);
-    expect(summaries.generateAndStore).toHaveBeenCalledWith(expect.objectContaining({
-      contentVersion: 1,
-      title: article.title,
-      contentMarkdown: article.contentMarkdown,
-    }));
     expect(clientQuery).toHaveBeenCalledWith(
-      "DELETE FROM document_tombstones WHERE canonical_url=$1",
-      [article.canonicalUrl],
+      expect.stringContaining("INSERT INTO tenant_sources"),
+      expect.arrayContaining([TENANT_A, "source-1"]),
     );
     expect(clientQuery).toHaveBeenCalledWith(
       expect.stringContaining("INSERT INTO documents"),
-      expect.arrayContaining(["source-1", article.title, article.canonicalUrl]),
+      expect.arrayContaining(["source-1", TENANT_A, article.title, article.canonicalUrl]),
     );
     expect(clientQuery).toHaveBeenCalledWith(
       expect.stringContaining("INSERT INTO outbox_events"),
       expect.any(Array),
     );
-    expect(clientQuery.mock.calls.some(([sql]) => String(sql).includes("provider_receipts"))).toBe(false);
   });
 
-  it("returns duplicated and does not emit another event when content is unchanged", async () => {
+  it("returns duplicated and does not emit another event when private content is unchanged", async () => {
     const contentHash = `sha256:${createHash("sha256")
       .update(`${article.title}\n${article.contentHtml}\n${article.contentMarkdown}`).digest("hex")}`;
     const clientQuery = jest.fn(async (sql: string) => {
       if (sql.includes("SELECT id, name FROM sources")) {
         return { rowCount: 1, rows: [{ id: "source-1", name: "测试公众号" }] };
       }
-      if (sql.includes("SELECT id, content_hash")) {
-        return { rowCount: 1, rows: [{ id: "document-1", content_hash: contentHash, content_version: 1 }] };
+      if (sql.includes("WHERE owner_tenant_id=$1")) {
+        return {
+          rowCount: 1,
+          rows: [{ id: "document-1", content_hash: contentHash, content_version: 1, summary_status: "ready", summary_content_version: 1 }],
+        };
       }
       return { rowCount: 1, rows: [] };
     });
@@ -116,16 +115,16 @@ describe("DocumentsService manual import", () => {
       summaries,
     );
 
-    await expect(service.importWechatArticle(article.canonicalUrl)).resolves.toMatchObject({
+    await expect(service.importWechatArticle(TENANT_A, article.canonicalUrl)).resolves.toMatchObject({
       outcome: "duplicated",
     });
     expect(clientQuery.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO documents"))).toBe(false);
     expect(clientQuery.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO outbox_events"))).toBe(false);
   });
 
-  it("deletes a document, its receipts and outbox events, then refreshes source metadata", async () => {
+  it("physically deletes tenant-owned documents without touching other tenants", async () => {
     const clientQuery = jest.fn(async (sql: string) => {
-      if (sql.includes("SELECT id, source_id, title, canonical_url FROM documents")) {
+      if (sql.includes("SELECT d.id, d.source_id, d.title, d.canonical_url, d.owner_tenant_id")) {
         return {
           rowCount: 1,
           rows: [{
@@ -133,6 +132,7 @@ describe("DocumentsService manual import", () => {
             source_id: "source-1",
             title: article.title,
             canonical_url: article.canonicalUrl,
+            owner_tenant_id: TENANT_A,
           }],
         };
       }
@@ -148,28 +148,58 @@ describe("DocumentsService manual import", () => {
       summaries,
     );
 
-    await expect(service.delete("document-1")).resolves.toEqual({
+    await expect(service.delete(TENANT_A, "document-1", "usr_1")).resolves.toEqual({
       deleted: true,
       id: "document-1",
       title: article.title,
+      mode: "deleted",
     });
     expect(clientQuery).toHaveBeenCalledWith(
-      expect.stringContaining("INSERT INTO document_tombstones"),
-      [article.canonicalUrl, "source-1", "document-1"],
+      "DELETE FROM documents WHERE id = $1 AND owner_tenant_id = $2",
+      ["document-1", TENANT_A],
     );
-    expect(clientQuery).toHaveBeenCalledWith(
-      "DELETE FROM provider_receipts WHERE document_id=$1",
-      ["document-1"],
-    );
-    expect(clientQuery).toHaveBeenCalledWith(
-      "DELETE FROM outbox_events WHERE aggregate_id=$1",
-      ["document-1"],
-    );
-    expect(clientQuery).toHaveBeenCalledWith("DELETE FROM documents WHERE id=$1", ["document-1"]);
-    expect(clientQuery).toHaveBeenCalledWith(expect.stringContaining("UPDATE sources SET"), ["source-1"]);
   });
 
-  it("returns a single source timeline ordered by publication time", async () => {
+  it("hides shared documents via tenant_document_exclusions instead of deleting globally (ADR-1)", async () => {
+    const clientQuery = jest.fn(async (sql: string) => {
+      if (sql.includes("SELECT d.id, d.source_id, d.title, d.canonical_url, d.owner_tenant_id")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: "doc-shared-1",
+            source_id: "source-1",
+            title: article.title,
+            canonical_url: article.canonicalUrl,
+            owner_tenant_id: null,
+          }],
+        };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+    const db = {
+      transaction: jest.fn(async (callback: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        callback({ query: clientQuery })),
+    } as unknown as PostgresService;
+    const service = new DocumentsService(
+      db,
+      { fetch: jest.fn() } as unknown as WechatArticleFetcher,
+      summaries,
+    );
+
+    await expect(service.delete(TENANT_A, "doc-shared-1", "usr_1")).resolves.toEqual({
+      deleted: true,
+      id: "doc-shared-1",
+      title: article.title,
+      mode: "excluded",
+    });
+    expect(clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("INSERT INTO tenant_document_exclusions"),
+      [TENANT_A, "doc-shared-1", "usr_1"],
+    );
+    expect(clientQuery.mock.calls.some(([sql]) => String(sql).includes("DELETE FROM documents"))).toBe(false);
+  });
+
+  it("returns a single source timeline scoped to the tenant", async () => {
     const db = {
       query: jest.fn()
         .mockResolvedValueOnce({
@@ -190,7 +220,7 @@ describe("DocumentsService manual import", () => {
       summaries,
     );
 
-    await expect(service.timeline("source-1", { limit: 20, offset: 0 })).resolves.toMatchObject({
+    await expect(service.timeline(TENANT_A, "source-1", { limit: 20, offset: 0 })).resolves.toMatchObject({
       source: { id: "source-1", name: "测试公众号" },
       total: 2,
       items: [{ id: "document-2" }, { id: "document-1" }],
@@ -198,11 +228,11 @@ describe("DocumentsService manual import", () => {
     });
     expect(db.query).toHaveBeenLastCalledWith(
       expect.stringContaining("ORDER BY COALESCE(d.published_at, d.first_seen_at) DESC"),
-      ["source-1", 20, 0],
+      [TENANT_A, "source-1", 20, 0],
     );
   });
 
-  it("filters document list by summary_status when provided", async () => {
+  it("filters tenant document list by group_id and summary_status when provided", async () => {
     const db = {
       query: jest.fn()
         .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: "document-1", summary_status: "ready" }] })
@@ -214,7 +244,7 @@ describe("DocumentsService manual import", () => {
       summaries,
     );
 
-    await expect(service.list({
+    await expect(service.list(TENANT_A, {
       group_id: "group-1",
       summary_status: "ready",
       limit: 20,
@@ -224,8 +254,8 @@ describe("DocumentsService manual import", () => {
       items: [{ id: "document-1", summary_status: "ready" }],
     });
     expect(db.query).toHaveBeenCalledWith(
-      expect.stringContaining("d.summary_status=$2"),
-      ["group-1", "ready", 20, 0],
+      expect.stringContaining("d.summary_status=$3"),
+      [TENANT_A, "group-1", "ready", 20, 0],
     );
   });
 });

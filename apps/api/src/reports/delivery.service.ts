@@ -3,9 +3,11 @@ import nodemailer from "nodemailer";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import { SettingsService } from "../settings/settings.service";
+import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
 
 interface DeliverableReport {
   id: string;
+  tenant_id?: string | null;
   title: string;
   content_markdown: string;
   report_type: string;
@@ -16,15 +18,27 @@ interface DeliverableReport {
 export class DeliveryService {
   constructor(private readonly db: PostgresService, private readonly settings: SettingsService) {}
 
-  async deliver(report: DeliverableReport, channels: string[], recipients: string[]) {
+  async deliver(
+    report: DeliverableReport,
+    channels: string[],
+    recipients: string[],
+    tenantId?: string,
+  ) {
+    const resolvedTenantId = tenantId || report.tenant_id || DEFAULT_TENANT_ID;
     const results: Array<{ channel: string; recipient: string | null; status: string; error?: string }> = [];
     for (const channel of [...new Set(channels)]) {
       if (channel === "email") {
         const emails = recipients.filter((value) => value.includes("@"));
-        for (const recipient of emails) results.push(await this.deliverOne(report, "email", recipient));
-        if (!emails.length) results.push(await this.recordFailure(report.id, "email", null, "未配置邮件收件人"));
+        for (const recipient of emails) {
+          results.push(await this.deliverOne(report, "email", recipient, resolvedTenantId));
+        }
+        if (!emails.length) {
+          results.push(await this.recordFailure(report.id, "email", null, "未配置邮件收件人"));
+        }
       }
-      if (channel === "webhook") results.push(await this.deliverOne(report, "webhook", null));
+      if (channel === "webhook") {
+        results.push(await this.deliverOne(report, "webhook", null, resolvedTenantId));
+      }
     }
     const delivered = results.some((item) => item.status === "delivered");
     await this.db.query(
@@ -34,11 +48,16 @@ export class DeliveryService {
     return results;
   }
 
-  private async deliverOne(report: DeliverableReport, channel: string, recipient: string | null) {
+  private async deliverOne(
+    report: DeliverableReport,
+    channel: string,
+    recipient: string | null,
+    tenantId: string,
+  ) {
     try {
-      const config = await this.settings.get("delivery");
+      const config = await this.settings.getTenantDelivery(tenantId);
       if (channel === "email") {
-        if (!config.smtpHost || !config.mailFrom || !recipient) throw new Error("SMTP 配置不完整");
+        if (!config.smtpHost || !config.mailFrom || !recipient) throw new Error("本工作空间 SMTP 配置不完整");
         const transporter = nodemailer.createTransport({
           host: config.smtpHost,
           port: config.smtpPort,
@@ -53,7 +72,7 @@ export class DeliveryService {
           html: `<div style="font-family:system-ui;white-space:pre-wrap;line-height:1.7">${this.escapeHtml(report.content_markdown)}</div>`,
         });
       } else {
-        if (!config.webhookUrl) throw new Error("Webhook URL 未配置");
+        if (!config.webhookUrl) throw new Error("本工作空间 Webhook URL 未配置");
         const headers: Record<string, string> = { "Content-Type": "application/json" };
         if (config.webhookBearerToken) headers.Authorization = `Bearer ${config.webhookBearerToken}`;
         const response = await fetch(config.webhookUrl, {

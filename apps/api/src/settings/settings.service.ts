@@ -197,11 +197,50 @@ export class SettingsService {
     return copy;
   }
 
-  async getReadiness() {
+  async getTenantDelivery(tenantId: string): Promise<DeliverySettings> {
+    const base = defaultSetting("delivery");
+    const result = await this.db.query<{ value: { sealed?: string } }>(
+      "SELECT value FROM tenant_settings WHERE tenant_id = $1 AND key = 'delivery'",
+      [tenantId],
+    );
+    if (!result.rowCount) return base;
+    try {
+      const parsed = JSON.parse(this.decrypt(result.rows[0].value.sealed ?? "")) as Partial<DeliverySettings>;
+      return { ...base, ...parsed };
+    } catch {
+      return base;
+    }
+  }
+
+  async updateTenantDelivery(
+    tenantId: string,
+    patch: Partial<DeliverySettings>,
+    updatedByUserId?: string | null,
+  ): Promise<DeliverySettings> {
+    const current = await this.getTenantDelivery(tenantId);
+    const next: DeliverySettings = {
+      ...current,
+      ...patch,
+      smtpPassword: patch.smtpPassword || current.smtpPassword,
+      webhookUrl: patch.webhookUrl ?? current.webhookUrl,
+      webhookBearerToken: patch.webhookBearerToken || current.webhookBearerToken,
+    };
+    const sealed = this.encrypt(JSON.stringify(next));
+    await this.db.query(
+      `INSERT INTO tenant_settings(tenant_id, key, value, updated_by_user_id, updated_at)
+       VALUES ($1, 'delivery', $2::jsonb, $3, now())
+       ON CONFLICT(tenant_id, key)
+       DO UPDATE SET value = EXCLUDED.value, updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = now()`,
+      [tenantId, JSON.stringify({ sealed }), updatedByUserId ?? null],
+    );
+    return next;
+  }
+
+  async getReadiness(tenantId?: string) {
     const [mp2rss, llm, delivery, oidc] = await Promise.all([
       this.get("mp2rss"),
       this.get("llm"),
-      this.get("delivery"),
+      tenantId ? this.getTenantDelivery(tenantId) : this.get("delivery"),
       this.get("oidc"),
     ]);
     return {

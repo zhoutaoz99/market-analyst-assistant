@@ -9,7 +9,13 @@ import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import { LlmChatMessage, LlmService, LlmToolCall } from "../llm/llm.service";
 import { ReportsService } from "../reports/reports.service";
-import { AgentToolsService } from "./agent-tools.service";
+import { AgentToolScope, AgentToolsService } from "./agent-tools.service";
+
+export interface AgentActorScope {
+  tenantId: string;
+  userId: string;
+  canWriteReports: boolean;
+}
 
 export interface StoredMessage {
   id: string;
@@ -75,32 +81,35 @@ export class AgentService {
     private readonly reports: ReportsService,
   ) {}
 
-  async listConversations() {
+  async listConversations(scope: AgentActorScope) {
     const result = await this.db.query(
-      `SELECT c.id,c.title,c.created_at,c.updated_at,
+      `SELECT c.id, c.title, c.created_at, c.updated_at,
               count(m.id)::int AS message_count,
-              (SELECT left(m2.content,100) FROM agent_messages m2
-               WHERE m2.conversation_id=c.id AND m2.role IN ('user','assistant')
+              (SELECT left(m2.content, 100) FROM agent_messages m2
+               WHERE m2.conversation_id = c.id AND m2.role IN ('user','assistant')
                ORDER BY m2.message_order DESC LIMIT 1) AS last_message
-       FROM agent_conversations c LEFT JOIN agent_messages m ON m.conversation_id=c.id
+       FROM agent_conversations c
+       LEFT JOIN agent_messages m ON m.conversation_id = c.id
+       WHERE c.tenant_id = $1 AND c.user_id = $2
        GROUP BY c.id ORDER BY c.updated_at DESC LIMIT 100`,
+      [scope.tenantId, scope.userId],
     );
     return { items: result.rows };
   }
 
-  async createConversation(title?: string) {
+  async createConversation(scope: AgentActorScope, title?: string) {
     const id = createId("chat");
     const result = await this.db.query(
-      `INSERT INTO agent_conversations(id,title) VALUES($1,$2) RETURNING *`,
-      [id, title?.trim().slice(0, 120) || "新对话"],
+      `INSERT INTO agent_conversations(id, tenant_id, user_id, title) VALUES($1, $2, $3, $4) RETURNING *`,
+      [id, scope.tenantId, scope.userId, title?.trim().slice(0, 120) || "新对话"],
     );
     return { ...result.rows[0], messages: [], active_report: null };
   }
 
-  async getConversation(id: string) {
+  async getConversation(scope: AgentActorScope, id: string) {
     const conversation = await this.db.query(
-      "SELECT * FROM agent_conversations WHERE id=$1",
-      [id],
+      "SELECT * FROM agent_conversations WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+      [id, scope.tenantId, scope.userId],
     );
     if (!conversation.rowCount) throw new NotFoundException("对话不存在");
     const messages = await this.db.query<StoredMessage>(
@@ -111,25 +120,34 @@ export class AgentService {
     const reportId = [...messages.rows].reverse().find((message) => message.metadata?.report_id)?.metadata.report_id;
     let activeReport = null;
     if (reportId) {
-      try { activeReport = await this.reports.getReport(reportId); } catch { activeReport = null; }
+      try { activeReport = await this.reports.getReport(scope.tenantId, reportId); } catch { activeReport = null; }
     }
     return { ...conversation.rows[0], messages: messages.rows, active_report: activeReport };
   }
 
-  async deleteConversation(id: string) {
-    const result = await this.db.query("DELETE FROM agent_conversations WHERE id=$1 RETURNING id", [id]);
+  async deleteConversation(scope: AgentActorScope, id: string) {
+    const result = await this.db.query(
+      "DELETE FROM agent_conversations WHERE id=$1 AND tenant_id=$2 AND user_id=$3 RETURNING id",
+      [id, scope.tenantId, scope.userId],
+    );
     if (!result.rowCount) throw new NotFoundException("对话不存在");
     return { deleted: true };
   }
 
-  async sendMessage(conversationId: string, content: string, emit?: ProgressEmitter) {
+  async sendMessage(scope: AgentActorScope, conversationId: string, content: string, emit?: ProgressEmitter) {
     const nextContent = content.trim();
     if (!nextContent) throw new BadRequestException("消息内容不能为空");
-    return this.withConversationLock(conversationId, () => this.run(conversationId, nextContent, emit));
+    return this.withConversationLock(conversationId, () => this.run(scope, conversationId, nextContent, emit));
   }
 
-  async retryMessage(conversationId: string, messageId: string, emit?: ProgressEmitter) {
+  async retryMessage(scope: AgentActorScope, conversationId: string, messageId: string, emit?: ProgressEmitter) {
     return this.withConversationLock(conversationId, async () => {
+      const ownerCheck = await this.db.query(
+        "SELECT id FROM agent_conversations WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+        [conversationId, scope.tenantId, scope.userId],
+      );
+      if (!ownerCheck.rowCount) throw new NotFoundException("对话不存在");
+
       const userMessage = await this.db.query<StoredMessage & { message_order: string }>(
         `SELECT id,role,content,message_order FROM agent_messages
          WHERE id=$1 AND conversation_id=$2 AND role='user'`,
@@ -141,14 +159,26 @@ export class AgentService {
         "DELETE FROM agent_messages WHERE conversation_id=$1 AND message_order>=$2",
         [conversationId, userMessage.rows[0].message_order],
       );
-      return this.run(conversationId, userMessage.rows[0].content, emit);
+      return this.run(scope, conversationId, userMessage.rows[0].content, emit);
     });
   }
 
-  async editMessage(conversationId: string, messageId: string, content: string, emit?: ProgressEmitter) {
+  async editMessage(
+    scope: AgentActorScope,
+    conversationId: string,
+    messageId: string,
+    content: string,
+    emit?: ProgressEmitter,
+  ) {
     const nextContent = content.trim();
     if (!nextContent) throw new BadRequestException("消息内容不能为空");
     return this.withConversationLock(conversationId, async () => {
+      const ownerCheck = await this.db.query(
+        "SELECT id FROM agent_conversations WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+        [conversationId, scope.tenantId, scope.userId],
+      );
+      if (!ownerCheck.rowCount) throw new NotFoundException("对话不存在");
+
       const userMessage = await this.db.query<StoredMessage & { message_order: string }>(
         `SELECT id,role,content,message_order FROM agent_messages
          WHERE id=$1 AND conversation_id=$2 AND role='user'`,
@@ -159,7 +189,7 @@ export class AgentService {
         "DELETE FROM agent_messages WHERE conversation_id=$1 AND message_order>=$2",
         [conversationId, userMessage.rows[0].message_order],
       );
-      return this.run(conversationId, nextContent, emit);
+      return this.run(scope, conversationId, nextContent, emit);
     });
   }
 
@@ -173,7 +203,7 @@ export class AgentService {
     }
   }
 
-  private async run(conversationId: string, content: string, emit?: ProgressEmitter) {
+  private async run(scope: AgentActorScope, conversationId: string, content: string, emit?: ProgressEmitter) {
     const toolEvents: ToolEvent[] = [];
     const process: AgentProcess = { statuses: [], thoughts: [], tools: toolEvents };
     const updateStatus = (message: string) => {
@@ -181,13 +211,13 @@ export class AgentService {
       safeEmit(emit, { type: "status", message });
     };
     updateStatus("正在读取对话上下文");
-    const before = await this.getConversation(conversationId);
+    const before = await this.getConversation(scope, conversationId);
     const isFirstMessage = !before.messages.some((message) => message.role === "user");
     await this.insertMessage(conversationId, "user", content);
     if (isFirstMessage) {
       await this.db.query(
-        "UPDATE agent_conversations SET title=$2,updated_at=now() WHERE id=$1",
-        [conversationId, content.replace(/\s+/g, " ").slice(0, 42)],
+        "UPDATE agent_conversations SET title=$2,updated_at=now() WHERE id=$1 AND tenant_id=$3 AND user_id=$4",
+        [conversationId, content.replace(/\s+/g, " ").slice(0, 42), scope.tenantId, scope.userId],
       );
     }
 
@@ -204,6 +234,11 @@ export class AgentService {
     let activeReportId: string | undefined;
     let activeReportTitle: string | undefined;
     let model = "";
+    const toolScope: AgentToolScope = {
+      tenantId: scope.tenantId,
+      userId: scope.userId,
+      canWriteReports: scope.canWriteReports,
+    };
 
     for (let turn = 0; turn < 8; turn += 1) {
       safeEmit(emit, { type: "assistant_start", turn });
@@ -231,8 +266,11 @@ export class AgentService {
           process,
           model,
         });
-        await this.db.query("UPDATE agent_conversations SET updated_at=now() WHERE id=$1", [conversationId]);
-        return this.getConversation(conversationId);
+        await this.db.query(
+          "UPDATE agent_conversations SET updated_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+          [conversationId, scope.tenantId, scope.userId],
+        );
+        return this.getConversation(scope, conversationId);
       }
 
       const assistantMessage: LlmChatMessage = {
@@ -263,7 +301,7 @@ export class AgentService {
             label,
             input: publicInput,
           });
-          result = await this.tools.execute(call.function.name, args, completion.model);
+          result = await this.tools.execute(call.function.name, args, completion.model, toolScope);
           const candidate = result as { id?: string; report_id?: string };
           if (call.function.name === "create_report" || call.function.name === "update_report") {
             activeReportId = candidate.id ?? candidate.report_id;

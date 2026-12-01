@@ -42,7 +42,8 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS source_groups (
         id VARCHAR(40) PRIMARY KEY,
-        name TEXT NOT NULL UNIQUE,
+        tenant_id VARCHAR(40),
+        name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
         color VARCHAR(16) NOT NULL DEFAULT '#16a085',
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -109,10 +110,10 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         language VARCHAR(16) DEFAULT 'zh-CN',
         status VARCHAR(32) NOT NULL DEFAULT 'ready',
         metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        owner_tenant_id VARCHAR(40),
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
-      CREATE UNIQUE INDEX IF NOT EXISTS ux_documents_canonical_url ON documents(canonical_url);
       CREATE INDEX IF NOT EXISTS ix_documents_source_published ON documents(source_id, published_at DESC);
       CREATE INDEX IF NOT EXISTS ix_documents_published ON documents(published_at DESC);
 
@@ -348,6 +349,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       CREATE TABLE IF NOT EXISTS auth_audit_logs (
         id VARCHAR(40) PRIMARY KEY,
         event_type VARCHAR(64) NOT NULL,
+        tenant_id VARCHAR(40),
         user_id VARCHAR(40),
         employee_no VARCHAR(64),
         oidc_sub TEXT,
@@ -359,6 +361,209 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       );
       CREATE INDEX IF NOT EXISTS ix_auth_audit_logs_created ON auth_audit_logs(created_at DESC);
       CREATE INDEX IF NOT EXISTS ix_auth_audit_logs_event ON auth_audit_logs(event_type, created_at DESC);
+
+      -- ================= MULTI-TENANT SCHEMA =================
+      CREATE TABLE IF NOT EXISTS tenants (
+        id VARCHAR(40) PRIMARY KEY,
+        name TEXT NOT NULL,
+        slug VARCHAR(64) UNIQUE,
+        type VARCHAR(16) NOT NULL DEFAULT 'team' CHECK (type IN ('personal', 'team')),
+        owner_user_id VARCHAR(40) NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        disabled BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS ix_tenants_owner ON tenants(owner_user_id);
+
+      CREATE TABLE IF NOT EXISTS tenant_members (
+        id VARCHAR(40) PRIMARY KEY,
+        tenant_id VARCHAR(40) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        user_id VARCHAR(40) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role VARCHAR(16) NOT NULL DEFAULT 'viewer'
+          CHECK (role IN ('owner', 'admin', 'editor', 'viewer')),
+        custom_permissions JSONB,
+        status VARCHAR(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+        invited_by_user_id VARCHAR(40) REFERENCES users(id) ON DELETE SET NULL,
+        joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE(tenant_id, user_id)
+      );
+      CREATE INDEX IF NOT EXISTS ix_tenant_members_user ON tenant_members(user_id, status);
+      CREATE INDEX IF NOT EXISTS ix_tenant_members_tenant ON tenant_members(tenant_id, role);
+
+      CREATE TABLE IF NOT EXISTS tenant_invitations (
+        id VARCHAR(40) PRIMARY KEY,
+        tenant_id VARCHAR(40) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        invite_type VARCHAR(16) NOT NULL CHECK (invite_type IN ('link', 'employee_no')),
+        token_hash VARCHAR(64) UNIQUE,
+        target_employee_no VARCHAR(64),
+        role VARCHAR(16) NOT NULL DEFAULT 'viewer'
+          CHECK (role IN ('admin', 'editor', 'viewer')),
+        custom_permissions JSONB,
+        max_uses INTEGER NOT NULL DEFAULT 1,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        expires_at TIMESTAMPTZ NOT NULL,
+        revoked_at TIMESTAMPTZ,
+        created_by_user_id VARCHAR(40) REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS ix_tenant_invitations_tenant ON tenant_invitations(tenant_id, expires_at);
+      CREATE INDEX IF NOT EXISTS ix_tenant_invitations_emp
+        ON tenant_invitations(target_employee_no) WHERE target_employee_no IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS tenant_sources (
+        id VARCHAR(40) PRIMARY KEY,
+        tenant_id VARCHAR(40) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        source_id VARCHAR(40) NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        group_id VARCHAR(40) REFERENCES source_groups(id) ON DELETE SET NULL,
+        alias_name TEXT,
+        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        priority INTEGER NOT NULL DEFAULT 100,
+        created_by_user_id VARCHAR(40) REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE(tenant_id, source_id)
+      );
+      CREATE INDEX IF NOT EXISTS ix_tenant_sources_tenant_group ON tenant_sources(tenant_id, group_id);
+      CREATE INDEX IF NOT EXISTS ix_tenant_sources_source ON tenant_sources(source_id);
+
+      CREATE TABLE IF NOT EXISTS tenant_document_exclusions (
+        tenant_id VARCHAR(40) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        document_id VARCHAR(40) NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        excluded_by_user_id VARCHAR(40) REFERENCES users(id) ON DELETE SET NULL,
+        excluded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (tenant_id, document_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS tenant_settings (
+        tenant_id VARCHAR(40) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        key VARCHAR(64) NOT NULL CHECK (key IN ('delivery')),
+        value JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_by_user_id VARCHAR(40) REFERENCES users(id) ON DELETE SET NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (tenant_id, key)
+      );
+
+      -- Incremental multi-tenant columns on legacy tables
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS is_platform_admin BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS default_tenant_id VARCHAR(40) REFERENCES tenants(id) ON DELETE SET NULL;
+
+      ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS active_tenant_id VARCHAR(40) REFERENCES tenants(id) ON DELETE SET NULL;
+      CREATE INDEX IF NOT EXISTS ix_user_sessions_tenant ON user_sessions(active_tenant_id);
+
+      ALTER TABLE source_groups ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(40) REFERENCES tenants(id) ON DELETE CASCADE;
+      ALTER TABLE source_groups DROP CONSTRAINT IF EXISTS source_groups_name_key;
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_source_groups_tenant_name
+        ON source_groups(tenant_id, name) WHERE tenant_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS ix_source_groups_tenant ON source_groups(tenant_id);
+
+      ALTER TABLE documents ADD COLUMN IF NOT EXISTS owner_tenant_id VARCHAR(40) REFERENCES tenants(id) ON DELETE CASCADE;
+      DROP INDEX IF EXISTS ux_documents_canonical_url;
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_documents_shared_canonical_url
+        ON documents(canonical_url) WHERE owner_tenant_id IS NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_documents_tenant_canonical_url
+        ON documents(owner_tenant_id, canonical_url) WHERE owner_tenant_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS ix_documents_owner_tenant
+        ON documents(owner_tenant_id) WHERE owner_tenant_id IS NOT NULL;
+
+      ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(40) REFERENCES tenants(id) ON DELETE CASCADE;
+      ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS created_by_user_id VARCHAR(40) REFERENCES users(id) ON DELETE SET NULL;
+      CREATE INDEX IF NOT EXISTS ix_report_schedules_tenant ON report_schedules(tenant_id, enabled);
+
+      ALTER TABLE reports ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(40) REFERENCES tenants(id) ON DELETE CASCADE;
+      ALTER TABLE reports ADD COLUMN IF NOT EXISTS created_by_user_id VARCHAR(40) REFERENCES users(id) ON DELETE SET NULL;
+      CREATE INDEX IF NOT EXISTS ix_reports_tenant_created ON reports(tenant_id, created_at DESC);
+
+      ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(40) REFERENCES tenants(id) ON DELETE CASCADE;
+      ALTER TABLE agent_conversations ADD COLUMN IF NOT EXISTS user_id VARCHAR(40) REFERENCES users(id) ON DELETE CASCADE;
+      CREATE INDEX IF NOT EXISTS ix_agent_conversations_tenant_user
+        ON agent_conversations(tenant_id, user_id, updated_at DESC);
+
+      ALTER TABLE auth_audit_logs ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(40);
+      CREATE INDEX IF NOT EXISTS ix_auth_audit_logs_tenant ON auth_audit_logs(tenant_id, created_at DESC);
+
+      -- Idempotent backfill migration for existing single-tenant databases
+      DO $mt_migration$
+      DECLARE
+        v_owner_id VARCHAR(40);
+        v_has_tenants BOOLEAN;
+        v_has_users BOOLEAN;
+      BEGIN
+        -- Sync platform admin flag once from legacy admin role
+        IF NOT EXISTS (SELECT 1 FROM users WHERE is_platform_admin = TRUE) THEN
+          UPDATE users SET is_platform_admin = TRUE WHERE role = 'admin';
+        END IF;
+
+        SELECT EXISTS (SELECT 1 FROM tenants) INTO v_has_tenants;
+        SELECT EXISTS (SELECT 1 FROM users) INTO v_has_users;
+
+        IF NOT v_has_tenants AND v_has_users THEN
+          SELECT id INTO v_owner_id
+          FROM users
+          ORDER BY CASE WHEN is_platform_admin THEN 0 ELSE 1 END, created_at ASC
+          LIMIT 1;
+
+          INSERT INTO tenants (id, name, slug, type, owner_user_id, disabled)
+          VALUES ('tnt_default', '默认工作空间', 'default', 'team', v_owner_id, FALSE)
+          ON CONFLICT (id) DO NOTHING;
+
+          INSERT INTO tenant_members (id, tenant_id, user_id, role, status)
+          SELECT
+            'tmb_' || substring(md5('tnt_default:' || u.id) from 1 for 28),
+            'tnt_default',
+            u.id,
+            CASE
+              WHEN u.id = v_owner_id THEN 'owner'
+              WHEN u.is_platform_admin THEN 'admin'
+              ELSE 'editor'
+            END,
+            'active'
+          FROM users u
+          ON CONFLICT (tenant_id, user_id) DO NOTHING;
+
+          UPDATE users
+          SET default_tenant_id = 'tnt_default'
+          WHERE default_tenant_id IS NULL;
+
+          UPDATE source_groups SET tenant_id = 'tnt_default' WHERE tenant_id IS NULL;
+          UPDATE report_schedules SET tenant_id = 'tnt_default' WHERE tenant_id IS NULL;
+          UPDATE reports SET tenant_id = 'tnt_default' WHERE tenant_id IS NULL;
+          UPDATE agent_conversations
+          SET tenant_id = COALESCE(tenant_id, 'tnt_default'),
+              user_id = COALESCE(user_id, v_owner_id)
+          WHERE tenant_id IS NULL OR user_id IS NULL;
+
+          INSERT INTO tenant_sources (id, tenant_id, source_id, group_id, enabled, priority, created_by_user_id)
+          SELECT
+            'tsrc_' || substring(md5('tnt_default:' || s.id) from 1 for 27),
+            'tnt_default',
+            s.id,
+            s.group_id,
+            s.enabled,
+            s.priority,
+            v_owner_id
+          FROM sources s
+          ON CONFLICT (tenant_id, source_id) DO NOTHING;
+
+          INSERT INTO tenant_settings (tenant_id, key, value, updated_by_user_id)
+          SELECT 'tnt_default', 'delivery', a.value, v_owner_id
+          FROM app_settings a
+          WHERE a.key = 'delivery'
+          ON CONFLICT (tenant_id, key) DO NOTHING;
+        END IF;
+
+        -- Ensure active_tenant_id is populated on existing sessions
+        UPDATE user_sessions s
+        SET active_tenant_id = COALESCE(
+          (SELECT u.default_tenant_id FROM users u WHERE u.id = s.user_id),
+          (SELECT tm.tenant_id FROM tenant_members tm
+           JOIN tenants t ON t.id = tm.tenant_id
+           WHERE tm.user_id = s.user_id AND tm.status = 'active' AND t.disabled = FALSE
+           ORDER BY tm.joined_at ASC LIMIT 1)
+        )
+        WHERE s.active_tenant_id IS NULL;
+      END
+      $mt_migration$;
     `);
     this.logger.log("PostgreSQL schema is ready");
   }
