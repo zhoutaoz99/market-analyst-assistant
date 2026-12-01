@@ -226,52 +226,6 @@ describe("Mp2RssProvider", () => {
     });
   });
 
-  it("paginates history and stops once reaching articles older than since", async () => {
-    const since = new Date(1745000000000);
-    const page1 = Array.from({ length: 100 }, (_, index) => ({
-      mpId: 2234567,
-      articleId: `p1-${index}`,
-      title: `文章 ${index}`,
-      summary: "",
-      originalUrl: `https://mp.weixin.qq.com/s/p1_${index}`,
-      contentMarkdown: "正文",
-      publishedAt: 1746000000000 - index * 1000,
-      updatedAt: 1746000000000 - index * 1000,
-    }));
-    const page2 = [
-      {
-        mpId: 2234567,
-        articleId: "p2-new",
-        title: "窗口内文章",
-        summary: "",
-        originalUrl: "https://mp.weixin.qq.com/s/p2_new",
-        contentMarkdown: "正文",
-        publishedAt: 1745100000000,
-        updatedAt: 1745100000000,
-      },
-      {
-        mpId: 2234567,
-        articleId: "p2-old",
-        title: "过期文章",
-        summary: "",
-        originalUrl: "https://mp.weixin.qq.com/s/p2_old",
-        contentMarkdown: "正文",
-        publishedAt: 1744000000000,
-        updatedAt: 1744000000000,
-      },
-    ];
-    const fetchMock = jest.spyOn(global, "fetch")
-      .mockResolvedValueOnce(jsonResponse({ items: page1 }))
-      .mockResolvedValueOnce(jsonResponse({ items: page2 }));
-    const provider = new Mp2RssProvider(mockSettings(), {} as WechatArticleFetcher);
-
-    const result = await provider.listHistory("2234567", since, 5);
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(result.documents).toHaveLength(101);
-    expect(result.documents.some((doc) => doc.providerItemId === "p2-old")).toBe(false);
-  });
-
   it("parses Retry-After on 429 and maps 403/400/404 errors clearly", async () => {
     const provider = new Mp2RssProvider(mockSettings(), {} as WechatArticleFetcher);
 

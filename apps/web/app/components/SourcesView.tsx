@@ -79,7 +79,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   // Modals
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [groupModalOpen, setGroupModalOpen] = useState(false);
-  const [historyTarget, setHistoryTarget] = useState<Source | null>(null);
 
   // Add subscription form
   const [articleUrl, setArticleUrl] = useState("");
@@ -286,34 +285,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     }
   }
 
-  async function syncHistory(source: Source, range: "week" | "month") {
-    setHistoryTarget(null);
-    setBusy(`${source.id}:history`);
-    setSources((current) =>
-      current.map((item) =>
-        item.id === source.id ? { ...item, provider_status: "syncing", last_error: undefined } : item,
-      ),
-    );
-    try {
-      const result = await api<SyncResult>(`/v1/sources/${source.id}/history-sync`, {
-        method: "POST",
-        body: JSON.stringify({ range }),
-      });
-      const label = range === "week" ? "近 7 天" : "近 30 天";
-      toast(
-        result.discovered
-          ? `「${source.name}」${label}回补完成：${syncCounts(result)}`
-          : `「${source.name}」${label}内暂无可同步的历史文章`,
-      );
-    } catch (error) {
-      toast((error as Error).message, "error");
-    } finally {
-      setBusy("");
-      await load();
-      refreshShell();
-    }
-  }
-
   async function handleCreateGroup(event: FormEvent) {
     event.preventDefault();
     if (!newGroupName.trim()) return;
@@ -386,7 +357,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
       <div className="page-header">
         <div>
           <h2>公众号订阅管理</h2>
-          <p>通过 Mp2RSS 自动同步结构化正文，支持按研究主题分组过滤、改色治理与单独历史回补。</p>
+          <p>通过 Mp2RSS 自动同步结构化正文，支持按研究主题分组过滤与改色治理。</p>
         </div>
         {canWriteSources && (
           <div className="page-actions">
@@ -628,24 +599,14 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                       <td>
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 4 }}>
                           {isMp2Rss && canWriteSources && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn btn-soft btn-sm"
-                                disabled={Boolean(busy) || coolingDown || isSyncing}
-                                onClick={() => void syncSource(source)}
-                              >
-                                {isSyncing ? "同步中" : coolingDown ? "冷却中" : "同步"}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm"
-                                disabled={Boolean(busy) || coolingDown || isSyncing}
-                                onClick={() => setHistoryTarget(source)}
-                              >
-                                回补
-                              </button>
-                            </>
+                            <button
+                              type="button"
+                              className="btn btn-soft btn-sm"
+                              disabled={Boolean(busy) || coolingDown || isSyncing}
+                              onClick={() => void syncSource(source)}
+                            >
+                              {isSyncing ? "同步中" : coolingDown ? "冷却中" : "同步"}
+                            </button>
                           )}
                           <button
                             type="button"
@@ -892,38 +853,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                 暂未创建分组
               </div>
             )}
-          </div>
-        </Modal>
-      )}
-
-      {/* History Backfill Modal */}
-      {historyTarget && (
-        <Modal
-          title={`历史文章回补 · ${historyTarget.name}`}
-          onClose={() => setHistoryTarget(null)}
-        >
-          <p style={{ margin: 0, color: "var(--ink-2)", fontSize: 13.5, lineHeight: 1.65 }}>
-            选择向 Mp2RSS 拉取的历史时间范围，系统将自动去重入库并补齐缺失的 AI 核心摘要。
-          </p>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ height: 64, flexDirection: "column", gap: 3 }}
-              onClick={() => void syncHistory(historyTarget, "week")}
-            >
-              <strong>近 7 天</strong>
-              <span style={{ fontSize: 12, fontWeight: 400, color: "var(--ink-3)" }}>推荐常规回补</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ height: 64, flexDirection: "column", gap: 3 }}
-              onClick={() => void syncHistory(historyTarget, "month")}
-            >
-              <strong>近 30 天</strong>
-              <span style={{ fontSize: 12, fontWeight: 400, color: "var(--ink-3)" }}>深度历史回溯</span>
-            </button>
           </div>
         </Modal>
       )}

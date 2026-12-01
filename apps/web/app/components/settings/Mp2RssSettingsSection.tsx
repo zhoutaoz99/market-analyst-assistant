@@ -41,7 +41,7 @@ export function Mp2RssSettingsSection({
       <div className="card-head">
         <div>
           <h3>Mp2RSS 公众号数据源</h3>
-          <p>用于管理整号订阅、增量拉取结构化 Markdown 正文与历史回补。</p>
+          <p>用于管理整号订阅与增量拉取结构化 Markdown 正文。</p>
         </div>
         <button
           type="button"

@@ -15,7 +15,6 @@ import { stripMarkdownImages } from "../documents/content-formats";
 import { ArticleSummaryCandidate, ArticleSummaryService } from "../documents/article-summary.service";
 import { Mp2RssProvider } from "../providers/mp2rss.provider";
 import { ContentProvider, ProviderDocument, ProviderError } from "../providers/provider.types";
-import { HistorySyncRange } from "./ingestion.dto";
 import { SettingsService } from "../settings/settings.service";
 
 interface SourceBinding {
@@ -27,12 +26,6 @@ interface SourceBinding {
   provider: string;
   provider_source_id: string;
   has_documents: boolean;
-}
-
-interface HistorySyncOptions {
-  range: HistorySyncRange;
-  since: Date;
-  maxPages: number;
 }
 
 export interface IngestionProgress {
@@ -80,22 +73,6 @@ export class IngestionService implements OnApplicationBootstrap {
   }
 
   async syncSource(sourceId: string, refresh = true, onProgress?: IngestionProgressHandler) {
-    return this.runSync(sourceId, refresh, undefined, onProgress);
-  }
-
-  async syncHistory(sourceId: string, range: HistorySyncRange) {
-    const days = range === "week" ? 7 : 30;
-    const maxPages = range === "week" ? 2 : 7;
-    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-    return this.runSync(sourceId, true, { range, since, maxPages });
-  }
-
-  private async runSync(
-    sourceId: string,
-    refresh: boolean,
-    history?: HistorySyncOptions,
-    onProgress?: IngestionProgressHandler,
-  ) {
     if (this.syncingSourceIds.has(sourceId)) {
       throw new ConflictException("该公众号正在采集中，请等待当前任务完成");
     }
@@ -111,19 +88,13 @@ export class IngestionService implements OnApplicationBootstrap {
       );
       onProgress?.({ stage: "discovering", completed: 0, total: 0 });
 
-      const fetched = history
-        ? await provider.listHistory(
-            binding.provider_source_id,
-            history.since,
-            history.maxPages,
-          )
-        : await provider.listLatest(binding.provider_source_id, 50, {
-            refresh,
-            requireContent: !binding.has_documents,
-            onProgress: ({ completed, total }) => {
-              onProgress?.({ stage: "fetching", completed, total });
-            },
-          });
+      const fetched = await provider.listLatest(binding.provider_source_id, 50, {
+        refresh,
+        requireContent: !binding.has_documents,
+        onProgress: ({ completed, total }) => {
+          onProgress?.({ stage: "fetching", completed, total });
+        },
+      });
       const items = fetched.documents;
       const { pollIntervalSec } = await this.settings.get("mp2rss");
       onProgress?.({ stage: "ingesting", completed: 0, total: items.length });
@@ -191,7 +162,6 @@ export class IngestionService implements OnApplicationBootstrap {
         sourceId,
         status: fetched.refreshStatus === "rate_limited" ? "rate_limited" : "success",
         message: fetched.message,
-        ...(history ? { range: history.range, since: history.since.toISOString() } : {}),
         discovered: stats.discovered,
         created: stats.created,
         updated: stats.updated,

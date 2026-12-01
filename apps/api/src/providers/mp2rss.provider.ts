@@ -8,7 +8,6 @@ import {
   ProviderDocument,
   ProviderError,
   ProviderFetchResult,
-  ProviderHistoryOptions,
   ProviderListOptions,
   ProviderSource,
 } from "./provider.types";
@@ -69,7 +68,6 @@ export class Mp2RssProvider implements ContentProvider {
     return {
       provider: "mp2rss",
       supportsIncremental: true,
-      supportsBackfill: true,
       supportsFullContent: true,
       supportsSourceSearch: false,
       supportsPush: false,
@@ -193,44 +191,6 @@ export class Mp2RssProvider implements ContentProvider {
     options.onProgress?.({ completed: documents.length, total: documents.length });
     return {
       documents,
-      refreshStatus: "completed",
-    };
-  }
-
-  async listHistory(
-    providerSourceId: string,
-    since: Date,
-    maxPages: number,
-    _options: ProviderHistoryOptions = {},
-  ): Promise<ProviderFetchResult> {
-    const mpId = this.parseMpId(providerSourceId);
-    const pageLimit = Math.max(1, Math.min(50, Math.trunc(maxPages) || 1));
-    const collected: ProviderDocument[] = [];
-    const seen = new Set<string>();
-
-    for (let page = 1; page <= pageLimit; page += 1) {
-      const response = await this.request<RawArticlesResponse>(
-        `/open-api/subscriptions/${mpId}/articles?page=${page}&pageSize=${ARTICLES_MAX_PAGE_SIZE}`,
-      );
-      const items = Array.isArray(response?.items) ? response.items : [];
-      if (!items.length) break;
-
-      let reachedOlder = false;
-      for (const document of this.mapArticles(mpId, items)) {
-        if (document.publishedAt && document.publishedAt < since) {
-          reachedOlder = true;
-          continue;
-        }
-        if (seen.has(document.providerItemId)) continue;
-        seen.add(document.providerItemId);
-        collected.push(document);
-      }
-
-      if (items.length < ARTICLES_MAX_PAGE_SIZE || reachedOlder) break;
-    }
-
-    return {
-      documents: collected,
       refreshStatus: "completed",
     };
   }

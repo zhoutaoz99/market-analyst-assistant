@@ -1,7 +1,6 @@
 export interface ProviderCapabilities {
   provider: string;
   supportsIncremental: boolean;
-  supportsBackfill: boolean;
   supportsFullContent: boolean;
   supportsSourceSearch: boolean;
   supportsPush: boolean;
@@ -47,24 +46,11 @@ export interface ProviderFetchResult {
   message?: string;
 }
 
-export interface ProviderHistoryOptions {
-  waitForCompletionMs?: number;
-  pollIntervalMs?: number;
-  settleMs?: number;
-  minimumWaitMs?: number;
-}
-
 export interface ContentProvider {
   capabilities(): ProviderCapabilities;
   healthCheck(): Promise<{ status: string; message: string }>;
   resolveSource(query: string): Promise<ProviderSource[]>;
   listLatest(providerSourceId: string, limit: number, options?: ProviderListOptions): Promise<ProviderFetchResult>;
-  listHistory(
-    providerSourceId: string,
-    since: Date,
-    maxPages: number,
-    options?: ProviderHistoryOptions,
-  ): Promise<ProviderFetchResult>;
 }
 
 export type ProviderErrorKind =
