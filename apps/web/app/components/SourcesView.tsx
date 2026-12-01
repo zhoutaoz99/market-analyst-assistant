@@ -54,9 +54,10 @@ function syncCounts(result: SyncResult) {
 }
 
 export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: string) => void }) {
-  const { navigate, refreshShell, dataVersion } = useAppShell();
+  const { navigate, refreshShell, dataVersion, hasPermission } = useAppShell();
   const { toast } = useToast();
   const { confirm } = useConfirm();
+  const canWriteSources = hasPermission("sources:write");
 
   const [groups, setGroups] = useState<Group[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
@@ -349,21 +350,23 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
           <h2>公众号订阅管理</h2>
           <p>通过 Mp2RSS 自动同步结构化正文，支持按研究主题分组过滤、改色治理与单独历史回补。</p>
         </div>
-        <div className="page-actions">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={Boolean(busy)}
-            onClick={() => void syncRemoteSubscriptions()}
-          >
-            <SyncIcon className={busy === "sync-subscriptions" ? "spin" : ""} />
-            <span>{busy === "sync-subscriptions" ? "同步中…" : "同步远端订阅"}</span>
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => setAddModalOpen(true)}>
-            <PlusIcon />
-            <span>添加公众号订阅</span>
-          </button>
-        </div>
+        {canWriteSources && (
+          <div className="page-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={Boolean(busy)}
+              onClick={() => void syncRemoteSubscriptions()}
+            >
+              <SyncIcon className={busy === "sync-subscriptions" ? "spin" : ""} />
+              <span>{busy === "sync-subscriptions" ? "同步中…" : "同步远端订阅"}</span>
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => setAddModalOpen(true)}>
+              <PlusIcon />
+              <span>添加公众号订阅</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="group-filter-bar">
@@ -401,10 +404,12 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
           )}
         </div>
 
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setGroupModalOpen(true)}>
-          <EditIcon />
-          <span>管理分组</span>
-        </button>
+        {canWriteSources && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setGroupModalOpen(true)}>
+            <EditIcon />
+            <span>管理分组</span>
+          </button>
+        )}
       </div>
 
       <section className="card">
@@ -487,6 +492,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                         <select
                           className="inline-select"
                           aria-label={`${source.name} 分组`}
+                          disabled={!canWriteSources}
                           value={source.group_id ?? ""}
                           onChange={(event) => {
                             const nextGroupId = event.target.value || null;
@@ -512,6 +518,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                           <select
                             className="inline-select"
                             aria-label={`${source.name} 同步频率`}
+                            disabled={!canWriteSources}
                             value={source.poll_interval_sec}
                             onChange={(event) =>
                               void patchSource(
@@ -552,16 +559,19 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                         <button
                           type="button"
                           style={{ border: 0, background: "transparent", padding: 0 }}
-                          disabled={!isMp2Rss || Boolean(busy)}
+                          disabled={!isMp2Rss || !canWriteSources || Boolean(busy)}
                           title={
-                            isMp2Rss
-                              ? source.enabled
-                                ? "点击暂停自动同步"
-                                : "点击恢复自动同步"
-                              : "手动导入来源"
+                            !canWriteSources
+                              ? "当前无修改订阅状态权限"
+                              : isMp2Rss
+                                ? source.enabled
+                                  ? "点击暂停自动同步"
+                                  : "点击恢复自动同步"
+                                : "手动导入来源"
                           }
                           onClick={() =>
                             isMp2Rss &&
+                            canWriteSources &&
                             void patchSource(
                               source,
                               { enabled: !source.enabled },
@@ -578,7 +588,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
 
                       <td>
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 4 }}>
-                          {isMp2Rss && (
+                          {isMp2Rss && canWriteSources && (
                             <>
                               <button
                                 type="button"
@@ -605,16 +615,18 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                           >
                             时间线
                           </button>
-                          <button
-                            type="button"
-                            className="icon-btn danger"
-                            disabled={Boolean(busy)}
-                            title="删除公众号"
-                            aria-label={`删除 ${source.name}`}
-                            onClick={() => void deleteSource(source)}
-                          >
-                            <TrashIcon />
-                          </button>
+                          {canWriteSources && (
+                            <button
+                              type="button"
+                              className="icon-btn danger"
+                              disabled={Boolean(busy)}
+                              title="移除公众号"
+                              aria-label={`移除 ${source.name}`}
+                              onClick={() => void deleteSource(source)}
+                            >
+                              <TrashIcon />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

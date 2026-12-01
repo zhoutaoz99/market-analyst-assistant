@@ -43,7 +43,11 @@ export function ArticlesView({
     openImportDrawer,
     sendPromptToAgent,
     refreshShell,
+    hasPermission,
   } = useAppShell();
+  const canImport = hasPermission("documents:import");
+  const canDelete = hasPermission("documents:delete");
+  const canUseAgent = hasPermission("agent:use");
   const { toast } = useToast();
   const { confirm } = useConfirm();
 
@@ -167,10 +171,12 @@ export function ArticlesView({
             <TimelineIcon />
             <span>按时间线浏览</span>
           </button>
-          <button type="button" className="btn btn-primary" onClick={openImportDrawer}>
-            <PlusIcon />
-            <span>批量导入文章</span>
-          </button>
+          {canImport && (
+            <button type="button" className="btn btn-primary" onClick={openImportDrawer}>
+              <PlusIcon />
+              <span>批量导入文章</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -342,19 +348,21 @@ export function ArticlesView({
                   <div className="article-card-foot">
                     <span className="num">内容版本 v{doc.content_version}</span>
                     <div className="article-foot-btns">
-                      <button
-                        type="button"
-                        className="btn btn-soft btn-sm"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          sendPromptToAgent(
-                            `请基于文章《${doc.title}》（来源：${doc.source_name}），结合近期同分组入库文章，梳理核心市场信号与后续跟踪重点。`,
-                          );
-                        }}
-                      >
-                        <SparkleIcon />
-                        <span>交给 AI 分析</span>
-                      </button>
+                      {canUseAgent && (
+                        <button
+                          type="button"
+                          className="btn btn-soft btn-sm"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            sendPromptToAgent(
+                              `请基于文章《${doc.title}》（来源：${doc.source_name}），结合近期同分组入库文章，梳理核心市场信号与后续跟踪重点。`,
+                            );
+                          }}
+                        >
+                          <SparkleIcon />
+                          <span>交给 AI 分析</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
@@ -365,19 +373,21 @@ export function ArticlesView({
                       >
                         阅读全文
                       </button>
-                      <button
-                        type="button"
-                        className="icon-btn danger"
-                        disabled={deletingId === doc.id}
-                        aria-label={`删除文章 ${doc.title}`}
-                        title="删除文章"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void handleDelete(doc);
-                        }}
-                      >
-                        <TrashIcon />
-                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          className="icon-btn danger"
+                          disabled={deletingId === doc.id}
+                          aria-label={`删除文章 ${doc.title}`}
+                          title="删除文章"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void handleDelete(doc);
+                          }}
+                        >
+                          <TrashIcon />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -402,9 +412,11 @@ export function ArticlesView({
                   <button type="button" className="btn btn-secondary" onClick={() => navigate("sources")}>
                     前往公众号订阅
                   </button>
-                  <button type="button" className="btn btn-primary" onClick={openImportDrawer}>
-                    批量导入文章
-                  </button>
+                  {canImport && (
+                    <button type="button" className="btn btn-primary" onClick={openImportDrawer}>
+                      批量导入文章
+                    </button>
+                  )}
                 </>
               )}
             </div>

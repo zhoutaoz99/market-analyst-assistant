@@ -274,9 +274,9 @@ export function UsersView() {
     <div className="container">
       <div className="page-header">
         <div>
-          <h2>用户与权限管理</h2>
+          <h2>平台用户管理</h2>
           <p>
-            管理平台账号、管理员角色与 OA 工号（<code>employee_no</code>）唯一映射，支持预置 SSO 账号、离职停用与强制下线。
+            仅平台超级管理员可见：管理全局账号、超级管理员身份与 OA 工号（<code>employee_no</code>）唯一映射，支持预置 SSO 账号、离职停用与强制下线。
           </p>
         </div>
         <div className="page-actions">

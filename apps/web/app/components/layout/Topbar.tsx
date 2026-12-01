@@ -10,6 +10,8 @@ import type { ShellHealthSummary } from "./AppContext";
 export function Topbar({
   view,
   isAdmin,
+  canImport,
+  canConfigureSettings,
   health,
   onOpenMobileNav,
   onOpenCmd,
@@ -19,6 +21,8 @@ export function Topbar({
 }: {
   view: ViewName;
   isAdmin: boolean;
+  canImport: boolean;
+  canConfigureSettings: boolean;
   health: ShellHealthSummary;
   onOpenMobileNav: () => void;
   onOpenCmd: () => void;
@@ -99,15 +103,18 @@ export function Topbar({
           <span className="health-pill-text">{pillText}</span>
         </button>
 
-        <button type="button" className="btn btn-primary btn-sm topbar-import-btn" onClick={onOpenImport}>
-          <PlusIcon width={14} height={14} />
-          <span>快捷导入</span>
-        </button>
+        {canImport && (
+          <button type="button" className="btn btn-primary btn-sm topbar-import-btn" onClick={onOpenImport}>
+            <PlusIcon width={14} height={14} />
+            <span>快捷导入</span>
+          </button>
+        )}
 
         {healthOpen && (
           <SystemHealthPopover
             health={health}
             isAdmin={isAdmin}
+            canConfigureSettings={canConfigureSettings}
             onNavigate={onNavigate}
             onRefresh={onRefreshHealth}
             onClose={() => setHealthOpen(false)}

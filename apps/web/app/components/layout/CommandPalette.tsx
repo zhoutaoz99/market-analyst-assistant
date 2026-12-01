@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { api } from "../../lib/api";
 import type { DocumentSummary, Report, Source } from "../../lib/types";
 import { useAppShell } from "./AppContext";
-import { ALL_NAV_ITEMS } from "./Sidebar";
+import { ALL_NAV_ITEMS, canAccessNavItem } from "./Sidebar";
 import { registerEscapeHandler } from "../ui/overlayStack";
 import {
   ArticlesIcon,
@@ -32,7 +32,7 @@ export function CommandPalette({
   onClose: () => void;
   onOpenReport: (report: Report) => void;
 }) {
-  const { navigate, openArticleReader, openImportDrawer, isAdmin } = useAppShell();
+  const { navigate, openArticleReader, openImportDrawer, isPlatformAdmin, hasPermission } = useAppShell();
 
   const [query, setQuery] = useState("");
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
@@ -69,27 +69,35 @@ export function CommandPalette({
     const list: CommandEntry[] = [];
 
     const quickActions: CommandEntry[] = [
-      {
-        id: "act-agent",
-        section: "快捷操作",
-        label: "发起新的 AI 市场专题分析",
-        tag: "智能助手",
-        icon: <SparkleIcon />,
-        run: () => navigate("agent"),
-      },
-      {
-        id: "act-import",
-        section: "快捷操作",
-        label: "批量导入公众号历史文章 URL",
-        tag: "快捷导入",
-        icon: <PlusIcon />,
-        run: () => openImportDrawer(),
-      },
-      ...ALL_NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin).map((item) => {
+      ...(hasPermission("agent:use")
+        ? [
+            {
+              id: "act-agent",
+              section: "快捷操作",
+              label: "发起新的 AI 市场专题分析",
+              tag: "智能助手",
+              icon: <SparkleIcon />,
+              run: () => navigate("agent"),
+            },
+          ]
+        : []),
+      ...(hasPermission("documents:import")
+        ? [
+            {
+              id: "act-import",
+              section: "快捷操作",
+              label: "批量导入公众号历史文章 URL",
+              tag: "快捷导入",
+              icon: <PlusIcon />,
+              run: () => openImportDrawer(),
+            },
+          ]
+        : []),
+      ...ALL_NAV_ITEMS.filter((item) => canAccessNavItem(item, isPlatformAdmin, hasPermission)).map((item) => {
         const Icon = item.icon;
         const subtitle =
-          item.id === "settings" && !isAdmin
-            ? "配置报告邮件（SMTP）与群机器人 Webhook 投递通道"
+          item.id === "settings" && !isPlatformAdmin
+            ? "配置当前空间的报告邮件（SMTP）与群机器人 Webhook 投递通道"
             : item.subtitle;
         return {
           id: `nav-${item.id}`,
@@ -157,7 +165,7 @@ export function CommandPalette({
     }
 
     return list;
-  }, [docs, isAdmin, navigate, onOpenReport, openArticleReader, openImportDrawer, query, reports, sources]);
+  }, [docs, hasPermission, isPlatformAdmin, navigate, onOpenReport, openArticleReader, openImportDrawer, query, reports, sources]);
 
   useEffect(() => {
     setFocusIdx(0);

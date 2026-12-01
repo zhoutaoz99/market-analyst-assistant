@@ -2,6 +2,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public readonly status: number,
+    public readonly code?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -9,6 +10,52 @@ export class ApiError extends Error {
 }
 
 export const UNAUTHORIZED_EVENT = "maa:unauthorized";
+export const TENANT_REVOKED_EVENT = "maa:tenant-revoked";
+const ACTIVE_TENANT_STORAGE_KEY = "wec-work:active-tenant-id";
+
+let activeTenantIdMemory: string | null = null;
+
+export function getActiveTenantId(): string | null {
+  if (activeTenantIdMemory) return activeTenantIdMemory;
+  if (typeof window === "undefined") return null;
+  try {
+    const stored = window.sessionStorage.getItem(ACTIVE_TENANT_STORAGE_KEY);
+    if (stored) {
+      activeTenantIdMemory = stored;
+      return stored;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function setActiveTenantId(tenantId: string | null) {
+  activeTenantIdMemory = tenantId;
+  if (typeof window === "undefined") return;
+  try {
+    if (tenantId) {
+      window.sessionStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, tenantId);
+    } else {
+      window.sessionStorage.removeItem(ACTIVE_TENANT_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function buildTenantHeaders(): Record<string, string> {
+  const tenantId = getActiveTenantId();
+  return tenantId ? { "X-Tenant-Id": tenantId } : {};
+}
+
+function notifyTenantRevokedIfNeeded(body: Record<string, unknown> | null) {
+  if (typeof window === "undefined") return;
+  if (body?.code === "TENANT_ACCESS_REVOKED") {
+    setActiveTenantId(null);
+    window.dispatchEvent(new CustomEvent(TENANT_REVOKED_EVENT));
+  }
+}
 
 function notifyUnauthorizedIfNeeded(path: string) {
   if (typeof window === "undefined") return;
@@ -35,6 +82,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
         headers: {
           "Content-Type": "application/json",
           "X-Requested-With": "fetch",
+          ...buildTenantHeaders(),
           ...(init?.headers ?? {}),
         },
         cache: "no-store",
@@ -61,11 +109,15 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
         }
       }
       if (!response.ok) {
+        if (response.status === 403) {
+          notifyTenantRevokedIfNeeded(body);
+        }
         const rawMessage = body?.message;
         const message = Array.isArray(rawMessage) ? rawMessage.join("；") : rawMessage;
         throw new ApiError(
           typeof message === "string" && message ? message : `请求失败 (${response.status})`,
           response.status,
+          typeof body?.code === "string" ? body.code : undefined,
         );
       }
       return body as T;
@@ -89,6 +141,7 @@ export async function streamApi<T>(
     headers: {
       "Content-Type": "application/json",
       "X-Requested-With": "fetch",
+      ...buildTenantHeaders(),
       ...(init.headers ?? {}),
     },
     cache: "no-store",
@@ -99,11 +152,20 @@ export async function streamApi<T>(
     }
     const text = await response.text();
     let message = "";
+    let body: Record<string, unknown> | null = null;
     try {
-      const body = JSON.parse(text) as { message?: string | string[] };
-      message = Array.isArray(body.message) ? body.message.join("；") : body.message ?? "";
+      body = JSON.parse(text) as Record<string, unknown>;
+      const rawMessage = body.message;
+      message = Array.isArray(rawMessage) ? rawMessage.join("；") : typeof rawMessage === "string" ? rawMessage : "";
     } catch { /* fall back to the plain response body */ }
-    throw new ApiError(message || text.trim().slice(0, 500) || `请求失败 (${response.status})`, response.status);
+    if (response.status === 403) {
+      notifyTenantRevokedIfNeeded(body);
+    }
+    throw new ApiError(
+      message || text.trim().slice(0, 500) || `请求失败 (${response.status})`,
+      response.status,
+      typeof body?.code === "string" ? body.code : undefined,
+    );
   }
   if (!response.body) throw new Error("浏览器不支持读取流式响应");
 

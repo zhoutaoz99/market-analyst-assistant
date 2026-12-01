@@ -6,12 +6,14 @@ import type { ShellHealthSummary } from "./AppContext";
 export function SystemHealthPopover({
   health,
   isAdmin,
+  canConfigureSettings,
   onNavigate,
   onRefresh,
   onClose,
 }: {
   health: ShellHealthSummary;
   isAdmin: boolean;
+  canConfigureSettings?: boolean;
   onNavigate: (view: ViewName) => void;
   onRefresh: () => void;
   onClose: () => void;
@@ -104,16 +106,18 @@ export function SystemHealthPopover({
             {isAdmin ? "本地 PostgreSQL 正常" : "核心配置仅管理员可修改"}
           </span>
         )}
-        <button
-          type="button"
-          className="btn btn-soft btn-sm"
-          onClick={() => {
-            onClose();
-            onNavigate("settings");
-          }}
-        >
-          {isAdmin ? "系统配置 →" : "投递配置 →"}
-        </button>
+        {(canConfigureSettings ?? isAdmin) && (
+          <button
+            type="button"
+            className="btn btn-soft btn-sm"
+            onClick={() => {
+              onClose();
+              onNavigate("settings");
+            }}
+          >
+            {isAdmin ? "系统配置 →" : "投递配置 →"}
+          </button>
+        )}
       </div>
     </div>
   );

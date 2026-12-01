@@ -34,7 +34,9 @@ export function ArticleReaderDrawer({
   onClose,
   onDeleted,
 }: ArticleReaderDrawerProps) {
-  const { sendPromptToAgent, bumpDataVersion, refreshShell } = useAppShell();
+  const { sendPromptToAgent, bumpDataVersion, refreshShell, hasPermission } = useAppShell();
+  const canUseAgent = hasPermission("agent:use");
+  const canDelete = hasPermission("documents:delete");
   const { toast } = useToast();
   const { confirm } = useConfirm();
 
@@ -176,14 +178,14 @@ export function ArticleReaderDrawer({
             </button>
           )}
 
-          {doc && (
+          {doc && canUseAgent && (
             <button type="button" className="btn btn-soft btn-sm" onClick={handleSendToAgent}>
               <SparkleIcon />
               <span>交给 AI 分析</span>
             </button>
           )}
 
-          {doc && (
+          {doc && canDelete && (
             <button
               type="button"
               className="icon-btn danger"

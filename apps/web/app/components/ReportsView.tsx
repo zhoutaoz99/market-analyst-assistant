@@ -46,9 +46,14 @@ const defaultScheduleForm = {
 };
 
 export function ReportsView() {
-  const { refreshShell } = useAppShell();
+  const { refreshShell, hasPermission } = useAppShell();
   const { toast } = useToast();
   const { confirm } = useConfirm();
+
+  const canWriteReports = hasPermission("reports:write");
+  const canSendReports = hasPermission("reports:send");
+  const canReadSchedules = hasPermission("schedules:read");
+  const canWriteSchedules = hasPermission("schedules:write");
 
   const [groups, setGroups] = useState<Group[]>([]);
   const [schedules, setSchedules] = useState<ReportSchedule[]>([]);
@@ -75,8 +80,8 @@ export function ReportsView() {
   const load = useCallback(async () => {
     try {
       const [nextGroups, nextSchedules, reportResult] = await Promise.all([
-        api<Group[]>("/v1/groups"),
-        api<ReportSchedule[]>("/v1/report-schedules"),
+        api<Group[]>("/v1/groups").catch(() => []),
+        canReadSchedules ? api<ReportSchedule[]>("/v1/report-schedules") : Promise.resolve([]),
         api<{ items: Report[] }>("/v1/reports?limit=100"),
       ]);
       setGroups(nextGroups);
@@ -87,7 +92,7 @@ export function ReportsView() {
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [canReadSchedules, toast]);
 
   useEffect(() => {
     void load();
@@ -275,16 +280,22 @@ export function ReportsView() {
           <h2>报告中心</h2>
           <p>定时沉淀日报、周报与月报，支持在线精修、版本追溯以及邮件 / Webhook 一键投递补发。</p>
         </div>
-        <div className="page-actions">
-          <button type="button" className="btn btn-secondary" onClick={openNewSchedule}>
-            <PlusIcon />
-            <span>新建定时计划</span>
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => setGenerateOpen(true)}>
-            <SparkleIcon />
-            <span>立即生成报告</span>
-          </button>
-        </div>
+        {(canWriteSchedules || canWriteReports) && (
+          <div className="page-actions">
+            {canWriteSchedules && (
+              <button type="button" className="btn btn-secondary" onClick={openNewSchedule}>
+                <PlusIcon />
+                <span>新建定时计划</span>
+              </button>
+            )}
+            {canWriteReports && (
+              <button type="button" className="btn btn-primary" onClick={() => setGenerateOpen(true)}>
+                <SparkleIcon />
+                <span>立即生成报告</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
@@ -296,13 +307,15 @@ export function ReportsView() {
           >
             报告归档（{reports.length}）
           </button>
-          <button
-            type="button"
-            className={activeTab === "schedules" ? "active" : ""}
-            onClick={() => setActiveTab("schedules")}
-          >
-            定时推送计划（{schedules.length}）
-          </button>
+          {canReadSchedules && (
+            <button
+              type="button"
+              className={activeTab === "schedules" ? "active" : ""}
+              onClick={() => setActiveTab("schedules")}
+            >
+              定时推送计划（{schedules.length}）
+            </button>
+          )}
         </div>
 
         {activeTab === "archive" && (
@@ -381,7 +394,7 @@ export function ReportsView() {
                       {report.document_count} 篇 · {report.source_count} 源 · {formatDate(report.created_at)}
                     </span>
                     <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                      {report.status !== "failed" && (
+                      {report.status !== "failed" && canSendReports && (
                         <button
                           type="button"
                           className="btn btn-soft btn-xs"
@@ -406,18 +419,20 @@ export function ReportsView() {
                       >
                         <DownloadIcon width={15} height={15} />
                       </button>
-                      <button
-                        type="button"
-                        className="icon-btn danger"
-                        title="删除报告"
-                        aria-label={`删除 ${report.title}`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void handleDeleteReport(report);
-                        }}
-                      >
-                        <TrashIcon width={15} height={15} />
-                      </button>
+                      {canWriteReports && (
+                        <button
+                          type="button"
+                          className="icon-btn danger"
+                          title="删除报告"
+                          aria-label={`删除 ${report.title}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void handleDeleteReport(report);
+                          }}
+                        >
+                          <TrashIcon width={15} height={15} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </article>
@@ -428,12 +443,14 @@ export function ReportsView() {
           <div className="empty-state">
             <strong>{reports.length ? "该周期类型下暂无报告" : "还没有已生成的市场报告"}</strong>
             <p>配置大语言模型后，可立即手动生成首份日报 / 周报 / 月报，或配置定时自动推送计划。</p>
-            <div className="empty-actions">
-              <button type="button" className="btn btn-primary" onClick={() => setGenerateOpen(true)}>
-                <SparkleIcon />
-                <span>立即生成报告</span>
-              </button>
-            </div>
+            {canWriteReports && (
+              <div className="empty-actions">
+                <button type="button" className="btn btn-primary" onClick={() => setGenerateOpen(true)}>
+                  <SparkleIcon />
+                  <span>立即生成报告</span>
+                </button>
+              </div>
+            )}
           </div>
         )
       ) : (
@@ -443,10 +460,12 @@ export function ReportsView() {
               <h3>自动化推送计划</h3>
               <p>按设定周期自动汇总目标分组入库文章并推送至邮箱或群机器人 Webhook</p>
             </div>
-            <button type="button" className="btn btn-primary btn-sm" onClick={openNewSchedule}>
-              <PlusIcon />
-              <span>新建计划</span>
-            </button>
+            {canWriteSchedules && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={openNewSchedule}>
+                <PlusIcon />
+                <span>新建计划</span>
+              </button>
+            )}
           </div>
 
           {schedules.length > 0 ? (
@@ -477,40 +496,48 @@ export function ReportsView() {
                         {schedule.last_run_at ? relativeTime(schedule.last_run_at) : "尚未执行"}
                       </div>
                     </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => openEditSchedule(schedule)}
-                      >
-                        <EditIcon />
-                        <span>编辑</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn danger"
-                        title="删除计划"
-                        aria-label={`删除计划 ${schedule.name}`}
-                        onClick={() => void handleDeleteSchedule(schedule)}
-                      >
-                        <TrashIcon />
-                      </button>
-                      <button
-                        type="button"
-                        className={`switch-btn ${schedule.enabled ? "on" : ""}`}
-                        aria-label={schedule.enabled ? "暂停定时计划" : "启用定时计划"}
-                        onClick={() => void handleToggleSchedule(schedule)}
-                      >
-                        <i />
-                      </button>
-                    </div>
+                    {canWriteSchedules ? (
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => openEditSchedule(schedule)}
+                        >
+                          <EditIcon />
+                          <span>编辑</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn danger"
+                          title="删除计划"
+                          aria-label={`删除计划 ${schedule.name}`}
+                          onClick={() => void handleDeleteSchedule(schedule)}
+                        >
+                          <TrashIcon />
+                        </button>
+                        <button
+                          type="button"
+                          className={`switch-btn ${schedule.enabled ? "on" : ""}`}
+                          aria-label={schedule.enabled ? "暂停定时计划" : "启用定时计划"}
+                          onClick={() => void handleToggleSchedule(schedule)}
+                        >
+                          <i />
+                        </button>
+                      </div>
+                    ) : (
+                      <span className={`badge ${schedule.enabled ? "badge-emerald" : "badge-neutral"}`}>
+                        {schedule.enabled ? "运行中" : "已暂停"}
+                      </span>
+                    )}
                   </div>
                 );
               })}
             </div>
           ) : (
             <div style={{ padding: "48px 24px", textAlign: "center", color: "var(--ink-3)", fontSize: 13.5 }}>
-              尚未建立自动推送计划，点击右上角「新建计划」开启定时研报。
+              {canWriteSchedules
+                ? "尚未建立自动推送计划，点击右上角「新建计划」开启定时研报。"
+                : "当前工作空间尚未建立自动推送计划。"}
             </div>
           )}
         </section>

@@ -25,13 +25,19 @@ function greetingPrefix() {
 export function DashboardView() {
   const {
     health,
-    isAdmin,
+    isPlatformAdmin,
+    currentTenant,
+    hasPermission,
     dataVersion,
     navigate,
     openArticleReader,
     openImportDrawer,
     sendPromptToAgent,
   } = useAppShell();
+  const canImport = hasPermission("documents:import");
+  const canUseAgent = hasPermission("agent:use");
+  const canReadReports = hasPermission("reports:read");
+  const canWriteSources = hasPermission("sources:write");
 
   const [data, setData] = useState<DashboardData | null>(null);
   const [monthReports, setMonthReports] = useState<{ total: number; daily: number; weekly: number; monthly: number }>({
@@ -49,7 +55,9 @@ export function DashboardView() {
     try {
       const [dashboard, reportResult] = await Promise.all([
         api<DashboardData>("/v1/dashboard"),
-        api<{ items: Report[] }>("/v1/reports?limit=200").catch(() => ({ items: [] })),
+        canReadReports
+          ? api<{ items: Report[] }>("/v1/reports?limit=200").catch(() => ({ items: [] }))
+          : Promise.resolve({ items: [] as Report[] }),
       ]);
       const monthPrefix = new Date().toISOString().slice(0, 7);
       const thisMonth = reportResult.items.filter((item) => item.created_at.startsWith(monthPrefix));
@@ -63,7 +71,7 @@ export function DashboardView() {
     } catch (err) {
       setError((err as Error).message);
     }
-  }, []);
+  }, [canReadReports]);
 
   useEffect(() => {
     void load();
@@ -153,20 +161,27 @@ export function DashboardView() {
             {greetingPrefix()}，近 24 小时捕获 {data.summary.new_24h} 条新情报
           </h2>
           <p>
-            当前共沉淀 {data.summary.document_count.toLocaleString("zh-CN")} 篇标准化文章，覆盖{" "}
+            {currentTenant ? `「${currentTenant.name}」` : "当前工作空间"}共沉淀{" "}
+            {data.summary.document_count.toLocaleString("zh-CN")} 篇标准化文章，覆盖{" "}
             {data.summary.group_count} 个研究分组与 {totalSources} 个公众号来源。
           </p>
         </div>
-        <div className="page-actions">
-          <button type="button" className="btn btn-secondary" onClick={openImportDrawer}>
-            <PlusIcon />
-            <span>批量导入文章</span>
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => navigate("agent")}>
-            <SparkleIcon />
-            <span>发起 AI 专题分析</span>
-          </button>
-        </div>
+        {(canImport || canUseAgent) && (
+          <div className="page-actions">
+            {canImport && (
+              <button type="button" className="btn btn-secondary" onClick={openImportDrawer}>
+                <PlusIcon />
+                <span>批量导入文章</span>
+              </button>
+            )}
+            {canUseAgent && (
+              <button type="button" className="btn btn-primary" onClick={() => navigate("agent")}>
+                <SparkleIcon />
+                <span>发起 AI 专题分析</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {needsOnboarding && (
@@ -175,13 +190,13 @@ export function DashboardView() {
           <span className="brief-text">
             <strong>快速启动引导：</strong>
             {!health.mp2rssConfigured || !health.llmConfigured
-              ? isAdmin
+              ? isPlatformAdmin
                 ? "请先前往「系统配置」填入 Mp2RSS Feed 密钥与大语言模型 API Key，再添加订阅公众号。"
-                : "系统核心数据源或大语言模型尚未就绪，请联系系统管理员完成「系统配置」。"
+                : "系统核心数据源或大语言模型尚未就绪，请联系平台超级管理员完成「系统配置」。"
               : "核心配置已就绪，请前往「公众号订阅」添加目标公众号或点击右上角批量导入历史文章。"}
           </span>
-          {(!health.mp2rssConfigured || !health.llmConfigured) ? (
-            isAdmin && (
+          {!health.mp2rssConfigured || !health.llmConfigured ? (
+            isPlatformAdmin && (
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -191,13 +206,15 @@ export function DashboardView() {
               </button>
             )
           ) : (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => navigate("sources")}
-            >
-              去添加公众号 →
-            </button>
+            canWriteSources && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => navigate("sources")}
+              >
+                去添加公众号 →
+              </button>
+            )
           )}
         </div>
       )}
@@ -437,19 +454,21 @@ export function DashboardView() {
                             : "正文已标准化入库，等待模型自动提取核心摘要。")}
                       </p>
                       <div className="signal-actions">
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-xs"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            sendPromptToAgent(
-                              `请基于文章《${doc.title}》（来源：${doc.source_name}），结合近期同主题文章分析核心信号与潜在影响。`,
-                            );
-                          }}
-                        >
-                          <SparkleIcon width={13} height={13} />
-                          <span>交给 AI 分析</span>
-                        </button>
+                        {canUseAgent && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              sendPromptToAgent(
+                                `请基于文章《${doc.title}》（来源：${doc.source_name}），结合近期同主题文章分析核心信号与潜在影响。`,
+                              );
+                            }}
+                          >
+                            <SparkleIcon width={13} height={13} />
+                            <span>交给 AI 分析</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-ghost btn-xs"

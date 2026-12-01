@@ -2,12 +2,21 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { api, UNAUTHORIZED_EVENT } from "../../lib/api";
+import {
+  api,
+  setActiveTenantId,
+  TENANT_REVOKED_EVENT,
+  UNAUTHORIZED_EVENT,
+} from "../../lib/api";
 import type {
   AuthMeResponse,
   DashboardData,
   Report,
   SystemReadiness,
+  TenantInfo,
+  TenantMembership,
+  TenantPermission,
+  TenantSummary,
   ViewName,
 } from "../../lib/types";
 import { AgentView } from "../AgentView";
@@ -16,6 +25,7 @@ import { DashboardView } from "../DashboardView";
 import { ReportsView } from "../ReportsView";
 import { SettingsView } from "../SettingsView";
 import { SourcesView } from "../SourcesView";
+import { TenantMembersView } from "../TenantMembersView";
 import { TimelineView } from "../TimelineView";
 import { UsersView } from "../UsersView";
 import { ArticleReaderDrawer } from "../shared/ArticleReaderDrawer";
@@ -26,7 +36,7 @@ import { Modal } from "../ui/Modal";
 import { useToast } from "../ui/ToastProvider";
 import { AppContext, type ShellHealthSummary } from "./AppContext";
 import { CommandPalette } from "./CommandPalette";
-import { ALL_NAV_ITEMS, Sidebar } from "./Sidebar";
+import { ALL_NAV_ITEMS, canAccessNavItem, Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 
 const SIDEBAR_STORAGE_KEY = "wec-work:sidebar-collapsed";
@@ -61,6 +71,7 @@ export function AppShell() {
   const [authState, setAuthState] = useState<AuthMeResponse | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const redirectingRef = useRef(false);
+  const tenantRevokedBusyRef = useRef(false);
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -112,9 +123,11 @@ export function AppShell() {
     try {
       const me = await api<AuthMeResponse>("/v1/auth/me");
       redirectingRef.current = false;
+      setActiveTenantId(me.currentTenant?.id ?? null);
       setAuthState(me);
       setAuthLoading(false);
     } catch {
+      setActiveTenantId(null);
       setAuthState(null);
       setAuthLoading(false);
       redirectToLogin();
@@ -127,12 +140,28 @@ export function AppShell() {
 
   useEffect(() => {
     const onUnauthorized = () => {
+      setActiveTenantId(null);
       setAuthState(null);
       redirectToLogin();
     };
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
   }, [redirectToLogin]);
+
+  useEffect(() => {
+    const onTenantRevoked = () => {
+      if (tenantRevokedBusyRef.current) return;
+      tenantRevokedBusyRef.current = true;
+      toast("当前工作空间权限已变更，已自动切换回可用空间", "error");
+      void refreshAuth().finally(() => {
+        window.setTimeout(() => {
+          tenantRevokedBusyRef.current = false;
+        }, 600);
+      });
+    };
+    window.addEventListener(TENANT_REVOKED_EVENT, onTenantRevoked);
+    return () => window.removeEventListener(TENANT_REVOKED_EVENT, onTenantRevoked);
+  }, [refreshAuth, toast]);
 
   useEffect(() => {
     try {
@@ -155,10 +184,29 @@ export function AppShell() {
     });
   }, []);
 
+  const isPlatformAdmin = Boolean(authState?.user.isPlatformAdmin || authState?.user.role === "admin");
+  const isAdmin = isPlatformAdmin;
+  const canGlobalLogout = Boolean(authState?.capabilities.canGlobalLogout);
+  const permissions = useMemo<TenantPermission[]>(
+    () => authState?.permissions ?? [],
+    [authState?.permissions],
+  );
+  const permissionSet = useMemo(() => new Set<TenantPermission>(permissions), [permissions]);
+  const hasPermission = useCallback(
+    (permission: TenantPermission) => permissionSet.has(permission),
+    [permissionSet],
+  );
+  const canReadDashboard = permissionSet.has("dashboard:read");
+  const canReadReports = permissionSet.has("reports:read");
+  const canImport = permissionSet.has("documents:import");
+  const canConfigureSettings = isPlatformAdmin || permissionSet.has("settings:manage");
+
   const refreshShell = useCallback(() => {
     Promise.all([
-      api<DashboardData>("/v1/dashboard").catch(() => null),
-      api<{ items: Array<{ id: string }> }>("/v1/reports?limit=200").catch(() => ({ items: [] })),
+      canReadDashboard ? api<DashboardData>("/v1/dashboard").catch(() => null) : Promise.resolve(null),
+      canReadReports
+        ? api<{ items: Array<{ id: string }> }>("/v1/reports?limit=200").catch(() => ({ items: [] }))
+        : Promise.resolve({ items: [] }),
       api<SystemReadiness>("/v1/system/readiness").catch(() => null),
     ]).then(([dash, reportRes, readiness]) => {
       setHealth({
@@ -176,13 +224,13 @@ export function AppShell() {
         loaded: true,
       });
     });
-  }, []);
+  }, [canReadDashboard, canReadReports]);
 
   useEffect(() => {
     if (authState?.user) {
       refreshShell();
     }
-  }, [authState?.user, refreshShell]);
+  }, [authState?.user.id, authState?.currentTenant?.id, refreshShell]);
 
   // Sync URL search params when pathname changes
   useEffect(() => {
@@ -268,6 +316,88 @@ export function AppShell() {
     setDataVersion((v) => v + 1);
   }, []);
 
+  const applyTenantSwitchResult = useCallback(
+    (res: {
+      currentTenant: TenantInfo;
+      membership: TenantMembership;
+      permissions: TenantPermission[];
+      tenants: TenantSummary[];
+    }) => {
+      setActiveTenantId(res.currentTenant.id);
+      setAuthState((curr) =>
+        curr
+          ? {
+              ...curr,
+              session: { ...curr.session, activeTenantId: res.currentTenant.id },
+              currentTenant: res.currentTenant,
+              membership: res.membership,
+              permissions: res.permissions,
+              tenants: res.tenants,
+            }
+          : curr,
+      );
+      setTimelineSourceId("");
+      setArticlesQuery({ group: "", source: "" });
+      setAgentReportId("");
+      setReaderState(null);
+      setCmdReport(null);
+      setImportOpen(false);
+      setHealth(INITIAL_HEALTH);
+      setDataVersion((v) => v + 1);
+
+      const nextPermSet = new Set<TenantPermission>(res.permissions);
+      const currentNav = ALL_NAV_ITEMS.find((item) => item.id === view);
+      if (currentNav && !canAccessNavItem(currentNav, isPlatformAdmin, (p) => nextPermSet.has(p))) {
+        router.push("/dashboard");
+      }
+    },
+    [isPlatformAdmin, router, view],
+  );
+
+  const switchTenant = useCallback(
+    async (tenantId: string) => {
+      try {
+        const res = await api<{
+          currentTenant: TenantInfo;
+          membership: TenantMembership;
+          permissions: TenantPermission[];
+          tenants: TenantSummary[];
+        }>("/v1/tenants/switch", {
+          method: "POST",
+          body: JSON.stringify({ tenantId }),
+        });
+        applyTenantSwitchResult(res);
+        toast(`已切换至工作空间「${res.currentTenant.name}」`);
+      } catch (error) {
+        toast((error as Error).message, "error");
+        throw error;
+      }
+    },
+    [applyTenantSwitchResult, toast],
+  );
+
+  const createTeamTenant = useCallback(
+    async (name: string) => {
+      try {
+        const res = await api<{
+          currentTenant: TenantInfo;
+          membership: TenantMembership;
+          permissions: TenantPermission[];
+          tenants: TenantSummary[];
+        }>("/v1/tenants", {
+          method: "POST",
+          body: JSON.stringify({ name }),
+        });
+        applyTenantSwitchResult(res);
+        toast(`已创建并切换至团队工作空间「${res.currentTenant.name}」`);
+      } catch (error) {
+        toast((error as Error).message, "error");
+        throw error;
+      }
+    },
+    [applyTenantSwitchResult, toast],
+  );
+
   const logout = useCallback(
     async (mode: "local" | "global") => {
       try {
@@ -275,6 +405,7 @@ export function AppShell() {
           method: "POST",
           body: JSON.stringify({ mode }),
         });
+        setActiveTenantId(null);
         setAuthState(null);
         if (mode === "global" && /^https?:\/\//i.test(res.redirectUrl)) {
           window.location.assign(res.redirectUrl);
@@ -319,9 +450,6 @@ export function AppShell() {
     }
   }
 
-  const isAdmin = authState?.user.role === "admin";
-  const canGlobalLogout = Boolean(authState?.capabilities.canGlobalLogout);
-
   const contextValue = useMemo(
     () =>
       authState
@@ -330,6 +458,16 @@ export function AppShell() {
             user: authState.user,
             session: authState.session,
             isAdmin,
+            isPlatformAdmin,
+            currentTenant: authState.currentTenant ?? null,
+            membership: authState.membership ?? null,
+            tenants: authState.tenants ?? [],
+            permissions,
+            permissionDefinitions: authState.permissionDefinitions ?? [],
+            roleDefaults: authState.roleDefaults,
+            hasPermission,
+            switchTenant,
+            createTeamTenant,
             canGlobalLogout,
             health,
             dataVersion,
@@ -337,7 +475,13 @@ export function AppShell() {
             consumeAgentPrompt,
             sendPromptToAgent,
             openArticleReader,
-            openImportDrawer: () => setImportOpen(true),
+            openImportDrawer: () => {
+              if (!canImport) {
+                toast("当前工作空间权限不支持导入文章", "error");
+                return;
+              }
+              setImportOpen(true);
+            },
             openCommandPalette: () => setCmdOpen(true),
             openChangePassword: () => setPasswordModalOpen(true),
             navigate,
@@ -351,17 +495,24 @@ export function AppShell() {
       authState,
       bumpDataVersion,
       canGlobalLogout,
+      canImport,
       consumeAgentPrompt,
+      createTeamTenant,
       dataVersion,
+      hasPermission,
       health,
       isAdmin,
+      isPlatformAdmin,
       logout,
       navigate,
       openArticleReader,
       pendingAgentPrompt,
+      permissions,
       refreshAuth,
       refreshShell,
       sendPromptToAgent,
+      switchTenant,
+      toast,
       view,
     ],
   );
@@ -388,7 +539,11 @@ export function AppShell() {
     );
   }
 
-  const isAdminRestrictedView = view === "users" && !isAdmin;
+  const currentNavItem = ALL_NAV_ITEMS.find((item) => item.id === view);
+  const isRestrictedView = Boolean(
+    currentNavItem && !canAccessNavItem(currentNavItem, isPlatformAdmin, hasPermission),
+  );
+  const tenantKey = authState.currentTenant?.id ?? "default";
 
   return (
     <AppContext.Provider value={contextValue}>
@@ -397,9 +552,13 @@ export function AppShell() {
           activeView={view}
           collapsed={collapsed}
           mobileOpen={mobileNavOpen}
-          isAdmin={isAdmin}
+          isPlatformAdmin={isPlatformAdmin}
           user={authState.user}
           session={authState.session}
+          currentTenant={authState.currentTenant ?? null}
+          membership={authState.membership ?? null}
+          tenants={authState.tenants ?? []}
+          hasPermission={hasPermission}
           canGlobalLogout={canGlobalLogout}
           onToggleCollapse={toggleCollapse}
           onCloseMobile={() => setMobileNavOpen(false)}
@@ -407,6 +566,8 @@ export function AppShell() {
             if (nextView === "articles") setArticlesQuery({ group: "", source: "" });
             if (nextView === "agent") setAgentReportId("");
           }}
+          onSwitchTenant={switchTenant}
+          onCreateTeamTenant={createTeamTenant}
           onOpenChangePassword={() => setPasswordModalOpen(true)}
           onNavigate={(next) => navigate(next)}
           onLogout={logout}
@@ -416,7 +577,9 @@ export function AppShell() {
         <main className="workspace">
           <Topbar
             view={view}
-            isAdmin={isAdmin}
+            isAdmin={isPlatformAdmin}
+            canImport={canImport}
+            canConfigureSettings={canConfigureSettings}
             health={health}
             onOpenMobileNav={() => setMobileNavOpen(true)}
             onOpenCmd={() => setCmdOpen(true)}
@@ -426,15 +589,19 @@ export function AppShell() {
           />
 
           <div className={`main-scroll ${view === "agent" ? "agent-mode" : ""}`}>
-            {isAdminRestrictedView ? (
+            {isRestrictedView ? (
               <div className="container">
                 <div className="empty-state forbidden-card">
                   <div className="forbidden-icon">
                     <ShieldIcon width={24} height={24} />
                   </div>
-                  <strong>仅管理员可访问此页面</strong>
+                  <strong>
+                    {view === "users" ? "仅平台超级管理员可访问此页面" : "当前工作空间无访问权限"}
+                  </strong>
                   <p>
-                    当前登录账号「{authState.user.displayName}」角色为普通成员，无权访问用户与权限管理。如需调整平台成员、管理员角色或认证审计，请联系系统管理员。
+                    {view === "users"
+                      ? `当前登录账号「${authState.user.displayName}」非平台超级管理员，无权访问平台级用户与全局认证审计。`
+                      : `当前在工作空间「${authState.currentTenant?.name ?? "默认工作空间"}」中的权限不包含「${currentNavItem?.label ?? view}」。如需开通，请联系该空间管理员调整成员权限，或在左上角切换至其他工作空间。`}
                   </p>
                   <div className="empty-actions">
                     <button
@@ -449,23 +616,28 @@ export function AppShell() {
               </div>
             ) : (
               <>
-                {view === "dashboard" && <DashboardView />}
-                {view === "agent" && <AgentView initialReportId={agentReportId} />}
-                {view === "sources" && <SourcesView onOpenTimeline={openTimeline} />}
+                {view === "dashboard" && <DashboardView key={tenantKey} />}
+                {view === "agent" && <AgentView key={tenantKey} initialReportId={agentReportId} />}
+                {view === "sources" && (
+                  <SourcesView key={tenantKey} onOpenTimeline={openTimeline} />
+                )}
                 {view === "timeline" && (
                   <TimelineView
+                    key={tenantKey}
                     initialSourceId={timelineSourceId}
                     onSourceChange={changeTimelineSource}
                   />
                 )}
                 {view === "articles" && (
                   <ArticlesView
+                    key={tenantKey}
                     initialGroupId={articlesQuery.group}
                     initialSourceId={articlesQuery.source}
                   />
                 )}
-                {view === "reports" && <ReportsView />}
-                {view === "settings" && <SettingsView />}
+                {view === "reports" && <ReportsView key={tenantKey} />}
+                {view === "members" && <TenantMembersView key={tenantKey} />}
+                {view === "settings" && <SettingsView key={tenantKey} />}
                 {view === "users" && <UsersView />}
               </>
             )}

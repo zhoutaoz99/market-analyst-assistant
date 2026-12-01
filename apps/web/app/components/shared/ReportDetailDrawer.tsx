@@ -42,7 +42,10 @@ export function ReportCanvas({
 }: ReportCanvasProps) {
   const { toast } = useToast();
   const { confirm } = useConfirm();
-  const { navigate } = useAppShell();
+  const { navigate, hasPermission } = useAppShell();
+  const canWriteReports = hasPermission("reports:write");
+  const canSendReports = hasPermission("reports:send");
+  const canUseAgent = hasPermission("agent:use");
 
   const [report, setReport] = useState<Report>(initialReport);
   const [versions, setVersions] = useState<ReportVersion[]>([]);
@@ -157,29 +160,33 @@ export function ReportCanvas({
     <>
       <header className={embedded ? "pane-head" : "reader-head"}>
         <div className="reader-head-left">
-          <div className="segmented" style={{ padding: 2 }}>
-            <button
-              type="button"
-              style={{ padding: "4px 10px", fontSize: 12.5 }}
-              className={!editMode ? "active" : ""}
-              onClick={() => setEditMode(false)}
-            >
-              阅读
-            </button>
-            <button
-              type="button"
-              style={{ padding: "4px 10px", fontSize: 12.5 }}
-              className={editMode ? "active" : ""}
-              onClick={() => {
-                setSelectedVersion("current");
-                setDraftTitle(report.title);
-                setDraftMarkdown(report.content_markdown);
-                setEditMode(true);
-              }}
-            >
-              编辑
-            </button>
-          </div>
+          {canWriteReports ? (
+            <div className="segmented" style={{ padding: 2 }}>
+              <button
+                type="button"
+                style={{ padding: "4px 10px", fontSize: 12.5 }}
+                className={!editMode ? "active" : ""}
+                onClick={() => setEditMode(false)}
+              >
+                阅读
+              </button>
+              <button
+                type="button"
+                style={{ padding: "4px 10px", fontSize: 12.5 }}
+                className={editMode ? "active" : ""}
+                onClick={() => {
+                  setSelectedVersion("current");
+                  setDraftTitle(report.title);
+                  setDraftMarkdown(report.content_markdown);
+                  setEditMode(true);
+                }}
+              >
+                编辑
+              </button>
+            </div>
+          ) : (
+            <span className="badge badge-neutral">只读预览</span>
+          )}
 
           {versions.length > 0 ? (
             <select
@@ -215,7 +222,7 @@ export function ReportCanvas({
         </div>
 
         <div className="reader-head-actions">
-          {!embedded && (
+          {!embedded && canUseAgent && (
             <button
               type="button"
               className="btn btn-soft btn-sm"
@@ -232,7 +239,7 @@ export function ReportCanvas({
             <CopyIcon />
             <span>复制</span>
           </button>
-          {report.status !== "failed" && (
+          {report.status !== "failed" && canSendReports && (
             <button type="button" className="btn btn-soft btn-sm" onClick={() => setSendOpen(true)}>
               <SendIcon />
               <span>投递</span>
@@ -250,7 +257,7 @@ export function ReportCanvas({
           >
             <DownloadIcon />
           </button>
-          {!embedded && (
+          {!embedded && canWriteReports && (
             <button
               type="button"
               className="icon-btn danger"

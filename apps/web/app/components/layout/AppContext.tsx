@@ -4,6 +4,12 @@ import { createContext, useContext } from "react";
 import type {
   AuthSessionInfo,
   AuthUser,
+  PermissionDefinition,
+  TenantInfo,
+  TenantMembership,
+  TenantPermission,
+  TenantRole,
+  TenantSummary,
   ViewName,
 } from "../../lib/types";
 
@@ -27,6 +33,16 @@ export interface AppContextValue {
   user: AuthUser;
   session: AuthSessionInfo;
   isAdmin: boolean;
+  isPlatformAdmin: boolean;
+  currentTenant: TenantInfo | null;
+  membership: TenantMembership | null;
+  tenants: TenantSummary[];
+  permissions: TenantPermission[];
+  permissionDefinitions: PermissionDefinition[];
+  roleDefaults: Record<TenantRole, TenantPermission[]>;
+  hasPermission: (permission: TenantPermission) => boolean;
+  switchTenant: (tenantId: string) => Promise<void>;
+  createTeamTenant: (name: string) => Promise<void>;
   canGlobalLogout: boolean;
   health: ShellHealthSummary;
   dataVersion: number;

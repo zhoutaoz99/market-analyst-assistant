@@ -92,16 +92,20 @@ function normalizeOidcCompare(config: OidcConfig) {
 }
 
 export function SettingsView() {
-  const { refreshShell, isAdmin } = useAppShell();
+  const { refreshShell, isPlatformAdmin, currentTenant, hasPermission } = useAppShell();
   const { toast } = useToast();
 
-  const allowedSections = useMemo<SettingsSectionId[]>(
-    () => (isAdmin ? ["mp2rss", "llm", "delivery", "oidc"] : ["delivery"]),
-    [isAdmin],
-  );
+  const canManageDelivery = hasPermission("settings:manage");
+  const allowedSections = useMemo<SettingsSectionId[]>(() => {
+    const sections: SettingsSectionId[] = [];
+    if (isPlatformAdmin) sections.push("mp2rss", "llm");
+    if (canManageDelivery) sections.push("delivery");
+    if (isPlatformAdmin) sections.push("oidc");
+    return sections;
+  }, [canManageDelivery, isPlatformAdmin]);
 
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>(() =>
-    isAdmin ? "mp2rss" : "delivery",
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
+    () => allowedSections[0] ?? "delivery",
   );
   const [loaded, setLoaded] = useState(false);
 
@@ -142,7 +146,7 @@ export function SettingsView() {
       const tabParam = new URLSearchParams(window.location.search).get("tab");
       if (tabParam && allowedSections.includes(tabParam as SettingsSectionId)) {
         setActiveSection(tabParam as SettingsSectionId);
-      } else {
+      } else if (allowedSections.length > 0) {
         const fallback = allowedSections[0];
         setActiveSection(fallback);
         if (tabParam) {
@@ -151,52 +155,56 @@ export function SettingsView() {
       }
     }
 
-    if (isAdmin) {
-      Promise.all([
-        api<Mp2RssConfig>("/v1/settings/mp2rss"),
-        api<LlmConfig>("/v1/settings/llm"),
-        api<DeliveryConfig>("/v1/settings/delivery"),
-        api<OidcConfig>("/v1/settings/oidc"),
-      ])
-        .then(([m, l, d, o]) => {
-          if (cancelled) return;
-          const nextAdminInput = (o.adminEmployeeNos ?? []).join(", ");
-          setMp2Rss(m);
-          setLlm(l);
-          setDelivery(d);
-          setOidc(o);
-          setAdminEmpInput(nextAdminInput);
-          setSaved({ mp2rss: m, llm: l, delivery: d, oidc: o, adminEmpInput: nextAdminInput });
-          setLoaded(true);
-        })
-        .catch((error: Error) => {
-          if (cancelled) return;
-          toast(error.message, "error");
-          setLoaded(true);
+    const requests: [
+      Promise<Mp2RssConfig | null>,
+      Promise<LlmConfig | null>,
+      Promise<DeliveryConfig | null>,
+      Promise<OidcConfig | null>,
+    ] = [
+      isPlatformAdmin ? api<Mp2RssConfig>("/v1/settings/mp2rss") : Promise.resolve(null),
+      isPlatformAdmin ? api<LlmConfig>("/v1/settings/llm") : Promise.resolve(null),
+      canManageDelivery
+        ? api<DeliveryConfig>("/v1/tenants/current/settings/delivery")
+        : Promise.resolve(null),
+      isPlatformAdmin ? api<OidcConfig>("/v1/settings/oidc") : Promise.resolve(null),
+    ];
+
+    Promise.all(requests)
+      .then(([m, l, d, o]) => {
+        if (cancelled) return;
+        const nextMp2Rss = m ?? DEFAULT_MP2RSS;
+        const nextLlm = l ?? DEFAULT_LLM;
+        const nextDelivery = d ?? DEFAULT_DELIVERY;
+        const nextOidc = o ?? DEFAULT_OIDC;
+        const nextAdminInput = (nextOidc.adminEmployeeNos ?? []).join(", ");
+        setMp2Rss(nextMp2Rss);
+        setLlm(nextLlm);
+        setDelivery(nextDelivery);
+        setOidc(nextOidc);
+        setAdminEmpInput(nextAdminInput);
+        setSaved({
+          mp2rss: nextMp2Rss,
+          llm: nextLlm,
+          delivery: nextDelivery,
+          oidc: nextOidc,
+          adminEmpInput: nextAdminInput,
         });
-    } else {
-      api<DeliveryConfig>("/v1/settings/delivery")
-        .then((d) => {
-          if (cancelled) return;
-          setDelivery(d);
-          setSaved((curr) => ({ ...curr, delivery: d }));
-          setLoaded(true);
-        })
-        .catch((error: Error) => {
-          if (cancelled) return;
-          toast(error.message, "error");
-          setLoaded(true);
-        });
-    }
+        setLoaded(true);
+      })
+      .catch((error: Error) => {
+        if (cancelled) return;
+        toast(error.message, "error");
+        setLoaded(true);
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [allowedSections, isAdmin, toast]);
+  }, [allowedSections, canManageDelivery, currentTenant?.id, isPlatformAdmin, toast]);
 
   const effectiveSection: SettingsSectionId = allowedSections.includes(activeSection)
     ? activeSection
-    : allowedSections[0];
+    : (allowedSections[0] ?? "delivery");
 
   function selectSection(next: SettingsSectionId) {
     if (!allowedSections.includes(next)) return;
@@ -218,7 +226,9 @@ export function SettingsView() {
     if (!allowedSections.includes(key)) return;
     setBusy(key);
     try {
-      const next = await api<T>(`/v1/settings/${key}`, {
+      const endpoint =
+        key === "delivery" ? "/v1/tenants/current/settings/delivery" : `/v1/settings/${key}`;
+      const next = await api<T>(endpoint, {
         method: "PUT",
         body: JSON.stringify(value),
       });
@@ -255,7 +265,7 @@ export function SettingsView() {
   }
 
   async function testConnection(key: "mp2rss" | "llm" | "oidc", path: string, label: string) {
-    if (!isAdmin) return;
+    if (!isPlatformAdmin) return;
     setBusy(`test-${key}`);
     const started = performance.now();
     try {
@@ -292,30 +302,31 @@ export function SettingsView() {
     }
     return {
       mp2rss:
-        isAdmin &&
+        isPlatformAdmin &&
         (mp2rss.baseUrl !== saved.mp2rss.baseUrl || mp2rss.feedKey !== saved.mp2rss.feedKey),
       llm:
-        isAdmin &&
+        isPlatformAdmin &&
         (llm.baseUrl !== saved.llm.baseUrl ||
           llm.apiKey !== saved.llm.apiKey ||
           llm.model !== saved.llm.model ||
           llm.temperature !== saved.llm.temperature ||
           llm.maxDocuments !== saved.llm.maxDocuments),
       delivery:
-        delivery.smtpHost !== saved.delivery.smtpHost ||
-        delivery.smtpPort !== saved.delivery.smtpPort ||
-        delivery.smtpSecure !== saved.delivery.smtpSecure ||
-        delivery.smtpUser !== saved.delivery.smtpUser ||
-        delivery.smtpPassword !== saved.delivery.smtpPassword ||
-        delivery.mailFrom !== saved.delivery.mailFrom ||
-        delivery.webhookUrl !== saved.delivery.webhookUrl ||
-        delivery.webhookBearerToken !== saved.delivery.webhookBearerToken,
+        canManageDelivery &&
+        (delivery.smtpHost !== saved.delivery.smtpHost ||
+          delivery.smtpPort !== saved.delivery.smtpPort ||
+          delivery.smtpSecure !== saved.delivery.smtpSecure ||
+          delivery.smtpUser !== saved.delivery.smtpUser ||
+          delivery.smtpPassword !== saved.delivery.smtpPassword ||
+          delivery.mailFrom !== saved.delivery.mailFrom ||
+          delivery.webhookUrl !== saved.delivery.webhookUrl ||
+          delivery.webhookBearerToken !== saved.delivery.webhookBearerToken),
       oidc:
-        isAdmin &&
+        isPlatformAdmin &&
         (JSON.stringify(normalizeOidcCompare(oidc)) !== JSON.stringify(normalizeOidcCompare(saved.oidc)) ||
           adminEmpInput !== saved.adminEmpInput),
     };
-  }, [adminEmpInput, delivery, isAdmin, llm, loaded, mp2rss, oidc, saved]);
+  }, [adminEmpInput, canManageDelivery, delivery, isPlatformAdmin, llm, loaded, mp2rss, oidc, saved]);
 
   const deliveryReady = Boolean(delivery.smtpHost || delivery.webhookUrl);
   const oidcReady = Boolean(
@@ -452,12 +463,15 @@ export function SettingsView() {
     },
   ];
 
-  const visibleNavItems = allNavItems.filter((item) => !item.adminOnly || isAdmin);
+  const visibleNavItems = allNavItems.filter((item) =>
+    item.adminOnly ? isPlatformAdmin : canManageDelivery,
+  );
   const showModuleNav = visibleNavItems.length > 1;
+  const workspaceLabel = currentTenant ? `「${currentTenant.name}」` : "当前工作空间";
 
   const activePanel = (
     <>
-      {effectiveSection === "mp2rss" && isAdmin && (
+      {effectiveSection === "mp2rss" && isPlatformAdmin && (
         <Mp2RssSettingsSection
           value={mp2rss}
           onChange={setMp2Rss}
@@ -480,7 +494,7 @@ export function SettingsView() {
         />
       )}
 
-      {effectiveSection === "llm" && isAdmin && (
+      {effectiveSection === "llm" && isPlatformAdmin && (
         <LlmSettingsSection
           value={llm}
           onChange={setLlm}
@@ -507,12 +521,12 @@ export function SettingsView() {
         />
       )}
 
-      {effectiveSection === "delivery" && (
+      {effectiveSection === "delivery" && canManageDelivery && (
         <DeliverySettingsSection
           value={delivery}
           onChange={setDelivery}
           onSubmit={(event) =>
-            void save(event, "delivery", "投递通道", delivery, (next) => {
+            void save(event, "delivery", `${workspaceLabel}投递通道`, delivery, (next) => {
               setDelivery(next);
               setSaved((curr) => ({ ...curr, delivery: next }));
             })
@@ -530,7 +544,7 @@ export function SettingsView() {
         />
       )}
 
-      {effectiveSection === "oidc" && isAdmin && (
+      {effectiveSection === "oidc" && isPlatformAdmin && (
         <OidcSettingsSection
           value={oidc}
           adminEmpInput={adminEmpInput}
@@ -559,15 +573,16 @@ export function SettingsView() {
     <div className="container">
       <div className="page-header">
         <div>
-          <h2>系统配置</h2>
+          <h2>{isPlatformAdmin ? "系统与空间配置" : "空间投递配置"}</h2>
           <p>
-            {isAdmin ? (
+            {isPlatformAdmin ? (
               <>
-                所有敏感密钥在服务端经 <strong>AES-256-GCM</strong> 加密落盘，绝不以明文返回浏览器。
+                Mp2RSS、大模型与统一认证为<strong>平台级全局配置</strong>；报告投递通道仅作用于当前工作空间{" "}
+                <strong>{workspaceLabel}</strong>。所有敏感密钥经 <strong>AES-256-GCM</strong> 加密落盘。
               </>
             ) : (
               <>
-                当前可配置报告投递通道（SMTP 与 Webhook）；数据源、大模型与统一认证仅系统管理员可配置。所有敏感密钥经{" "}
+                当前仅配置工作空间 <strong>{workspaceLabel}</strong> 的报告投递通道（SMTP 与 Webhook）；数据源、大模型与统一认证由平台超级管理员统一维护。所有敏感密钥经{" "}
                 <strong>AES-256-GCM</strong> 加密存储。
               </>
             )}
@@ -575,7 +590,7 @@ export function SettingsView() {
         </div>
         <span className="badge badge-emerald" style={{ padding: "5px 12px", fontSize: 12.5 }}>
           <ShieldIcon width={14} height={14} />
-          <span>{isAdmin ? "系统管理员 · AES-256-GCM" : "AES-256-GCM 加密存储"}</span>
+          <span>{isPlatformAdmin ? "平台超级管理员 · AES-256-GCM" : "空间独立配置 · AES-256-GCM"}</span>
         </span>
       </div>
 

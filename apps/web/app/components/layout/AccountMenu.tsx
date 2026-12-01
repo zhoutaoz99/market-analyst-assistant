@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AuthSessionInfo, AuthUser, ViewName } from "../../lib/types";
 import { useConfirm } from "../ui/ConfirmDialog";
-import { ChevronsUpDownIcon, KeyIcon, LogoutIcon, ShieldIcon } from "../ui/Icons";
+import { BuildingIcon, ChevronsUpDownIcon, KeyIcon, LogoutIcon, ShieldIcon } from "../ui/Icons";
 
 function userInitials(user: AuthUser): string {
   const source = (user.displayName || user.username || "U").trim();
@@ -14,6 +14,7 @@ export function AccountMenu({
   user,
   session,
   isAdmin,
+  canManageMembers,
   canGlobalLogout,
   collapsed,
   mobileOpen,
@@ -25,6 +26,7 @@ export function AccountMenu({
   user: AuthUser;
   session: AuthSessionInfo;
   isAdmin: boolean;
+  canManageMembers?: boolean;
   canGlobalLogout: boolean;
   collapsed: boolean;
   mobileOpen: boolean;
@@ -138,6 +140,21 @@ export function AccountMenu({
               <span>{user.hasPassword ? "修改本地登录密码" : "设置本地备用密码"}</span>
             </button>
 
+            {canManageMembers && (
+              <button
+                type="button"
+                className="account-menu-item"
+                onClick={() => {
+                  setOpen(false);
+                  onCloseMobile();
+                  onNavigate("members");
+                }}
+              >
+                <BuildingIcon width={15} height={15} />
+                <span>空间成员与权限</span>
+              </button>
+            )}
+
             {isAdmin && (
               <button
                 type="button"
@@ -149,7 +166,7 @@ export function AccountMenu({
                 }}
               >
                 <ShieldIcon width={15} height={15} />
-                <span>用户与权限管理</span>
+                <span>平台用户管理</span>
               </button>
             )}
 

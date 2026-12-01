@@ -93,6 +93,8 @@
 }
 
 .sidebar.collapsed .brand-text,
+.sidebar.collapsed .tenant-trigger-text,
+.sidebar.collapsed .tenant-trigger-chevron,
 .sidebar.collapsed .nav-group-label,
 .sidebar.collapsed .nav-label,
 .sidebar.collapsed .nav-badge,
@@ -100,6 +102,224 @@
 .sidebar.collapsed .sidebar-account-chevron,
 .sidebar.collapsed .collapse-btn {
   display: none;
+}
+
+/* ================= SIDEBAR TENANT SWITCHER ================= */
+.sidebar-tenant {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  position: relative;
+}
+
+.tenant-trigger {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: transparent;
+  border: 0;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.tenant-trigger:hover {
+  background: var(--surface-subtle);
+}
+
+.tenant-trigger.open {
+  background: var(--surface-muted);
+}
+
+.tenant-trigger:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.sidebar.collapsed .tenant-trigger {
+  justify-content: center;
+  padding: 7px 0;
+}
+
+.tenant-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  font-size: 12.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.tenant-avatar.sm {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.tenant-avatar.personal {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.tenant-avatar.team {
+  background: var(--indigo-bg);
+  color: var(--indigo);
+}
+
+.tenant-trigger-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.tenant-trigger-text strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
+.tenant-trigger-text small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.tenant-trigger-chevron {
+  color: var(--ink-4);
+  flex-shrink: 0;
+  margin-left: auto;
+  opacity: 0.75;
+  transition: color 0.15s, opacity 0.15s;
+}
+
+.tenant-trigger:hover .tenant-trigger-chevron,
+.tenant-trigger.open .tenant-trigger-chevron {
+  color: var(--ink-2);
+  opacity: 1;
+}
+
+.tenant-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 10px;
+  width: 276px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+  z-index: 65;
+}
+
+.sidebar.collapsed .tenant-popover {
+  top: 8px;
+  left: calc(100% + 10px);
+}
+
+.tenant-popover-label {
+  padding: 3px 8px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-4);
+  letter-spacing: 0.03em;
+}
+
+.tenant-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.tenant-option {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 7px 8px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.tenant-option:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.tenant-option.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.tenant-option-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tenant-option-meta strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
+.tenant-option.active .tenant-option-meta strong {
+  color: var(--primary);
+}
+
+.tenant-option-meta small {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.tenant-option-check {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.tenant-option-state {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.tenant-popover-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .sidebar-nav {
@@ -720,12 +940,24 @@
   }
 
   .sidebar.collapsed .brand-text,
+  .sidebar.collapsed .tenant-trigger-text,
+  .sidebar.collapsed .tenant-trigger-chevron,
   .sidebar.collapsed .nav-group-label,
   .sidebar.collapsed .nav-label,
   .sidebar.collapsed .nav-badge,
   .sidebar.collapsed .sidebar-foot-text,
   .sidebar.collapsed .sidebar-account-chevron {
     display: block;
+  }
+
+  .sidebar.collapsed .tenant-trigger {
+    justify-content: flex-start;
+    padding: 7px 10px;
+  }
+
+  .sidebar.collapsed .tenant-popover {
+    top: calc(100% + 4px);
+    left: 10px;
   }
 
   .sidebar.collapsed .nav-item {
@@ -788,7 +1020,14 @@
 
   .health-popover,
   .account-popover {
-    width: min(300px, calc(100vw - 24px));
+    width: min(286px, calc(100vw - 24px));
+  }
+
+  .tenant-popover,
+  .sidebar.collapsed .tenant-popover {
+    left: 10px;
+    right: 10px;
+    width: auto;
   }
 
   .main-scroll {

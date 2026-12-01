@@ -6,10 +6,131 @@ export type ViewName =
   | "articles"
   | "reports"
   | "settings"
+  | "members"
   | "users";
 
 export type UserRole = "admin" | "user";
 export type AuthSource = "local" | "wec_work";
+export type TenantType = "personal" | "team";
+export type TenantRole = "owner" | "admin" | "editor" | "viewer";
+export type TenantPermission =
+  | "dashboard:read"
+  | "sources:read"
+  | "sources:write"
+  | "documents:read"
+  | "documents:import"
+  | "documents:delete"
+  | "reports:read"
+  | "reports:write"
+  | "reports:send"
+  | "schedules:read"
+  | "schedules:write"
+  | "agent:use"
+  | "members:read"
+  | "members:manage"
+  | "settings:manage"
+  | "tenant:manage";
+
+export interface PermissionDefinition {
+  code: TenantPermission;
+  label: string;
+  group: string;
+  description: string;
+}
+
+export interface CustomPermissionsPatch {
+  grant?: TenantPermission[];
+  revoke?: TenantPermission[];
+}
+
+export interface TenantInfo {
+  id: string;
+  name: string;
+  slug: string | null;
+  type: TenantType;
+  ownerUserId: string;
+  disabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TenantSummary {
+  id: string;
+  name: string;
+  slug: string | null;
+  type: TenantType;
+  ownerUserId: string;
+  role: TenantRole;
+  memberCount?: number;
+  createdAt: string;
+}
+
+export interface TenantMembership {
+  id: string;
+  role: TenantRole;
+  customPermissions: CustomPermissionsPatch | null;
+  status: "active" | "disabled";
+  joinedAt: string;
+}
+
+export interface TenantMemberItem {
+  id: string;
+  tenantId: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  employeeNo: string | null;
+  email: string | null;
+  department: string | null;
+  userDisabled: boolean;
+  role: TenantRole;
+  customPermissions: CustomPermissionsPatch | null;
+  permissions: TenantPermission[];
+  status: "active" | "disabled";
+  invitedByName: string | null;
+  joinedAt: string;
+  updatedAt: string;
+}
+
+export interface TenantInvitationItem {
+  id: string;
+  tenantId: string;
+  inviteType: "link" | "employee_no";
+  targetEmployeeNo: string | null;
+  role: Exclude<TenantRole, "owner">;
+  customPermissions: CustomPermissionsPatch | null;
+  permissions: TenantPermission[];
+  maxUses: number;
+  usedCount: number;
+  expired: boolean;
+  exhausted: boolean;
+  active: boolean;
+  expiresAt: string;
+  createdByName: string | null;
+  createdAt: string;
+}
+
+export interface TenantDirectoryUser {
+  id: string;
+  username: string;
+  displayName: string;
+  employeeNo: string | null;
+  department: string | null;
+  isMember: boolean;
+  memberRole: TenantRole | null;
+}
+
+export interface InvitationPreview {
+  tenantId: string;
+  tenantName: string;
+  tenantType: TenantType;
+  inviterName: string | null;
+  role: Exclude<TenantRole, "owner">;
+  permissions: TenantPermission[];
+  expiresAt: string;
+  alreadyMember: boolean;
+  currentRole: TenantRole | null;
+}
 
 export interface AuthUser {
   id: string;
@@ -21,6 +142,8 @@ export interface AuthUser {
   departmentId: string | null;
   leader: string | null;
   role: UserRole;
+  isPlatformAdmin: boolean;
+  defaultTenantId: string | null;
   disabled: boolean;
   authSource: AuthSource;
   hasPassword: boolean;
@@ -34,6 +157,7 @@ export interface AuthSessionInfo {
   id: string;
   authMethod: AuthSource;
   employeeNo: string | null;
+  activeTenantId?: string | null;
   expiresAt: string;
   createdAt: string;
 }
@@ -41,6 +165,12 @@ export interface AuthSessionInfo {
 export interface AuthMeResponse {
   user: AuthUser;
   session: AuthSessionInfo;
+  currentTenant: TenantInfo | null;
+  membership: TenantMembership | null;
+  permissions: TenantPermission[];
+  tenants: TenantSummary[];
+  permissionDefinitions: PermissionDefinition[];
+  roleDefaults: Record<TenantRole, TenantPermission[]>;
   capabilities: {
     oidcEnabled: boolean;
     localLoginEnabled: boolean;
