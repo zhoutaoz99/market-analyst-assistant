@@ -295,11 +295,17 @@
   margin-top: 0;
 }
 
-.prose h1,
-.prose h2 {
+.prose h1 {
   font-size: 22px;
   line-height: 1.38;
-  margin: 22px 0 12px;
+  margin: 22px 0 14px;
+  color: var(--ink);
+}
+
+.prose h2 {
+  font-size: 18.5px;
+  line-height: 1.42;
+  margin: 24px 0 10px;
   color: var(--ink);
 }
 

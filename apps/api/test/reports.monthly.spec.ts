@@ -42,7 +42,10 @@ describe("monthly reports", () => {
       }]),
     } as unknown as DocumentsService;
     const llm = {
-      complete: jest.fn().mockResolvedValue({ content: "# 月报", model: "test-model" }),
+      complete: jest.fn().mockResolvedValue({
+        content: "# 2026年08月 市场情报月报：核心动态\n\n## 核心摘要\n本月市场出现新变化。",
+        model: "test-model",
+      }),
     } as unknown as LlmService;
     const settings = {
       get: jest.fn().mockResolvedValue({ maxDocuments: 40 }),
@@ -71,8 +74,8 @@ describe("monthly reports", () => {
     expect(insertCall?.[1]).toEqual(expect.arrayContaining([
       TENANT_A,
       "monthly",
-      "2026年08月 市场情报月报",
-      "# 月报",
+      "2026年08月 市场情报月报：核心动态",
+      "# 2026年08月 市场情报月报：核心动态\n\n## 核心摘要\n本月市场出现新变化。",
     ]));
   });
 

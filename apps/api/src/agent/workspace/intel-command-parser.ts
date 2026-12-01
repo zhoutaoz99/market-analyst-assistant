@@ -20,7 +20,7 @@ export const INTEL_CLI_HELP = `用法:
   intel articles get <articleId>
   intel reports list [--limit <1-20>]
   intel reports pull <reportId>
-  intel reports create --file <reports/draft.md> --title <标题> --type <daily|weekly|monthly> [--docs <id1,id2>]
+  intel reports create --file <reports/draft.md> --type <daily|weekly|monthly> [--title <标题>] [--docs <id1,id2>]
   intel reports update <reportId> --file <reports/<id>.md> [--title <标题>] [--instruction <修改说明>]`;
 
 /**

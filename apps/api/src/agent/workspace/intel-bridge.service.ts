@@ -556,7 +556,7 @@ export class IntelBridgeService {
       throw new Error("当前工作空间角色无权创建报告，仅支持情报检索与问答");
     }
     const filePath = requireString(params, "file");
-    const title = requireString(params, "title", 300);
+    const title = optionalString(params.title, 300);
     const reportType = requireString(params, "reportType") as ReportType;
     if (!(REPORT_TYPES as readonly string[]).includes(reportType)) {
       throw new Error(`不支持的报告类型：${reportType}，仅支持 daily、weekly、monthly`);
@@ -570,16 +570,23 @@ export class IntelBridgeService {
     }
 
     const created = (await this.reports.createAgentReport(tenantId, {
-      title,
+      ...(title ? { title } : {}),
       reportType,
       contentMarkdown: contentMarkdown.slice(0, 200_000),
       documentIds,
       model: ctx.getModel?.() || undefined,
       createdByUserId: ctx.userId,
-    })) as { id: string; title: string; report_type: string; document_count: number; source_count: number };
+    })) as {
+      id: string;
+      title: string;
+      report_type: string;
+      content_markdown?: string;
+      document_count: number;
+      source_count: number;
+    };
 
     const canonicalFile = `reports/${sanitizeWorkspaceSegment(created.id, "rpt")}.md`;
-    await writeWorkspaceFile(ctx.workspaceDir, canonicalFile, contentMarkdown);
+    await writeWorkspaceFile(ctx.workspaceDir, canonicalFile, created.content_markdown ?? contentMarkdown);
     ctx.onReportSaved?.({ id: created.id, title: created.title, action: "create" });
 
     return {
@@ -623,7 +630,12 @@ export class IntelBridgeService {
         editInstruction,
       },
       "agent",
-    )) as { id: string; title: string; report_type: string };
+    )) as { id: string; title: string; report_type: string; content_markdown?: string };
+
+    if (updated.content_markdown) {
+      const canonicalFile = `reports/${sanitizeWorkspaceSegment(updated.id, "rpt")}.md`;
+      await writeWorkspaceFile(ctx.workspaceDir, canonicalFile, updated.content_markdown);
+    }
 
     ctx.onReportSaved?.({ id: updated.id, title: updated.title, action: "update" });
 

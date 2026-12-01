@@ -165,6 +165,42 @@ describe("IntelBridgeService (multi-tenant domain bridge & UDS IPC)", () => {
     );
     expect(savedEvents).toEqual([{ id: "rpt-1", title: "新能源日报（精简版）", action: "update" }]);
 
+    // Creating report without --title derives title from markdown H1 on the backend
+    const createdReports = {
+      createAgentReport: jest.fn().mockResolvedValue({
+        id: "rpt-2",
+        title: "无参标题日报",
+        report_type: "daily",
+        content_markdown: "# 无参标题日报\n\n## 核心摘要\n内容",
+        document_count: 1,
+        source_count: 1,
+      }),
+    } as unknown as ReportsService;
+    const createBridge = new IntelBridgeService({} as PostgresService, createdReports);
+    await fs.writeFile(
+      path.join(workspaceDir, "reports", "draft.md"),
+      "# 无参标题日报\n\n## 核心摘要\n内容",
+      "utf8",
+    );
+    await createBridge.runIntelArgv(ctx, [
+      "reports",
+      "create",
+      "--file",
+      "reports/draft.md",
+      "--type",
+      "daily",
+      "--docs",
+      "doc-1",
+    ]);
+    expect(createdReports.createAgentReport).toHaveBeenCalledWith(
+      "tnt_alpha",
+      expect.objectContaining({
+        reportType: "daily",
+        contentMarkdown: "# 无参标题日报\n\n## 核心摘要\n内容",
+        documentIds: ["doc-1"],
+      }),
+    );
+
     // Read-only viewer cannot create or update reports
     const readOnlyCtx: IntelBridgeRunContext = { ...ctx, canWriteReports: false };
     await expect(

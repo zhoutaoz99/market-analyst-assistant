@@ -46,15 +46,13 @@ intel articles get <articleId>
 \`\`\`bash
 intel reports list --limit 10
 intel reports pull <reportId>
-intel reports create --file reports/draft.md --title "2026年08月07日 市场情报日报" --type daily --docs doc_1,doc_2
+intel reports create --file reports/draft.md --type daily --docs doc_1,doc_2
 intel reports update <reportId> --file reports/<reportId>.md --instruction "压缩核心摘要为3条"
-intel reports update <reportId> --file reports/<reportId>.md --title "新标题" --instruction "调整标题与风险段"
 \`\`\`
 
 - \`reportType\`（\`--type\`）仅支持：\`daily\`、\`weekly\`、\`monthly\`。
-- \`--file\` 必须是 \`reports/\` 或 \`scratch/\` 下的相对路径。
+- \`--file\` 必须是 \`reports/\` 或 \`scratch/\` 下的相对路径；报告标题直接取自文件首行一级标题（\`# 标题\`），无需重复传 \`--title\`。
 - \`--docs\` 填写本次报告实际引用过的文章 ID（逗号分隔）。
-- 若参数包含空格，请用双引号包裹，例如 \`--title "半导体周报"\`。
 `,
   },
   {
@@ -74,8 +72,8 @@ intel reports update <reportId> --file reports/<reportId>.md --title "新标题"
 1. 若用户限定了分组或公众号，先执行 \`intel groups\` / \`intel sources\` 获取准确 ID。
 2. 执行 \`intel articles search ...\` 检索真实文章；必要时用 \`grep\` / \`read\` / \`intel articles get\` 核实核心数字与原文细节。
 3. 若检索结果为 0 篇，如实告知当前范围暂无入库文章，绝不杜撰内容。
-4. 使用 \`write\` 工具将完整 Markdown 报告写入 \`reports/draft.md\`（长报告可用 \`write\` 起草后再用 \`edit\` 打磨校对）。
-5. 执行 \`intel reports create --file reports/draft.md --title "..." --type <daily|weekly|monthly> --docs <id1,id2,...>\` 将报告保存到报告中心。
+4. 使用 \`write\` 工具将完整 Markdown 报告写入 \`reports/draft.md\`（首行必须为一级标题 \`# 报告标题\`，各章节用二级标题 \`##\`；长报告可用 \`write\` 起草后再用 \`edit\` 打磨校对）。
+5. 执行 \`intel reports create --file reports/draft.md --type <daily|weekly|monthly> --docs <id1,id2,...>\` 将报告保存到报告中心（系统自动以首行 \`# 标题\` 作为报告标题）。
 6. 最终给用户的回复保持简洁：概括核心结论与保存状态，提示用户可在右侧预览、下载或继续对话微调。
 
 ## 3. 报告内容结构要求
@@ -115,7 +113,8 @@ intel reports update <reportId> --file reports/<reportId>.md --title "新标题"
    - 使用 \`edit\` 工具修改目标片段（\`oldText\` 必须精确唯一匹配原文）；多处修改可连续调用 \`edit\`。
    - 仅在用户要求彻底重写整份报告结构时才使用 \`write\` 覆写。
 5. **保存为新版本**：
-   - 运行 \`intel reports update <reportId> --file reports/<reportId>.md --instruction "<简述本次修改要求>"\`（若修改了标题，附带 \`--title "..."\`）。
+   - 若需修改标题，直接用 \`edit\` 修改 \`reports/<reportId>.md\` 首行的 \`# 标题\` 即可。
+   - 运行 \`intel reports update <reportId> --file reports/<reportId>.md --instruction "<简述本次修改要求>"\`，系统会自动同步更新标题与正文。
 6. **简洁答复用户**：
    - 说明具体修改了哪些部分、已保存新版本，并提示可在右侧预览或继续微调。
 `,

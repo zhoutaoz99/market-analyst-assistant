@@ -51,7 +51,6 @@ export function ReportCanvas({
   const [versions, setVersions] = useState<ReportVersion[]>([]);
   const [selectedVersion, setSelectedVersion] = useState<number | "current">("current");
   const [editMode, setEditMode] = useState(false);
-  const [draftTitle, setDraftTitle] = useState(initialReport.title);
   const [draftMarkdown, setDraftMarkdown] = useState(initialReport.content_markdown);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -64,7 +63,6 @@ export function ReportCanvas({
         api<{ items: ReportVersion[] }>(`/v1/reports/${id}/versions`).catch(() => ({ items: [] })),
       ]);
       setReport(detail);
-      setDraftTitle(detail.title);
       setDraftMarkdown(detail.content_markdown);
       setVersions(versionRes.items);
       setSelectedVersion("current");
@@ -75,7 +73,6 @@ export function ReportCanvas({
 
   useEffect(() => {
     setReport(initialReport);
-    setDraftTitle(initialReport.title);
     setDraftMarkdown(initialReport.content_markdown);
     setEditMode(false);
     setSelectedVersion("current");
@@ -108,7 +105,6 @@ export function ReportCanvas({
       const updated = await api<Report>(`/v1/reports/${report.id}`, {
         method: "PATCH",
         body: JSON.stringify({
-          title: draftTitle.trim() || report.title,
           contentMarkdown: draftMarkdown,
           editInstruction: "在线手动编辑",
         }),
@@ -176,7 +172,6 @@ export function ReportCanvas({
                 className={editMode ? "active" : ""}
                 onClick={() => {
                   setSelectedVersion("current");
-                  setDraftTitle(report.title);
                   setDraftMarkdown(report.content_markdown);
                   setEditMode(true);
                 }}
@@ -327,20 +322,16 @@ export function ReportCanvas({
         {editMode ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div>
-              <label className="field-label" htmlFor="report-edit-title">报告标题</label>
-              <input
-                id="report-edit-title"
-                className="input"
-                value={draftTitle}
-                onChange={(event) => setDraftTitle(event.target.value)}
-              />
-            </div>
-            <div>
-              <label className="field-label" htmlFor="report-edit-md">Markdown 正文</label>
+              <label className="field-label" htmlFor="report-edit-md">
+                <span>报告 Markdown</span>
+                <span style={{ fontSize: 12, fontWeight: 400, color: "var(--ink-3)" }}>
+                  首行 # 标题 即为报告标题
+                </span>
+              </label>
               <textarea
                 id="report-edit-md"
                 className="textarea"
-                style={{ minHeight: 440, fontFamily: "var(--font-mono)", fontSize: 13 }}
+                style={{ minHeight: 480, fontFamily: "var(--font-mono)", fontSize: 13 }}
                 value={draftMarkdown}
                 onChange={(event) => setDraftMarkdown(event.target.value)}
               />
@@ -362,7 +353,6 @@ export function ReportCanvas({
         ) : (
           <>
             <article className="prose">
-              <h1 style={{ marginTop: 0, marginBottom: 16 }}>{displayedTitle}</h1>
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 components={{

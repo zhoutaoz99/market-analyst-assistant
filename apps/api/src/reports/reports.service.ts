@@ -7,6 +7,7 @@ import { SettingsService } from "../settings/settings.service";
 import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
 import { DeliveryService } from "./delivery.service";
 import { LlmService } from "./llm.service";
+import { normalizeReportDocument } from "./report-document";
 import {
   CreateReportScheduleDto,
   GenerateReportDto,
@@ -153,7 +154,7 @@ export class ReportsService {
   async createAgentReport(
     tenantId: string,
     input: {
-      title: string;
+      title?: string;
       reportType: ReportType;
       contentMarkdown: string;
       documentIds?: string[];
@@ -161,9 +162,11 @@ export class ReportsService {
       createdByUserId?: string | null;
     },
   ) {
-    const title = input.title.trim().slice(0, 300);
-    const content = input.contentMarkdown.trim();
-    if (!title || !content) throw new ConflictException("报告标题和正文不能为空");
+    const normalized = normalizeReportDocument({
+      contentMarkdown: input.contentMarkdown,
+      title: input.title,
+    });
+    const { title, contentMarkdown: content } = normalized;
     const documentIds = [...new Set(input.documentIds ?? [])].slice(0, 100);
     let documentCount = 0;
     let sourceCount = 0;
@@ -217,15 +220,18 @@ export class ReportsService {
     dto: UpdateReportContentDto,
     editSource: "manual" | "agent" = "manual",
   ) {
-    const content = dto.contentMarkdown.trim();
-    if (!content) throw new ConflictException("报告正文不能为空");
+    if (!dto.contentMarkdown.trim()) throw new ConflictException("报告正文不能为空");
     await this.db.transaction(async (client) => {
       const current = await client.query<{ title: string; content_markdown: string }>(
         "SELECT title,content_markdown FROM reports WHERE id=$1 AND tenant_id=$2 FOR UPDATE",
         [id, tenantId],
       );
       if (!current.rowCount) throw new NotFoundException("报告不存在");
-      const nextTitle = dto.title?.trim().slice(0, 300) || current.rows[0].title;
+      const { title: nextTitle, contentMarkdown: content } = normalizeReportDocument({
+        contentMarkdown: dto.contentMarkdown,
+        title: dto.title,
+        fallbackTitle: current.rows[0].title,
+      });
       const version = await client.query<{ next_version: number }>(
         `SELECT COALESCE(max(version),0)::int + 1 AS next_version
          FROM report_versions WHERE report_id=$1`,
@@ -308,10 +314,11 @@ export class ReportsService {
     const titleDate = options.reportType === "monthly"
       ? now.toFormat("yyyy年LL月")
       : now.toFormat("yyyy年LL月dd日");
-    const title = `${titleDate} 市场情报${reportLabel}`;
+    const defaultTitle = `${titleDate} 市场情报${reportLabel}`;
     const llmConfig = await this.settings.get("llm");
     let sourceCount = 0;
     let documentCount = 0;
+    let title = defaultTitle;
     let content = "";
     let model = "rule-based";
     let status = "generated";
@@ -326,21 +333,36 @@ export class ReportsService {
       documentCount = documents.length;
       sourceCount = new Set(documents.map((item) => item.source_name)).size;
       if (!documents.length) {
-        content = `# ${title}\n\n本期暂无符合条件的新文章。`;
+        const normalized = normalizeReportDocument({
+          contentMarkdown: "本期暂无符合条件的新文章。",
+          title: defaultTitle,
+        });
+        title = normalized.title;
+        content = normalized.contentMarkdown;
       } else {
         const input = documents.map((document, index) =>
           `## ${index + 1}. ${document.title}\n来源：${document.source_name}\n发布时间：${document.published_at}\n链接：${document.canonical_url}\n正文：${String(document.content_markdown ?? "").slice(0, 3500)}`,
         ).join("\n\n");
         const completion = await this.llm.complete(
           `你是一名严谨的中文市场情报分析师。请基于给定文章形成${reportLabel}。` +
-          "只使用输入中的事实，不杜撰；区分事实与判断；保留关键数字、公司、行业和时间；每条重要结论附文章标题作为来源。输出 Markdown。结构应包含：核心摘要、公司与行业动态、供需/价格/订单/资本开支信号、风险与不确定性、值得持续跟踪的事项、文章索引。",
-          `统计周期：${start.toISO()} 至 ${now.toISO()}\n文章共 ${documentCount} 篇，来源 ${sourceCount} 个。\n\n${input}`,
+          "只使用输入中的事实，不杜撰；区分事实与判断；保留关键数字、公司、行业和时间；每条重要结论附文章标题作为来源。输出 Markdown：首行使用一级标题（# 报告标题），各章节使用二级标题（## 章节名）。结构应包含：核心摘要、公司与行业动态、供需/价格/订单/资本开支信号、风险与不确定性、值得持续跟踪的事项、文章索引。",
+          `建议标题：${defaultTitle}\n统计周期：${start.toISO()} 至 ${now.toISO()}\n文章共 ${documentCount} 篇，来源 ${sourceCount} 个。\n\n${input}`,
         );
-        content = completion.content;
+        const normalized = normalizeReportDocument({
+          contentMarkdown: completion.content,
+          fallbackTitle: defaultTitle,
+        });
+        title = normalized.title;
+        content = normalized.contentMarkdown;
         model = completion.model;
       }
     } catch (error) {
-      content = `# ${title}\n\n报告生成失败，请检查文章数据与 LLM 配置后重试。`;
+      const normalized = normalizeReportDocument({
+        contentMarkdown: "报告生成失败，请检查文章数据与 LLM 配置后重试。",
+        title: defaultTitle,
+      });
+      title = normalized.title;
+      content = normalized.contentMarkdown;
       status = "failed";
       failure = error instanceof Error ? error.message : String(error);
     }
