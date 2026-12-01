@@ -60,6 +60,15 @@ export class AgentController {
     return this.agent.deleteConversation(toScope(tenant, user), id);
   }
 
+  @Post(":id/abort")
+  abort(
+    @CurrentTenant() tenant: TenantRequestContext,
+    @CurrentUser() user: PublicUser,
+    @Param("id") id: string,
+  ) {
+    return this.agent.abortConversation(toScope(tenant, user), id);
+  }
+
   @Post(":id/messages")
   send(
     @CurrentTenant() tenant: TenantRequestContext,

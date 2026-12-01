@@ -7,9 +7,22 @@ import {
 } from "@nestjs/common";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
-import { LlmChatMessage, LlmService, LlmToolCall } from "../llm/llm.service";
+import { LlmToolCall } from "../llm/llm.service";
 import { ReportsService } from "../reports/reports.service";
-import { AgentToolScope, AgentToolsService } from "./agent-tools.service";
+import { PiAgentRunner } from "./kernel/pi-agent-runner";
+import type {
+  AgentEvent,
+  AgentMessage,
+  AgentToolResult,
+  AssistantMessage,
+  JsonObject,
+  ToolCall,
+  Usage,
+} from "./kernel/pi-loader";
+import { SystemToolsFactory } from "./tools/system-tools.factory";
+import { publicToolInput, sanitizeToolOutputForDisplay, toolLabel, toolResultSummary } from "./tools/tool-presenter";
+import { BUILTIN_AGENT_SKILLS } from "./workspace/skills.registry";
+import { WorkspaceService } from "./workspace/workspace.service";
 
 export interface AgentActorScope {
   tenantId: string;
@@ -30,17 +43,22 @@ export interface StoredMessage {
     report_title?: string;
     tool_events?: ToolEvent[];
     process?: AgentProcess;
+    model?: string;
+    runtime?: string;
+    aborted?: boolean;
   };
   created_at: string;
 }
 
 interface ToolEvent {
   callId?: string;
+  turn?: number;
   name: string;
   ok: boolean;
   label: string;
   input?: Record<string, unknown>;
   summary?: string;
+  output?: string;
 }
 
 interface AgentProcess {
@@ -55,29 +73,35 @@ export type AgentProgressEvent =
   | { type: "assistant_delta"; delta: string }
   | { type: "assistant_reasoning_delta"; delta: string }
   | { type: "tool_start"; callId: string; name: string; label: string; input: Record<string, unknown> }
-  | { type: "tool_result"; callId: string; name: string; label: string; ok: boolean; summary: string };
+  | { type: "tool_update"; callId: string; name: string; label: string; message: string }
+  | { type: "tool_result"; callId: string; name: string; label: string; ok: boolean; summary: string; output?: string };
 
 type ProgressEmitter = (event: AgentProgressEvent) => void;
 
-const SYSTEM_PROMPT = `你是“Wec-Work”市场情报分析 Agent。当前日期与时间会由系统另行提供。
-你只能依据工具查到的数据库内容陈述事实，不得编造文章、数字或来源。
+interface ActiveRunEntry {
+  tenantId: string;
+  userId: string;
+  abortController: AbortController;
+}
 
-工作规则：
-1. 用户提到分组或公众号名称时，先用 list_groups/list_sources 解析为 ID；不得猜 ID。
-2. 用户要求日报、周报或定制报告时，必须先用 search_articles 按准确范围检索，然后生成完整 Markdown，并调用 create_report 保存。日报默认当天 00:00 至当前时间，周报默认本周一 00:00 至当前时间；若用户明确日期则以用户要求为准。没有文章也要如实说明。
-3. 报告需包含标题、统计口径、核心摘要、主题/公司与行业动态、关键信号、风险与不确定性、后续跟踪、文章索引。重要结论附 Markdown 来源链接，并清楚区分事实与判断。
-4. 用户要求编辑或微调报告时，先用 get_report 读取原稿；若目标不明确可用 list_reports 定位。保留未要求修改的部分，完成后必须调用 update_report 保存新版本。
-5. create_report/update_report 的 contentMarkdown 必须是完整正文，不能是补丁。最终答复简洁说明已完成，并告知可以在右侧预览和下载、通过继续对话微调。
-6. 普通检索问答可直接回答，但要附来源链接。工具报错时解释可执行的下一步。`;
+const EMPTY_USAGE: Usage = {
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
 
 @Injectable()
 export class AgentService {
-  private readonly activeConversations = new Set<string>();
+  private readonly activeRuns = new Map<string, ActiveRunEntry>();
 
   constructor(
     private readonly db: PostgresService,
-    private readonly llm: LlmService,
-    private readonly tools: AgentToolsService,
+    private readonly runner: PiAgentRunner,
+    private readonly workspace: WorkspaceService,
+    private readonly systemTools: SystemToolsFactory,
     private readonly reports: ReportsService,
   ) {}
 
@@ -120,28 +144,54 @@ export class AgentService {
     const reportId = [...messages.rows].reverse().find((message) => message.metadata?.report_id)?.metadata.report_id;
     let activeReport = null;
     if (reportId) {
-      try { activeReport = await this.reports.getReport(scope.tenantId, reportId); } catch { activeReport = null; }
+      try {
+        activeReport = await this.reports.getReport(scope.tenantId, reportId);
+      } catch {
+        activeReport = null;
+      }
     }
     return { ...conversation.rows[0], messages: messages.rows, active_report: activeReport };
   }
 
   async deleteConversation(scope: AgentActorScope, id: string) {
+    const running = this.activeRuns.get(id);
+    if (running && running.tenantId === scope.tenantId && running.userId === scope.userId) {
+      running.abortController.abort();
+    }
     const result = await this.db.query(
       "DELETE FROM agent_conversations WHERE id=$1 AND tenant_id=$2 AND user_id=$3 RETURNING id",
       [id, scope.tenantId, scope.userId],
     );
     if (!result.rowCount) throw new NotFoundException("对话不存在");
+    await this.workspace.removeWorkspace(scope.tenantId, id).catch(() => undefined);
     return { deleted: true };
+  }
+
+  async abortConversation(scope: AgentActorScope, conversationId: string) {
+    const ownerCheck = await this.db.query(
+      "SELECT id FROM agent_conversations WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+      [conversationId, scope.tenantId, scope.userId],
+    );
+    if (!ownerCheck.rowCount) throw new NotFoundException("对话不存在");
+
+    const entry = this.activeRuns.get(conversationId);
+    if (!entry || entry.tenantId !== scope.tenantId || entry.userId !== scope.userId) {
+      return { aborted: false };
+    }
+    entry.abortController.abort();
+    return { aborted: true };
   }
 
   async sendMessage(scope: AgentActorScope, conversationId: string, content: string, emit?: ProgressEmitter) {
     const nextContent = content.trim();
     if (!nextContent) throw new BadRequestException("消息内容不能为空");
-    return this.withConversationLock(conversationId, () => this.run(scope, conversationId, nextContent, emit));
+    return this.withConversationLock(scope, conversationId, (signal) =>
+      this.run(scope, conversationId, nextContent, emit, signal),
+    );
   }
 
   async retryMessage(scope: AgentActorScope, conversationId: string, messageId: string, emit?: ProgressEmitter) {
-    return this.withConversationLock(conversationId, async () => {
+    return this.withConversationLock(scope, conversationId, async (signal) => {
       const ownerCheck = await this.db.query(
         "SELECT id FROM agent_conversations WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
         [conversationId, scope.tenantId, scope.userId],
@@ -159,7 +209,8 @@ export class AgentService {
         "DELETE FROM agent_messages WHERE conversation_id=$1 AND message_order>=$2",
         [conversationId, userMessage.rows[0].message_order],
       );
-      return this.run(scope, conversationId, userMessage.rows[0].content, emit);
+      await this.workspace.resetTransientFiles(scope.tenantId, conversationId).catch(() => undefined);
+      return this.run(scope, conversationId, userMessage.rows[0].content, emit, signal);
     });
   }
 
@@ -172,7 +223,7 @@ export class AgentService {
   ) {
     const nextContent = content.trim();
     if (!nextContent) throw new BadRequestException("消息内容不能为空");
-    return this.withConversationLock(conversationId, async () => {
+    return this.withConversationLock(scope, conversationId, async (signal) => {
       const ownerCheck = await this.db.query(
         "SELECT id FROM agent_conversations WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
         [conversationId, scope.tenantId, scope.userId],
@@ -185,34 +236,64 @@ export class AgentService {
         [messageId, conversationId],
       );
       if (!userMessage.rowCount) throw new NotFoundException("要修改的用户消息不存在");
+
       await this.db.query(
         "DELETE FROM agent_messages WHERE conversation_id=$1 AND message_order>=$2",
         [conversationId, userMessage.rows[0].message_order],
       );
-      return this.run(scope, conversationId, nextContent, emit);
+      await this.workspace.resetTransientFiles(scope.tenantId, conversationId).catch(() => undefined);
+      return this.run(scope, conversationId, nextContent, emit, signal);
     });
   }
 
-  private async withConversationLock<T>(conversationId: string, action: () => Promise<T>) {
-    if (this.activeConversations.has(conversationId)) throw new ConflictException("该对话正在生成回复，请稍候");
-    this.activeConversations.add(conversationId);
+  private async withConversationLock<T>(
+    scope: AgentActorScope,
+    conversationId: string,
+    action: (signal: AbortSignal) => Promise<T>,
+  ) {
+    if (this.activeRuns.has(conversationId)) {
+      throw new ConflictException("该对话正在生成回复，请稍候");
+    }
+    const abortController = new AbortController();
+    this.activeRuns.set(conversationId, {
+      tenantId: scope.tenantId,
+      userId: scope.userId,
+      abortController,
+    });
     try {
-      return await action();
+      return await action(abortController.signal);
     } finally {
-      this.activeConversations.delete(conversationId);
+      this.activeRuns.delete(conversationId);
     }
   }
 
-  private async run(scope: AgentActorScope, conversationId: string, content: string, emit?: ProgressEmitter) {
+  private async run(
+    scope: AgentActorScope,
+    conversationId: string,
+    content: string,
+    emit?: ProgressEmitter,
+    signal?: AbortSignal,
+  ) {
     const toolEvents: ToolEvent[] = [];
     const process: AgentProcess = { statuses: [], thoughts: [], tools: toolEvents };
     const updateStatus = (message: string) => {
       if (process.statuses.at(-1) !== message) process.statuses.push(message);
       safeEmit(emit, { type: "status", message });
     };
+
     updateStatus("正在读取对话上下文");
     const before = await this.getConversation(scope, conversationId);
     const isFirstMessage = !before.messages.some((message) => message.role === "user");
+
+    // Load historical messages before inserting the current user prompt so Pi's runAgentLoop
+    // receives history + new user prompt cleanly without duplicating the prompt.
+    const storedHistory = await this.db.query<StoredMessage>(
+      `SELECT id,role,content,tool_name,tool_call_id,metadata,created_at FROM (
+         SELECT * FROM agent_messages WHERE conversation_id=$1 ORDER BY message_order DESC LIMIT 80
+       ) recent ORDER BY message_order`,
+      [conversationId],
+    );
+
     await this.insertMessage(conversationId, "user", content);
     if (isFirstMessage) {
       await this.db.query(
@@ -221,141 +302,232 @@ export class AgentService {
       );
     }
 
-    const stored = await this.db.query<StoredMessage>(
-      `SELECT id,role,content,tool_name,tool_call_id,metadata,created_at FROM (
-         SELECT * FROM agent_messages WHERE conversation_id=$1 ORDER BY message_order DESC LIMIT 80
-       ) recent ORDER BY message_order`,
-      [conversationId],
-    );
-    const messages: LlmChatMessage[] = [
-      { role: "system", content: `${SYSTEM_PROMPT}\n当前时间（Asia/Shanghai）：${currentTime()}` },
-      ...stored.rows.map((message) => this.toLlmMessage(message)),
-    ];
+    const timeLabel = currentTime();
+    const existingActiveReport = before.active_report as { id?: string; title?: string } | null;
+    const initialActiveReport =
+      existingActiveReport?.id && existingActiveReport?.title
+        ? { id: existingActiveReport.id, title: existingActiveReport.title }
+        : null;
+
+    const sessionWorkspace = await this.workspace.ensureWorkspace({
+      tenantId: scope.tenantId,
+      conversationId,
+      canWriteReports: scope.canWriteReports,
+      currentTimeLabel: timeLabel,
+      activeReport: initialActiveReport,
+    });
+
     let activeReportId: string | undefined;
     let activeReportTitle: string | undefined;
     let model = "";
-    const toolScope: AgentToolScope = {
-      tenantId: scope.tenantId,
-      userId: scope.userId,
+    let turnIndex = -1;
+    const toolMetaByCallId = new Map<string, { label: string; publicInput: Record<string, unknown> }>();
+
+    const tools = this.systemTools.create({
+      runContext: {
+        tenantId: scope.tenantId,
+        userId: scope.userId,
+        canWriteReports: scope.canWriteReports,
+        workspaceDir: sessionWorkspace.rootDir,
+        guard: sessionWorkspace.guard,
+        getModel: () => model,
+        onReportSaved: ({ id, title }) => {
+          activeReportId = id;
+          activeReportTitle = title;
+        },
+      },
+    });
+
+    const systemPrompt = buildSystemPrompt({
+      currentTimeLabel: timeLabel,
       canWriteReports: scope.canWriteReports,
-    };
+      activeReport: initialActiveReport,
+    });
 
-    for (let turn = 0; turn < 8; turn += 1) {
-      safeEmit(emit, { type: "assistant_start", turn });
-      updateStatus(turn === 0 ? "正在理解需求并规划检索步骤" : "正在结合工具结果继续分析");
-      const completion = emit
-        ? await this.llm.chatStream(messages, this.tools.definitions, (delta) => {
-            safeEmit(emit, { type: "assistant_delta", delta });
-          }, (delta) => {
-            safeEmit(emit, { type: "assistant_reasoning_delta", delta });
-          })
-        : await this.llm.chat(messages, this.tools.definitions);
-      model = completion.model;
-      const thought = distinctText([
-        completion.reasoning,
-        completion.toolCalls.length ? completion.content : null,
-      ]).join("\n\n");
-      if (thought) process.thoughts.push({ turn, content: thought });
-      if (!completion.toolCalls.length) {
-        const answer = completion.content || "已完成。";
-        await this.insertMessage(conversationId, "assistant", answer, {
-          reasoning_content: completion.reasoning,
-          report_id: activeReportId,
-          report_title: activeReportTitle,
-          tool_events: toolEvents,
-          process,
-          model,
-        });
-        await this.db.query(
-          "UPDATE agent_conversations SET updated_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
-          [conversationId, scope.tenantId, scope.userId],
-        );
-        return this.getConversation(scope, conversationId);
-      }
+    const historyMessages = storedHistory.rows.map((row) => storedToPiMessage(row));
 
-      const assistantMessage: LlmChatMessage = {
-        role: "assistant",
-        content: completion.content,
-        ...(completion.reasoning ? { reasoning_content: completion.reasoning } : {}),
-        tool_calls: completion.toolCalls,
-      };
-      messages.push(assistantMessage);
-      await this.insertMessage(conversationId, "assistant", completion.content ?? "", {
-        tool_calls: completion.toolCalls,
-        reasoning_content: completion.reasoning,
-      });
-
-      for (const call of completion.toolCalls) {
-        let result: unknown;
-        let ok = true;
-        let args: Record<string, unknown> = {};
-        let publicInput: Record<string, unknown> = {};
-        const label = toolLabel(call.function.name);
-        try {
-          args = parseArguments(call.function.arguments);
-          publicInput = publicToolInput(call.function.name, args);
+    const handleEvent = async (event: AgentEvent) => {
+      switch (event.type) {
+        case "turn_start": {
+          turnIndex += 1;
+          safeEmit(emit, { type: "assistant_start", turn: turnIndex });
+          updateStatus(turnIndex === 0 ? "正在理解需求并规划步骤" : "正在结合工具结果继续分析");
+          break;
+        }
+        case "message_update": {
+          const inner = event.assistantMessageEvent;
+          if (inner.type === "text_delta" && inner.delta) {
+            safeEmit(emit, { type: "assistant_delta", delta: inner.delta });
+          } else if (inner.type === "thinking_delta" && inner.delta) {
+            safeEmit(emit, { type: "assistant_reasoning_delta", delta: inner.delta });
+          }
+          break;
+        }
+        case "tool_execution_start": {
+          const rawArgs = isRecord(event.args) ? event.args : {};
+          const label = toolLabel(event.toolName, rawArgs);
+          const pubInput = publicToolInput(event.toolName, rawArgs);
+          toolMetaByCallId.set(event.toolCallId, { label, publicInput: pubInput });
           safeEmit(emit, {
             type: "tool_start",
-            callId: call.id,
-            name: call.function.name,
+            callId: event.toolCallId,
+            name: event.toolName,
             label,
-            input: publicInput,
+            input: pubInput,
           });
-          result = await this.tools.execute(call.function.name, args, completion.model, toolScope);
-          const candidate = result as { id?: string; report_id?: string };
-          if (call.function.name === "create_report" || call.function.name === "update_report") {
-            activeReportId = candidate.id ?? candidate.report_id;
-            activeReportTitle = typeof (result as { title?: unknown }).title === "string"
-              ? (result as { title: string }).title
-              : activeReportTitle;
-          }
-        } catch (error) {
-          ok = false;
-          result = { error: error instanceof Error ? error.message : String(error) };
+          break;
         }
-        const toolContent = JSON.stringify(result);
-        const summary = toolResultSummary(call.function.name, result, ok);
-        const event = { callId: call.id, name: call.function.name, ok, label, input: publicInput, summary };
-        toolEvents.push(event);
-        safeEmit(emit, {
-          type: "tool_result",
-          callId: call.id,
-          name: call.function.name,
-          label,
-          ok,
-          summary,
-        });
-        messages.push({ role: "tool", content: toolContent, tool_call_id: call.id, name: call.function.name });
-        await this.insertMessage(conversationId, "tool", toolContent, {}, call.function.name, call.id);
+        case "tool_execution_update": {
+          const meta = toolMetaByCallId.get(event.toolCallId);
+          const preview = extractToolResultText(event.partialResult).replace(/\s+/g, " ").trim().slice(0, 140);
+          if (preview) {
+            safeEmit(emit, {
+              type: "tool_update",
+              callId: event.toolCallId,
+              name: event.toolName,
+              label: meta?.label ?? toolLabel(event.toolName),
+              message: preview,
+            });
+          }
+          break;
+        }
+        case "tool_execution_end": {
+          const meta = toolMetaByCallId.get(event.toolCallId);
+          const label = meta?.label ?? toolLabel(event.toolName);
+          const pubInput = meta?.publicInput ?? {};
+          const ok = !event.isError;
+          const resultText = extractToolResultText(event.result);
+          const summary = toolResultSummary(event.toolName, event.result?.details, ok, resultText);
+          const output = sanitizeToolOutputForDisplay(resultText);
+          toolEvents.push({
+            callId: event.toolCallId,
+            turn: Math.max(turnIndex, 0),
+            name: event.toolName,
+            ok,
+            label,
+            input: pubInput,
+            summary,
+            ...(output ? { output } : {}),
+          });
+          safeEmit(emit, {
+            type: "tool_result",
+            callId: event.toolCallId,
+            name: event.toolName,
+            label,
+            ok,
+            summary,
+            ...(output ? { output } : {}),
+          });
+          break;
+        }
+        case "message_end": {
+          if (event.message.role === "assistant") {
+            const assistantMsg = event.message;
+            if (assistantMsg.model && assistantMsg.model !== "configured-llm") {
+              model = assistantMsg.model;
+            }
+            const { text, reasoning, toolCalls } = extractAssistantParts(assistantMsg);
+            const thought = distinctText([reasoning, toolCalls.length ? text : null]).join("\n\n");
+            if (thought) {
+              process.thoughts.push({ turn: Math.max(turnIndex, 0), content: thought });
+            }
+            if (toolCalls.length > 0) {
+              await this.insertMessage(conversationId, "assistant", text ?? "", {
+                tool_calls: toolCalls.map(toStoredToolCall),
+                ...(reasoning ? { reasoning_content: reasoning } : {}),
+                runtime: "pi",
+              });
+            }
+          } else if (event.message.role === "toolResult") {
+            const toolContent = event.message.content
+              .map((part) => (part.type === "text" ? part.text : "[image]"))
+              .join("\n");
+            await this.insertMessage(
+              conversationId,
+              "tool",
+              toolContent,
+              { runtime: "pi", is_error: event.message.isError },
+              event.message.toolName,
+              event.message.toolCallId,
+            );
+          }
+          break;
+        }
       }
-    }
-
-    const answer = "这次任务需要的工具步骤过多，已安全停止。请缩小文章范围或拆分要求后重试。";
-    await this.insertMessage(conversationId, "assistant", answer, { tool_events: toolEvents, process, model });
-    throw new ServiceUnavailableException(answer);
-  }
-
-  private toLlmMessage(message: StoredMessage): LlmChatMessage {
-    if (message.role === "tool") {
-      return { role: "tool", content: message.content, name: message.tool_name, tool_call_id: message.tool_call_id };
-    }
-    if (message.role === "assistant" && message.metadata?.tool_calls?.length) {
-      return {
-        role: "assistant",
-        content: message.content || null,
-        ...(message.metadata.reasoning_content
-          ? { reasoning_content: message.metadata.reasoning_content }
-          : {}),
-        tool_calls: message.metadata.tool_calls,
-      };
-    }
-    return {
-      role: message.role,
-      content: message.content,
-      ...(message.role === "assistant" && message.metadata?.reasoning_content
-        ? { reasoning_content: message.metadata.reasoning_content }
-        : {}),
     };
+
+    const runResult = await this.runner.run({
+      systemPrompt,
+      history: historyMessages,
+      userPrompt: content,
+      tools,
+      preferStreaming: Boolean(emit),
+      signal,
+      onEvent: handleEvent,
+    });
+
+    if (runResult.model) {
+      model = runResult.model;
+    }
+
+    if (runResult.aborted) {
+      const partial = runResult.finalAssistantMessage
+        ? extractAssistantParts(runResult.finalAssistantMessage)
+        : { text: null, reasoning: null, toolCalls: [] };
+      const answer = partial.text ? `${partial.text}\n\n*（已手动停止生成）*` : "已停止生成。";
+      await this.insertMessage(conversationId, "assistant", answer, {
+        ...(partial.reasoning ? { reasoning_content: partial.reasoning } : {}),
+        report_id: activeReportId,
+        report_title: activeReportTitle,
+        tool_events: toolEvents,
+        process,
+        model,
+        runtime: "pi",
+        aborted: true,
+      });
+      await this.db.query(
+        "UPDATE agent_conversations SET updated_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+        [conversationId, scope.tenantId, scope.userId],
+      );
+      return this.getConversation(scope, conversationId);
+    }
+
+    if (runResult.errorMessage) {
+      throw new ServiceUnavailableException(runResult.errorMessage);
+    }
+
+    if (runResult.reachedMaxTurns) {
+      const answer = "这次任务需要的工具步骤过多，已安全停止。请缩小文章范围或拆分要求后重试。";
+      await this.insertMessage(conversationId, "assistant", answer, {
+        report_id: activeReportId,
+        report_title: activeReportTitle,
+        tool_events: toolEvents,
+        process,
+        model,
+        runtime: "pi",
+      });
+      throw new ServiceUnavailableException(answer);
+    }
+
+    const finalParts = runResult.finalAssistantMessage
+      ? extractAssistantParts(runResult.finalAssistantMessage)
+      : { text: null, reasoning: null, toolCalls: [] };
+    const answer = finalParts.text || "已完成。";
+
+    await this.insertMessage(conversationId, "assistant", answer, {
+      ...(finalParts.reasoning ? { reasoning_content: finalParts.reasoning } : {}),
+      report_id: activeReportId,
+      report_title: activeReportTitle,
+      tool_events: toolEvents,
+      process,
+      model,
+      runtime: "pi",
+    });
+    await this.db.query(
+      "UPDATE agent_conversations SET updated_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+      [conversationId, scope.tenantId, scope.userId],
+    );
+    return this.getConversation(scope, conversationId);
   }
 
   private async insertMessage(
@@ -369,39 +541,159 @@ export class AgentService {
     await this.db.query(
       `INSERT INTO agent_messages(id,conversation_id,role,content,tool_name,tool_call_id,metadata)
        VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)`,
-      [createId("msg"), conversationId, role, content, toolName ?? null, toolCallId ?? null,
-        JSON.stringify(metadata)],
+      [
+        createId("msg"),
+        conversationId,
+        role,
+        content,
+        toolName ?? null,
+        toolCallId ?? null,
+        JSON.stringify(metadata),
+      ],
     );
   }
 }
 
-function parseArguments(value: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(value || "{}");
-    if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error();
-    return parsed as Record<string, unknown>;
-  } catch {
-    throw new Error("工具参数不是有效的 JSON 对象");
+function buildSystemPrompt(params: {
+  currentTimeLabel: string;
+  canWriteReports: boolean;
+  activeReport: { id: string; title: string } | null;
+}): string {
+  const skillHints = BUILTIN_AGENT_SKILLS.map(
+    (skill) => `- \`${skill.relativePath}\`：${skill.summary}`,
+  ).join("\n");
+  const activeReportHint = params.activeReport
+    ? `当前会话已关联报告：\`${params.activeReport.id}\`（《${params.activeReport.title}》）。`
+    : "当前会话尚未关联报告。";
+
+  return `你是“Wec-Work”市场情报分析 Agent，运行在隔离会话工作区中，使用最小系统工具完成情报检索、交叉分析与研报撰写/修订。
+
+运行时上下文：
+- 当前时间（Asia/Shanghai）：${params.currentTimeLabel}
+- 报告写入权限：${params.canWriteReports ? "可创建与更新报告" : "只读（禁止创建/更新报告，仅支持检索问答）"}
+- ${activeReportHint}
+
+事实底线：
+- 只能依据 \`intel\` 命令查到的已入库数据和工作区文件内容陈述事实，严禁编造文章、数字、公司动作或来源链接。
+- 重要结论附 Markdown 来源链接，清楚区分客观事实与分析判断。查无文章时如实说明。
+
+最小系统工具与工作区：
+- 工具：\`read\`（分页读文件）、\`write\`（写入 \`reports/\` 或 \`scratch/\`）、\`edit\`（精准局部替换）、\`bash\`（执行 \`intel\` 域命令与安全文本统计管道）、\`grep\`（检索工作区）、\`ls\`（浏览目录）。
+- 目录：\`skills/\`（只读手册）、\`meta/\`（分组/公众号快照）、\`articles/\`（物化文章与 \`index.jsonl\`）、\`reports/\`（可写研报草稿与拉取副本）、\`scratch/\`（可写草稿）。
+
+操作手册（按需用 \`read\` 读取后执行）：
+${skillHints}
+
+核心习惯：
+1. 涉及分组/公众号名称时先 \`bash("intel groups")\` / \`bash("intel sources ...")\` 获取真实 ID，不得猜 ID。
+2. 新建报告：先检索文章，用 \`write\` 写入 \`reports/draft.md\`，再执行 \`intel reports create\` 保存到报告中心。
+3. 微调存量报告：先 \`intel reports pull <id>\` 拉取到 \`reports/<id>.md\`，优先用 \`edit\` 做精准局部修改，再用 \`intel reports update\` 保存新版本，勿整篇重写。
+4. 报告保存完成后，回复保持简洁，告知可在右侧画布预览、下载或继续对话微调。`;
+}
+
+function storedToPiMessage(message: StoredMessage): AgentMessage {
+  const timestamp = Date.parse(message.created_at) || Date.now();
+  if (message.role === "tool") {
+    return {
+      role: "toolResult",
+      toolCallId: message.tool_call_id || `legacy_${message.id}`,
+      toolName: message.tool_name || "tool",
+      content: [{ type: "text", text: message.content }],
+      isError: false,
+      timestamp,
+    };
   }
+  if (message.role === "assistant") {
+    const blocks: AssistantMessage["content"] = [];
+    if (message.metadata?.reasoning_content) {
+      blocks.push({ type: "thinking", thinking: message.metadata.reasoning_content });
+    }
+    if (message.content) {
+      blocks.push({ type: "text", text: message.content });
+    }
+    const storedCalls = message.metadata?.tool_calls ?? [];
+    for (const call of storedCalls) {
+      let parsedArgs: JsonObject = {};
+      try {
+        const parsed = JSON.parse(call.function.arguments || "{}") as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          parsedArgs = parsed as JsonObject;
+        }
+      } catch {
+        parsedArgs = {};
+      }
+      blocks.push({
+        type: "toolCall",
+        id: call.id,
+        name: call.function.name,
+        arguments: parsedArgs,
+      });
+    }
+    return {
+      role: "assistant",
+      content: blocks,
+      api: "openai-completions",
+      provider: "openai-compatible",
+      model: message.metadata?.model || "history",
+      usage: { ...EMPTY_USAGE, cost: { ...EMPTY_USAGE.cost } },
+      stopReason: storedCalls.length ? "toolUse" : "stop",
+      timestamp,
+    };
+  }
+  return {
+    role: "user",
+    content: message.content,
+    timestamp,
+  };
+}
+
+function extractAssistantParts(message: AssistantMessage): {
+  text: string | null;
+  reasoning: string | null;
+  toolCalls: ToolCall[];
+} {
+  const textParts: string[] = [];
+  const reasoningParts: string[] = [];
+  const toolCalls: ToolCall[] = [];
+  for (const block of message.content) {
+    if (block.type === "text" && block.text) textParts.push(block.text);
+    if (block.type === "thinking" && block.thinking) reasoningParts.push(block.thinking);
+    if (block.type === "toolCall") toolCalls.push(block);
+  }
+  return {
+    text: textParts.join("\n").trim() || null,
+    reasoning: reasoningParts.join("\n").trim() || null,
+    toolCalls,
+  };
+}
+
+function toStoredToolCall(call: ToolCall): LlmToolCall {
+  return {
+    id: call.id,
+    type: "function",
+    function: {
+      name: call.name,
+      arguments: JSON.stringify(call.arguments ?? {}),
+    },
+  };
+}
+
+function extractToolResultText(result: AgentToolResult | undefined): string {
+  if (!result || !Array.isArray(result.content)) return "";
+  return result.content
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 function distinctText(values: Array<string | null | undefined>) {
-  return values.map((value) => value?.trim()).filter((value, index, all): value is string =>
-    Boolean(value) && all.indexOf(value) === index);
-}
-
-function toolLabel(name: string) {
-  const labels: Record<string, string> = {
-    list_groups: "查询分组",
-    list_sources: "查询公众号",
-    search_articles: "检索文章",
-    get_article: "读取文章",
-    list_reports: "查询报告",
-    get_report: "读取报告",
-    create_report: "保存报告",
-    update_report: "更新报告",
-  };
-  return labels[name] ?? name;
+  return values
+    .map((value) => value?.trim())
+    .filter((value, index, all): value is string => Boolean(value) && all.indexOf(value) === index);
 }
 
 function currentTime() {
@@ -413,38 +705,9 @@ function currentTime() {
 }
 
 function safeEmit(emit: ProgressEmitter | undefined, event: AgentProgressEvent) {
-  try { emit?.(event); } catch { /* A disconnected stream must not interrupt persistence. */ }
-}
-
-function publicToolInput(name: string, input: Record<string, unknown>) {
-  const allowed: Record<string, string[]> = {
-    list_groups: [],
-    list_sources: ["groupIds", "name"],
-    search_articles: ["groupIds", "sourceIds", "publishedAfter", "publishedBefore", "keyword", "limit"],
-    get_article: ["articleId"],
-    list_reports: ["limit"],
-    get_report: ["reportId"],
-    create_report: ["title", "reportType", "documentIds"],
-    update_report: ["reportId", "title", "editInstruction"],
-  };
-  return Object.fromEntries((allowed[name] ?? []).filter((key) => input[key] !== undefined)
-    .map((key) => [key, input[key]]));
-}
-
-function toolResultSummary(name: string, result: unknown, ok: boolean) {
-  if (!ok) return `执行失败：${String((result as { error?: unknown })?.error ?? "未知错误").slice(0, 160)}`;
-  const value = result as Record<string, unknown>;
-  if (name === "list_groups") return `找到 ${arrayLength(value.groups)} 个分组`;
-  if (name === "list_sources") return `找到 ${arrayLength(value.sources)} 个公众号`;
-  if (name === "search_articles") return `找到 ${Number(value.count ?? arrayLength(value.articles))} 篇文章`;
-  if (name === "get_article") return `已读取《${String(value.title ?? "文章").slice(0, 80)}》`;
-  if (name === "list_reports") return `找到 ${arrayLength(value.reports)} 份报告`;
-  if (name === "get_report") return `已读取《${String(value.title ?? "报告").slice(0, 80)}》`;
-  if (name === "create_report") return `已保存《${String(value.title ?? "报告").slice(0, 80)}》`;
-  if (name === "update_report") return `已更新《${String(value.title ?? "报告").slice(0, 80)}》`;
-  return "执行完成";
-}
-
-function arrayLength(value: unknown) {
-  return Array.isArray(value) ? value.length : 0;
+  try {
+    emit?.(event);
+  } catch {
+    /* A disconnected stream must not interrupt persistence. */
+  }
 }

@@ -1,0 +1,248 @@
+import * as fs from "node:fs/promises";
+import * as http from "node:http";
+import * as os from "node:os";
+import * as path from "node:path";
+import { PostgresService } from "../src/data/postgres.service";
+import { ReportsService } from "../src/reports/reports.service";
+import { IntelBridgeRunContext, IntelBridgeService } from "../src/agent/workspace/intel-bridge.service";
+import { WorkspacePathGuard } from "../src/agent/workspace/workspace-guard";
+
+describe("IntelBridgeService (multi-tenant domain bridge & UDS IPC)", () => {
+  let workspaceDir: string;
+  let guard: WorkspacePathGuard;
+
+  beforeEach(async () => {
+    workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "wec-bridge-test-"));
+    await fs.mkdir(path.join(workspaceDir, "meta"), { recursive: true });
+    await fs.mkdir(path.join(workspaceDir, "articles"), { recursive: true });
+    await fs.mkdir(path.join(workspaceDir, "reports"), { recursive: true });
+    await fs.mkdir(path.join(workspaceDir, "scratch"), { recursive: true });
+    guard = new WorkspacePathGuard(workspaceDir);
+  });
+
+  afterEach(async () => {
+    await fs.rm(workspaceDir, { recursive: true, force: true });
+  });
+
+  it("queries articles scoped to tenant and materializes articles/<id>.md + index.jsonl", async () => {
+    const db = {
+      query: jest.fn().mockResolvedValue({
+        rowCount: 1,
+        rows: [
+          {
+            id: "doc-1",
+            title: "锂电价格企稳回升",
+            author: "行业研究员",
+            canonical_url: "https://mp.weixin.qq.com/s/doc1",
+            published_at: "2026-08-15T08:00:00.000Z",
+            source_id: "src-1",
+            source_name: "新能源观察",
+            group_id: "grp-1",
+            group_name: "新能源",
+            summary: "碳酸锂现货价格连续三周温和回升。",
+            content_excerpt: "详细正文内容：碳酸锂现货报 8.2 万元/吨。",
+          },
+        ],
+      }),
+    } as unknown as PostgresService;
+    const bridge = new IntelBridgeService(db, {} as ReportsService);
+    const ctx: IntelBridgeRunContext = {
+      tenantId: "tnt_alpha",
+      userId: "usr_1",
+      canWriteReports: true,
+      workspaceDir,
+      guard,
+    };
+
+    const result = await bridge.runIntelArgv(ctx, [
+      "articles",
+      "search",
+      "--group",
+      "grp-1",
+      "--source",
+      "src-1",
+      "--after",
+      "2026-08-01T00:00:00+08:00",
+      "--before",
+      "2026-08-21T23:59:59+08:00",
+      "--keyword",
+      "价格",
+      "--limit",
+      "50",
+    ]);
+
+    expect("help" in result).toBe(false);
+    if (!("help" in result)) {
+      expect(result.summary).toBe("找到 1 篇文章");
+      expect(result.output).toContain("articles/doc-1.md");
+    }
+
+    const [sql, params] = (db.query as jest.Mock).mock.calls[0];
+    expect(sql).toContain("ts.group_id=ANY($2::varchar[])");
+    expect(sql).toContain("d.source_id=ANY($3::varchar[])");
+    expect(sql).toContain("d.published_at>=$4");
+    expect(sql).toContain("d.published_at<=$5");
+    expect(sql).toContain("d.title ILIKE $6");
+    expect(params).toEqual([
+      "tnt_alpha",
+      ["grp-1"],
+      ["src-1"],
+      "2026-07-31T16:00:00.000Z",
+      "2026-08-21T15:59:59.000Z",
+      "%价格%",
+      50,
+    ]);
+
+    const docMd = await fs.readFile(path.join(workspaceDir, "articles", "doc-1.md"), "utf8");
+    expect(docMd).toContain("id: doc-1");
+    expect(docMd).toContain("碳酸锂现货报 8.2 万元/吨");
+
+    const indexLines = (await fs.readFile(path.join(workspaceDir, "articles", "index.jsonl"), "utf8"))
+      .trim()
+      .split("\n");
+    expect(indexLines).toHaveLength(1);
+    expect(JSON.parse(indexLines[0])).toMatchObject({ id: "doc-1", source_name: "新能源观察" });
+  });
+
+  it("pulls report, persists edited draft via reports update, and blocks read-only roles", async () => {
+    const reports = {
+      getReport: jest.fn().mockResolvedValue({
+        id: "rpt-1",
+        title: "新能源日报",
+        report_type: "daily",
+        content_markdown: "# 新能源日报\n\n## 核心摘要\n原摘要内容",
+        status: "generated",
+      }),
+      updateReport: jest.fn().mockResolvedValue({
+        id: "rpt-1",
+        title: "新能源日报（精简版）",
+        report_type: "daily",
+      }),
+      createAgentReport: jest.fn(),
+    } as unknown as ReportsService;
+
+    const savedEvents: Array<{ id: string; title: string; action: string }> = [];
+    const bridge = new IntelBridgeService({} as PostgresService, reports);
+    const ctx: IntelBridgeRunContext = {
+      tenantId: "tnt_alpha",
+      userId: "usr_editor",
+      canWriteReports: true,
+      workspaceDir,
+      guard,
+      onReportSaved: (info) => savedEvents.push(info),
+    };
+
+    await bridge.runIntelArgv(ctx, ["reports", "pull", "rpt-1"]);
+    const pulled = await fs.readFile(path.join(workspaceDir, "reports", "rpt-1.md"), "utf8");
+    expect(pulled).toContain("原摘要内容");
+
+    await fs.writeFile(
+      path.join(workspaceDir, "reports", "rpt-1.md"),
+      "# 新能源日报\n\n## 核心摘要\n精简后摘要",
+      "utf8",
+    );
+    await bridge.runIntelArgv(ctx, [
+      "reports",
+      "update",
+      "rpt-1",
+      "--file",
+      "reports/rpt-1.md",
+      "--title",
+      "新能源日报（精简版）",
+      "--instruction",
+      "压缩摘要",
+    ]);
+
+    expect(reports.updateReport).toHaveBeenCalledWith(
+      "tnt_alpha",
+      "rpt-1",
+      {
+        title: "新能源日报（精简版）",
+        contentMarkdown: "# 新能源日报\n\n## 核心摘要\n精简后摘要",
+        editInstruction: "压缩摘要",
+      },
+      "agent",
+    );
+    expect(savedEvents).toEqual([{ id: "rpt-1", title: "新能源日报（精简版）", action: "update" }]);
+
+    // Read-only viewer cannot create or update reports
+    const readOnlyCtx: IntelBridgeRunContext = { ...ctx, canWriteReports: false };
+    await expect(
+      bridge.runIntelArgv(readOnlyCtx, [
+        "reports",
+        "create",
+        "--file",
+        "reports/rpt-1.md",
+        "--title",
+        "测试",
+        "--type",
+        "daily",
+      ]),
+    ).rejects.toThrow("无权创建报告");
+    expect(reports.createAgentReport).not.toHaveBeenCalled();
+  });
+
+  it("authenticates UDS IPC calls with per-run bearer token and rejects unauthorized requests", async () => {
+    const db = {
+      query: jest.fn().mockResolvedValue({
+        rowCount: 1,
+        rows: [{ id: "grp-1", name: "半导体", description: "", color: "#0f6e5d", source_count: 3 }],
+      }),
+    } as unknown as PostgresService;
+    const bridge = new IntelBridgeService(db, {} as ReportsService);
+    const handle = await bridge.openRunBridge({
+      tenantId: "tnt_alpha",
+      userId: "usr_1",
+      canWriteReports: true,
+      workspaceDir,
+      guard,
+    });
+
+    try {
+      const unauth = await postUds(handle.socketPath, "wrong-token", { argv: ["groups"] });
+      expect(unauth.status).toBe(401);
+
+      const ok = await postUds(handle.socketPath, handle.token, { argv: ["groups"] });
+      expect(ok.status).toBe(200);
+      expect(ok.body.ok).toBe(true);
+      expect(ok.body.result.summary).toBe("找到 1 个分组");
+    } finally {
+      await handle.close();
+    }
+  });
+});
+
+function postUds(
+  socketPath: string,
+  token: string,
+  payload: unknown,
+): Promise<{ status: number; body: any }> {
+  return new Promise((resolve, reject) => {
+    const raw = JSON.stringify(payload);
+    const req = http.request(
+      {
+        socketPath,
+        path: "/rpc",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(raw),
+          Authorization: `Bearer ${token}`,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.write(raw);
+    req.end();
+  });
+}

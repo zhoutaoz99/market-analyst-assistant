@@ -60,7 +60,7 @@ export class LlmService {
     return { content: result.content, model: result.model };
   }
 
-  async chat(messages: LlmChatMessage[], tools?: LlmToolDefinition[]) {
+  async chat(messages: LlmChatMessage[], tools?: LlmToolDefinition[], signal?: AbortSignal) {
     const config = await this.settings.get("llm");
     if (!config.apiKey) throw new BadRequestException("请先在控制台配置 LLM API Key");
     let response: Response;
@@ -74,9 +74,10 @@ export class LlmService {
           messages,
           ...(tools?.length ? { tools, tool_choice: "auto" } : {}),
         }),
-        signal: AbortSignal.timeout(120000),
+        signal: buildRequestSignal(120000, signal),
       });
     } catch (error) {
+      if (signal?.aborted) throw createAbortError();
       throw new BadGatewayException(`LLM 连接失败：${error instanceof Error ? error.message : String(error)}`);
     }
     const text = await response.text();
@@ -99,9 +100,11 @@ export class LlmService {
     tools: LlmToolDefinition[] | undefined,
     onContent: (delta: string) => void,
     onReasoning?: (delta: string) => void,
+    signal?: AbortSignal,
   ) {
     const config = await this.settings.get("llm");
     if (!config.apiKey) throw new BadRequestException("请先在控制台配置 LLM API Key");
+    if (signal?.aborted) throw createAbortError();
     let response: Response;
     try {
       response = await fetch(`${config.baseUrl.replace(/\/$/, "")}/chat/completions`, {
@@ -114,9 +117,10 @@ export class LlmService {
           stream: true,
           ...(tools?.length ? { tools, tool_choice: "auto" } : {}),
         }),
-        signal: AbortSignal.timeout(120000),
+        signal: buildRequestSignal(120000, signal),
       });
     } catch (error) {
+      if (signal?.aborted) throw createAbortError();
       throw new BadGatewayException(`LLM 连接失败：${error instanceof Error ? error.message : String(error)}`);
     }
     if (!response.ok) {
@@ -149,6 +153,11 @@ export class LlmService {
     let content = "";
     let reasoning = "";
 
+    const onAbort = () => {
+      void reader.cancel().catch(() => undefined);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
     const consumeLine = (line: string) => {
       const trimmed = line.trim();
       if (!trimmed.startsWith("data:")) return;
@@ -179,15 +188,24 @@ export class LlmService {
       }
     };
 
-    while (true) {
-      const { done, value } = await reader.read();
-      buffer += decoder.decode(value, { stream: !done });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) consumeLine(line);
-      if (done) break;
+    try {
+      while (true) {
+        if (signal?.aborted) throw createAbortError();
+        const { done, value } = await reader.read();
+        if (signal?.aborted) throw createAbortError();
+        buffer += decoder.decode(value, { stream: !done });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+        for (const line of lines) consumeLine(line);
+        if (done) break;
+      }
+      if (buffer) consumeLine(buffer);
+    } catch (error) {
+      if (signal?.aborted) throw createAbortError();
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
     }
-    if (buffer) consumeLine(buffer);
 
     const toolCalls = [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => call);
     const finalContent = content.trim() || null;
@@ -203,4 +221,15 @@ export class LlmService {
 
 function explicitReasoning(value: { reasoning?: string | null; reasoning_content?: string | null } | undefined) {
   return value?.reasoning_content || value?.reasoning || null;
+}
+
+function buildRequestSignal(timeoutMs: number, external?: AbortSignal): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return external ? AbortSignal.any([timeoutSignal, external]) : timeoutSignal;
+}
+
+function createAbortError(): Error {
+  const error = new Error("已停止生成");
+  error.name = "AbortError";
+  return error;
 }

@@ -1,6 +1,12 @@
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import { NotFoundException } from "@nestjs/common";
-import { AgentActorScope, AgentService } from "../src/agent/agent.service";
-import { AgentToolsService } from "../src/agent/agent-tools.service";
+import { AgentActorScope, AgentProgressEvent, AgentService } from "../src/agent/agent.service";
+import { PiAgentRunner } from "../src/agent/kernel/pi-agent-runner";
+import { SystemToolsFactory } from "../src/agent/tools/system-tools.factory";
+import { IntelBridgeService } from "../src/agent/workspace/intel-bridge.service";
+import { WorkspaceService } from "../src/agent/workspace/workspace.service";
 import { PostgresService } from "../src/data/postgres.service";
 import { LlmService } from "../src/llm/llm.service";
 import { ReportsService } from "../src/reports/reports.service";
@@ -11,8 +17,8 @@ const SCOPE: AgentActorScope = {
   canWriteReports: true,
 };
 
-describe("AgentService message retry & private scoping", () => {
-  it("retries from the selected user message after verifying conversation ownership", async () => {
+describe("AgentService (Pi Kernel + System Tools + Private Scoping)", () => {
+  it("retries from the selected user message after verifying conversation ownership and resets workspace transients", async () => {
     const db = {
       query: jest.fn()
         .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: "chat-1" }] })
@@ -22,14 +28,24 @@ describe("AgentService message retry & private scoping", () => {
         })
         .mockResolvedValueOnce({ rowCount: 5, rows: [] }),
     } as unknown as PostgresService;
+    const workspace = {
+      resetTransientFiles: jest.fn().mockResolvedValue(undefined),
+    } as unknown as WorkspaceService;
     const service = new AgentService(
       db,
-      {} as LlmService,
-      {} as AgentToolsService,
+      {} as PiAgentRunner,
+      workspace,
+      {} as SystemToolsFactory,
       {} as ReportsService,
     );
     const target = service as unknown as {
-      run: (scope: AgentActorScope, conversationId: string, content: string) => Promise<{ id: string }>;
+      run: (
+        scope: AgentActorScope,
+        conversationId: string,
+        content: string,
+        emit?: unknown,
+        signal?: AbortSignal,
+      ) => Promise<{ id: string }>;
     };
     const run = jest.spyOn(target, "run").mockResolvedValue({ id: "chat-1" });
 
@@ -44,7 +60,8 @@ describe("AgentService message retry & private scoping", () => {
       "DELETE FROM agent_messages WHERE conversation_id=$1 AND message_order>=$2",
       ["chat-1", "4"],
     );
-    expect(run).toHaveBeenCalledWith(SCOPE, "chat-1", "生成本周周报", undefined);
+    expect(workspace.resetTransientFiles).toHaveBeenCalledWith(SCOPE.tenantId, "chat-1");
+    expect(run).toHaveBeenCalledWith(SCOPE, "chat-1", "生成本周周报", undefined, expect.any(AbortSignal));
   });
 
   it("blocks retrying another user's private conversation before deleting any messages (ADR-5)", async () => {
@@ -53,8 +70,9 @@ describe("AgentService message retry & private scoping", () => {
     } as unknown as PostgresService;
     const service = new AgentService(
       db,
-      {} as LlmService,
-      {} as AgentToolsService,
+      {} as PiAgentRunner,
+      {} as WorkspaceService,
+      {} as SystemToolsFactory,
       {} as ReportsService,
     );
 
@@ -72,14 +90,24 @@ describe("AgentService message retry & private scoping", () => {
         })
         .mockResolvedValueOnce({ rowCount: 4, rows: [] }),
     } as unknown as PostgresService;
+    const workspace = {
+      resetTransientFiles: jest.fn().mockResolvedValue(undefined),
+    } as unknown as WorkspaceService;
     const service = new AgentService(
       db,
-      {} as LlmService,
-      {} as AgentToolsService,
+      {} as PiAgentRunner,
+      workspace,
+      {} as SystemToolsFactory,
       {} as ReportsService,
     );
     const target = service as unknown as {
-      run: (scope: AgentActorScope, conversationId: string, content: string) => Promise<{ id: string }>;
+      run: (
+        scope: AgentActorScope,
+        conversationId: string,
+        content: string,
+        emit?: unknown,
+        signal?: AbortSignal,
+      ) => Promise<{ id: string }>;
     };
     const run = jest.spyOn(target, "run").mockResolvedValue({ id: "chat-1" });
 
@@ -90,76 +118,189 @@ describe("AgentService message retry & private scoping", () => {
       "DELETE FROM agent_messages WHERE conversation_id=$1 AND message_order>=$2",
       ["chat-1", "4"],
     );
-    expect(run).toHaveBeenCalledWith(SCOPE, "chat-1", "生成最近七天周报", undefined);
+    expect(workspace.resetTransientFiles).toHaveBeenCalledWith(SCOPE.tenantId, "chat-1");
+    expect(run).toHaveBeenCalledWith(SCOPE, "chat-1", "生成最近七天周报", undefined, expect.any(AbortSignal));
   });
 
-  it("persists the reasoning and tool trace and passes tenant scope to tools", async () => {
-    const toolCall = {
-      id: "call-1",
-      type: "function" as const,
-      function: { name: "list_sources", arguments: "{\"name\":\"新能源\"}" },
-    };
-    const db = {
-      query: jest.fn()
-        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
-        .mockResolvedValueOnce({ rowCount: 1, rows: [] })
-        .mockResolvedValueOnce({ rowCount: 1, rows: [] }),
-    } as unknown as PostgresService;
-    const llm = {
-      chat: jest.fn()
-        .mockResolvedValueOnce({
-          content: "我先查询公众号。",
-          reasoning: "先确认公众号范围。",
-          toolCalls: [toolCall],
-          model: "test-model",
-        })
-        .mockResolvedValueOnce({
-          content: "最终答案",
-          reasoning: "综合工具结果。",
-          toolCalls: [],
-          model: "test-model",
+  it("runs Pi minimal loop with system tools (bash intel -> write -> bash intel create) and persists report trace", async () => {
+    const tmpWorkspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "wec-agent-e2e-"));
+    const prevRoot = process.env.AGENT_WORKSPACE_ROOT;
+    process.env.AGENT_WORKSPACE_ROOT = tmpWorkspaceRoot;
+
+    try {
+      const db = {
+        query: jest.fn().mockImplementation(async (sql: string) => {
+          if (sql.includes("FROM agent_messages")) {
+            return { rowCount: 0, rows: [] };
+          }
+          if (sql.includes("FROM documents d")) {
+            return {
+              rowCount: 1,
+              rows: [
+                {
+                  id: "doc-1",
+                  title: "储能电芯价格回暖",
+                  author: "产业组",
+                  canonical_url: "https://mp.weixin.qq.com/s/energy1",
+                  published_at: "2026-08-20T09:00:00.000Z",
+                  source_id: "src-1",
+                  source_name: "储能观察",
+                  group_id: "grp-1",
+                  group_name: "新能源",
+                  summary: "储能电芯 Q3 排产环比提升 15%。",
+                  content_excerpt: "储能电芯 Q3 排产环比提升 15%，龙头厂满产。",
+                },
+              ],
+            };
+          }
+          return { rowCount: 1, rows: [] };
         }),
-    } as unknown as LlmService;
-    const tools = {
-      definitions: [],
-      execute: jest.fn().mockResolvedValue({ sources: [{ id: "source-1" }] }),
-    } as unknown as AgentToolsService;
-    const service = new AgentService(db, llm, tools, {} as ReportsService);
-    jest.spyOn(service, "getConversation")
-      .mockResolvedValueOnce({ messages: [] } as never)
-      .mockResolvedValueOnce({ id: "chat-1", messages: [] } as never);
-    const target = service as unknown as {
-      run: (scope: AgentActorScope, conversationId: string, content: string) => Promise<{ id: string }>;
-      insertMessage: (...args: unknown[]) => Promise<void>;
-      toLlmMessage: (message: unknown) => unknown;
-    };
-    const insertMessage = jest.spyOn(target, "insertMessage").mockResolvedValue(undefined);
+      } as unknown as PostgresService;
 
-    await expect(target.run(SCOPE, "chat-1", "分析新能源公众号")).resolves.toEqual({ id: "chat-1", messages: [] });
+      const reports = {
+        createAgentReport: jest.fn().mockResolvedValue({
+          id: "rpt-100",
+          title: "新能源市场日报",
+          report_type: "daily",
+          document_count: 1,
+          source_count: 1,
+        }),
+      } as unknown as ReportsService;
 
-    expect(tools.execute).toHaveBeenCalledWith(
-      "list_sources",
-      { name: "新能源" },
-      "test-model",
-      { tenantId: SCOPE.tenantId, userId: SCOPE.userId, canWriteReports: true },
-    );
-    const finalMetadata = insertMessage.mock.calls[3][3];
-    expect(finalMetadata).toEqual(expect.objectContaining({
-      reasoning_content: "综合工具结果。",
-      process: {
-        statuses: ["正在读取对话上下文", "正在理解需求并规划检索步骤", "正在结合工具结果继续分析"],
-        thoughts: [
-          { turn: 0, content: "先确认公众号范围。\n\n我先查询公众号。" },
-          { turn: 1, content: "综合工具结果。" },
-        ],
-        tools: [expect.objectContaining({
-          callId: "call-1",
-          name: "list_sources",
-          ok: true,
-          input: { name: "新能源" },
-          summary: "找到 1 个公众号",
-        })],
-      },
-    }));
+      const llm = {
+        chatStream: jest
+          .fn()
+          .mockImplementationOnce(async (_messages, tools, onContent, onReasoning) => {
+            // Verify only minimal Pi system tools are exposed (not legacy 8 business tools)
+            const toolNames = (tools ?? []).map((t: { function: { name: string } }) => t.function.name);
+            expect(toolNames).toEqual(["read", "write", "edit", "bash", "grep", "ls"]);
+            onReasoning?.("先检索新能源文章。");
+            onContent("正在检索相关文章。");
+            return {
+              content: "正在检索相关文章。",
+              reasoning: "先检索新能源文章。",
+              model: "test-pi-model",
+              toolCalls: [
+                {
+                  id: "call-1",
+                  type: "function",
+                  function: {
+                    name: "bash",
+                    arguments: JSON.stringify({ command: "intel articles search --keyword 储能 --limit 10" }),
+                  },
+                },
+              ],
+            };
+          })
+          .mockImplementationOnce(async (_messages, _tools, _onContent, onReasoning) => {
+            onReasoning?.("将报告写入 reports/draft.md。");
+            return {
+              content: null,
+              reasoning: "将报告写入 reports/draft.md。",
+              model: "test-pi-model",
+              toolCalls: [
+                {
+                  id: "call-2",
+                  type: "function",
+                  function: {
+                    name: "write",
+                    arguments: JSON.stringify({
+                      path: "reports/draft.md",
+                      content: "# 新能源市场日报\n\n## 核心摘要\n- 储能电芯 Q3 排产提升 15%（[储能电芯价格回暖](https://mp.weixin.qq.com/s/energy1)）",
+                    }),
+                  },
+                },
+              ],
+            };
+          })
+          .mockImplementationOnce(async () => ({
+            content: null,
+            reasoning: "调用 intel 保存报告入库。",
+            model: "test-pi-model",
+            toolCalls: [
+              {
+                id: "call-3",
+                type: "function",
+                function: {
+                  name: "bash",
+                  arguments: JSON.stringify({
+                    command: 'intel reports create --file reports/draft.md --title "新能源市场日报" --type daily --docs doc-1',
+                  }),
+                },
+              },
+            ],
+          }))
+          .mockImplementationOnce(async (_messages, _tools, onContent, onReasoning) => {
+            onReasoning?.("报告已入库，向用户简洁汇报。");
+            onContent("已为您生成并保存《新能源市场日报》，可在右侧预览与下载。");
+            return {
+              content: "已为您生成并保存《新能源市场日报》，可在右侧预览与下载。",
+              reasoning: "报告已入库，向用户简洁汇报。",
+              model: "test-pi-model",
+              toolCalls: [],
+            };
+          }),
+      } as unknown as LlmService;
+
+      const runner = new PiAgentRunner(llm);
+      const workspace = new WorkspaceService();
+      const bridge = new IntelBridgeService(db, reports);
+      const toolsFactory = new SystemToolsFactory(bridge);
+      const service = new AgentService(db, runner, workspace, toolsFactory, reports);
+
+      jest
+        .spyOn(service, "getConversation")
+        .mockResolvedValueOnce({ id: "chat-1", messages: [], active_report: null } as never)
+        .mockResolvedValueOnce({ id: "chat-1", messages: [], active_report: { id: "rpt-100" } } as never);
+
+      const insertSpy = jest
+        .spyOn(service as unknown as { insertMessage: (...args: unknown[]) => Promise<void> }, "insertMessage")
+        .mockResolvedValue(undefined);
+
+      const streamedEvents: AgentProgressEvent[] = [];
+      const result = await service.sendMessage(SCOPE, "chat-1", "生成今天的新能源储能日报", (event) => {
+        streamedEvents.push(event);
+      });
+
+      expect(result).toEqual({ id: "chat-1", messages: [], active_report: { id: "rpt-100" } });
+      expect(reports.createAgentReport).toHaveBeenCalledWith(
+        SCOPE.tenantId,
+        expect.objectContaining({
+          title: "新能源市场日报",
+          reportType: "daily",
+          documentIds: ["doc-1"],
+          createdByUserId: SCOPE.userId,
+        }),
+      );
+
+      // Verify streaming events include friendly labels & live tool_update
+      expect(streamedEvents.some((e) => e.type === "tool_start" && e.label === "检索文章")).toBe(true);
+      expect(streamedEvents.some((e) => e.type === "tool_update" && e.name === "bash")).toBe(true);
+      expect(streamedEvents.some((e) => e.type === "tool_result" && e.label === "保存报告" && e.ok)).toBe(true);
+
+      // Final persisted assistant message carries active report_id, runtime="pi", and full process trace
+      const finalInsertCall = insertSpy.mock.calls.at(-1)!;
+      expect(finalInsertCall[1]).toBe("assistant");
+      expect(finalInsertCall[2]).toContain("新能源市场日报");
+      expect(finalInsertCall[3]).toEqual(
+        expect.objectContaining({
+          report_id: "rpt-100",
+          report_title: "新能源市场日报",
+          runtime: "pi",
+          model: "test-pi-model",
+          process: expect.objectContaining({
+            tools: expect.arrayContaining([
+              expect.objectContaining({ name: "bash", label: "检索文章", ok: true, summary: "找到 1 篇文章" }),
+              expect.objectContaining({ name: "write", label: "写入文件", ok: true }),
+              expect.objectContaining({ name: "bash", label: "保存报告", ok: true, summary: "已保存《新能源市场日报》" }),
+            ]),
+          }),
+        }),
+      );
+    } finally {
+      if (prevRoot === undefined) delete process.env.AGENT_WORKSPACE_ROOT;
+      else process.env.AGENT_WORKSPACE_ROOT = prevRoot;
+      await fs.rm(tmpWorkspaceRoot, { recursive: true, force: true });
+    }
   });
 });

@@ -3,7 +3,11 @@
   "collection": "@nestjs/schematics",
   "sourceRoot": "src",
   "compilerOptions": {
-    "deleteOutDir": true
+    "deleteOutDir": true,
+    "assets": [
+      { "include": "agent/cli/*.mjs", "outDir": "dist" },
+      { "include": "agent/kernel/*.cjs", "outDir": "dist" }
+    ]
   }
 }
 
