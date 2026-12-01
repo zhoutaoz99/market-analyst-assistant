@@ -470,6 +470,23 @@ export class AgentService {
       model = runResult.model;
     }
 
+    if (runResult.timedOut) {
+      const answer = "本次分析任务执行时间已超过 1 小时上限，已安全停止。请缩小文章范围或拆分要求后重试。";
+      await this.insertMessage(conversationId, "assistant", answer, {
+        report_id: activeReportId,
+        report_title: activeReportTitle,
+        tool_events: toolEvents,
+        process,
+        model,
+        runtime: "pi",
+      });
+      await this.db.query(
+        "UPDATE agent_conversations SET updated_at=now() WHERE id=$1 AND tenant_id=$2 AND user_id=$3",
+        [conversationId, scope.tenantId, scope.userId],
+      );
+      throw new ServiceUnavailableException(answer);
+    }
+
     if (runResult.aborted) {
       const partial = runResult.finalAssistantMessage
         ? extractAssistantParts(runResult.finalAssistantMessage)
@@ -494,19 +511,6 @@ export class AgentService {
 
     if (runResult.errorMessage) {
       throw new ServiceUnavailableException(runResult.errorMessage);
-    }
-
-    if (runResult.reachedMaxTurns) {
-      const answer = "这次任务需要的工具步骤过多，已安全停止。请缩小文章范围或拆分要求后重试。";
-      await this.insertMessage(conversationId, "assistant", answer, {
-        report_id: activeReportId,
-        report_title: activeReportTitle,
-        tool_events: toolEvents,
-        process,
-        model,
-        runtime: "pi",
-      });
-      throw new ServiceUnavailableException(answer);
     }
 
     const finalParts = runResult.finalAssistantMessage

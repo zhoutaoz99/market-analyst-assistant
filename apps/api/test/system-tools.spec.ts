@@ -108,18 +108,49 @@ describe("Pi System Tools (read / write / edit / grep / ls / bash)", () => {
     expect(statsText).toContain("2 芯片观察");
     expect(statsText).toContain("1 新能源前线");
 
-    // Dangerous commands, shell expansion, redirects, and traversal are blocked
+    // Safe I/O redirections: >, >>, <, <<'EOF', 2>/dev/null, 2>&1, ||, cd /workspace
+    await bashTool.execute("b2_redir_write", {
+      command: "cd /workspace && cat articles/index.jsonl | jq -r .source_name | sort | uniq -c > scratch/stats.txt",
+    });
+    await bashTool.execute("b2_redir_append", {
+      command: "echo total-done >> scratch/stats.txt",
+    });
+    const statsFromFile = await bashTool.execute("b2_redir_in", {
+      command: "wc -l < scratch/stats.txt",
+    });
+    expect(statsFromFile.content[0].type === "text" ? statsFromFile.content[0].text : "").toBe("3");
+
+    await bashTool.execute("b2_heredoc", {
+      command: "cat <<'EOF' > reports/draft.md\n# 日报标题\n正文第一行\nEOF",
+    });
+    const draftBody = await fs.readFile(path.join(workspaceDir, "reports", "draft.md"), "utf8");
+    expect(draftBody).toContain("# 日报标题\n正文第一行");
+
+    const fallbackRes = await bashTool.execute("b2_fallback", {
+      command: "ls nonexistent_dir 2>/dev/null || echo fallback-ok",
+    });
+    expect(fallbackRes.content[0].type === "text" ? fallbackRes.content[0].text : "").toBe("fallback-ok");
+
+    const stderrMerge = await bashTool.execute("b2_2to1", {
+      command: "ls articles 2>&1 | head -n 5",
+    });
+    expect(stderrMerge.content[0].type === "text" ? stderrMerge.content[0].text : "").toContain("index.jsonl");
+
+    // Dangerous commands, shell expansion, read-only/outside redirections, and traversal are still blocked
     await expect(bashTool.execute("b3", { command: "rm -rf /" })).rejects.toThrow("不支持命令");
     await expect(bashTool.execute("b4", { command: "env" })).rejects.toThrow("不支持命令");
     await expect(bashTool.execute("b5", { command: "echo $(whoami)" })).rejects.toThrow("禁止命令替换");
-    await expect(bashTool.execute("b6", { command: "cat articles/index.jsonl > reports/out.txt" })).rejects.toThrow("禁止 Shell 重定向");
+    await expect(bashTool.execute("b6", { command: "echo x > articles/index.jsonl" })).rejects.toThrow("仅允许写入 reports/ 或 scratch/");
+    await expect(bashTool.execute("b6b", { command: "echo x > ../escape.txt 2>/dev/null" })).rejects.toThrow("路径越界");
+    await expect(bashTool.execute("b6c", { command: "wc -l < /etc/passwd" })).rejects.toThrow("相对路径");
     await expect(bashTool.execute("b7", { command: "cat ../../../etc/passwd" })).rejects.toThrow("路径越界");
   });
 
-  it("strips host secrets like DATABASE_URL when running in L1 basic subprocess mode via intel-cli.mjs", async () => {
+  it("runs standard POSIX commands (sed/awk/redirects) in default auto/basic mode while stripping host secrets", async () => {
     const prevDbUrl = process.env.DATABASE_URL;
     process.env.DATABASE_URL = "postgresql://secret:password@db:5432/prod";
     try {
+      await fs.writeFile(path.join(workspaceDir, "articles", "sample.txt"), "line1 foo\nline2 bar\n", "utf8");
       const db = {
         query: jest.fn().mockResolvedValue({
           rowCount: 1,
@@ -134,7 +165,13 @@ describe("Pi System Tools (read / write / edit / grep / ls / bash)", () => {
         workspaceDir,
         guard,
       };
-      const bashTool = createBashTool({ bridge, runContext, sandboxMode: "basic" });
+      const bashTool = createBashTool({ bridge, runContext });
+
+      const sedRes = await bashTool.execute("s0", {
+        command: "sed -n '1,2p' articles/sample.txt | awk '{print $2}'",
+      });
+      const sedText = sedRes.content[0].type === "text" ? sedRes.content[0].text : "";
+      expect(sedText).toBe("foo\nbar");
 
       const envCheck = await bashTool.execute("s1", { command: 'printf "%s" "${DATABASE_URL:-EMPTY}"' });
       const envText = envCheck.content[0].type === "text" ? envCheck.content[0].text : "";
@@ -143,6 +180,7 @@ describe("Pi System Tools (read / write / edit / grep / ls / bash)", () => {
       const cliRes = await bashTool.execute("s2", { command: "intel groups" });
       const cliText = cliRes.content[0].type === "text" ? cliRes.content[0].text : "";
       expect(cliText).toContain("宏微观");
+      expect((cliRes.details as { intelSummary?: string }).intelSummary).toBe("找到 1 个分组");
     } finally {
       if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = prevDbUrl;

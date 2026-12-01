@@ -32,6 +32,7 @@ export interface IntelBridgeActionResult {
 export interface RunBridgeHandle {
   socketPath: string;
   token: string;
+  getLastResult(): { action: IntelActionName; summary: string } | null;
   close(): Promise<void>;
 }
 
@@ -97,6 +98,7 @@ export class IntelBridgeService {
     const socketPath = path.join(os.tmpdir(), `wec-${shortId}.sock`);
     await fs.rm(socketPath, { force: true }).catch(() => undefined);
 
+    let lastResult: { action: IntelActionName; summary: string } | null = null;
     const server = http.createServer(async (req, res) => {
       try {
         if (req.method !== "POST" || req.url !== "/rpc") {
@@ -113,6 +115,9 @@ export class IntelBridgeService {
         const body = await readJsonBody(req);
         const argv = Array.isArray(body.argv) ? body.argv.map((item) => String(item)) : [];
         const result = await this.runIntelArgv(runContext, argv);
+        if (!("help" in result)) {
+          lastResult = { action: result.action, summary: result.summary };
+        }
         writeJson(res, 200, { ok: true, result });
       } catch (error) {
         writeJson(res, 400, {
@@ -135,6 +140,7 @@ export class IntelBridgeService {
     return {
       socketPath,
       token,
+      getLastResult: () => lastResult,
       close: async () => {
         if (closed) return;
         closed = true;

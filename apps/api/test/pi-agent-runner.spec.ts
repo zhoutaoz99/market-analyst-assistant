@@ -1,5 +1,5 @@
 import { compactAgentContext } from "../src/agent/kernel/context-compactor";
-import { PiAgentRunner } from "../src/agent/kernel/pi-agent-runner";
+import { DEFAULT_AGENT_RUN_TIMEOUT_MS, PiAgentRunner } from "../src/agent/kernel/pi-agent-runner";
 import type { AgentEvent, AgentMessage, AgentTool } from "../src/agent/kernel/pi-loader";
 import { LlmService } from "../src/llm/llm.service";
 
@@ -76,8 +76,8 @@ describe("PiAgentRunner (powered by @earendil-works/pi-agent-core)", () => {
     });
 
     expect(result.aborted).toBe(false);
+    expect(result.timedOut).toBe(false);
     expect(result.errorMessage).toBeUndefined();
-    expect(result.reachedMaxTurns).toBe(false);
     expect(result.turns).toBe(2);
     expect(result.model).toBe("deepseek-reasoner");
     expect(events.map((e) => e.type)).toEqual(
@@ -99,19 +99,32 @@ describe("PiAgentRunner (powered by @earendil-works/pi-agent-core)", () => {
     expect(finalText).toBe("最终结论：hello");
   });
 
-  it("stops safely when maxTurns budget is reached", async () => {
+  it("allows unbounded tool turns by default and defaults run timeout to 1 hour", async () => {
+    expect(DEFAULT_AGENT_RUN_TIMEOUT_MS).toBe(3_600_000);
+    let callCount = 0;
     const llm = {
-      chat: jest.fn().mockResolvedValue({
-        content: null,
-        reasoning: null,
-        model: "test-model",
-        toolCalls: [
-          {
-            id: "call-loop",
-            type: "function",
-            function: { name: "noop", arguments: "{}" },
-          },
-        ],
+      chat: jest.fn().mockImplementation(async () => {
+        callCount += 1;
+        if (callCount <= 20) {
+          return {
+            content: null,
+            reasoning: null,
+            model: "test-model",
+            toolCalls: [
+              {
+                id: `call-${callCount}`,
+                type: "function",
+                function: { name: "noop", arguments: "{}" },
+              },
+            ],
+          };
+        }
+        return {
+          content: "20 步全部完成",
+          reasoning: null,
+          model: "test-model",
+          toolCalls: [],
+        };
       }),
     } as unknown as LlmService;
 
@@ -127,15 +140,42 @@ describe("PiAgentRunner (powered by @earendil-works/pi-agent-core)", () => {
     const result = await runner.run({
       systemPrompt: "test",
       history: [],
-      userPrompt: "loop forever",
+      userPrompt: "run 20 steps",
       tools: [noopTool],
       preferStreaming: false,
-      maxTurns: 2,
     });
 
-    expect(result.turns).toBe(2);
-    expect(result.reachedMaxTurns).toBe(true);
-    expect(llm.chat).toHaveBeenCalledTimes(2);
+    expect(result.turns).toBe(21);
+    expect(result.timedOut).toBe(false);
+    expect(result.aborted).toBe(false);
+    expect(llm.chat).toHaveBeenCalledTimes(21);
+  });
+
+  it("stops cleanly with timedOut=true when total run timeoutMs expires", async () => {
+    const llm = {
+      chatStream: jest.fn().mockImplementation(async (_messages, _tools, _onContent, _onReasoning, signal?: AbortSignal) => {
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            const err = new Error("timeout abort");
+            err.name = "AbortError";
+            reject(err);
+          });
+        });
+      }),
+    } as unknown as LlmService;
+
+    const runner = new PiAgentRunner(llm);
+    const result = await runner.run({
+      systemPrompt: "test",
+      history: [],
+      userPrompt: "slow task",
+      tools: [],
+      preferStreaming: true,
+      timeoutMs: 120,
+    });
+
+    expect(result.timedOut).toBe(true);
+    expect(result.aborted).toBe(false);
   });
 
   it("propagates AbortSignal and exits cleanly with aborted=true", async () => {

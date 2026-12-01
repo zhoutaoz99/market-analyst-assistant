@@ -9,6 +9,7 @@ interface StreamResponse {
   writableEnded: boolean;
   status(code: number): StreamResponse;
   setHeader(name: string, value: string): void;
+  setTimeout?(msecs: number): unknown;
   flushHeaders(): void;
   on(event: string, listener: () => void): unknown;
   write(chunk: string): unknown;
@@ -145,6 +146,7 @@ async function streamResponse(
   response: StreamResponse,
   action: (emit: (event: AgentProgressEvent) => void) => Promise<unknown>,
 ) {
+  response.setTimeout?.(0);
   response.status(200);
   response.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
   response.setHeader("Cache-Control", "no-cache, no-transform");
@@ -157,12 +159,17 @@ async function streamResponse(
     if (!closed && !response.writableEnded) response.write(`${JSON.stringify(event)}\n`);
   };
   write({ type: "connected" });
+  const heartbeat = setInterval(() => {
+    write({ type: "ping" });
+  }, 25_000);
+  heartbeat.unref?.();
   try {
     const conversation = await action(write);
     write({ type: "done", conversation });
   } catch (error) {
     write({ type: "error", message: errorMessage(error) });
   } finally {
+    clearInterval(heartbeat);
     if (!response.writableEnded) response.end();
   }
 }

@@ -13,10 +13,13 @@ async function bootstrap() {
     new ValidationPipe({ whitelist: true, transform: true, forbidUnknownValues: false }),
   );
   app.setGlobalPrefix("v1", { exclude: ["health"] });
-  await app.listen(
+  const server = await app.listen(
     Number(process.env.API_PORT ?? 3001),
     process.env.API_HOST ?? "0.0.0.0",
   );
+  const runTimeoutMs = Math.max(Number(process.env.AGENT_RUN_TIMEOUT_MS ?? 3_600_000), 300_000);
+  server.requestTimeout = runTimeoutMs + 60_000;
+  server.headersTimeout = 60_000;
 }
 
 void bootstrap();

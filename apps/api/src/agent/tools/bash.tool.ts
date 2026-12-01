@@ -6,7 +6,8 @@ import type { AgentTool, AgentToolUpdateCallback } from "../kernel/pi-loader";
 import { IntelBridgeRunContext, IntelBridgeService } from "../workspace/intel-bridge.service";
 import { WorkspacePathGuard } from "../workspace/workspace-guard";
 
-export type AgentSandboxMode = "restricted" | "bwrap" | "basic";
+export type AgentSandboxMode = "auto" | "basic" | "bwrap" | "restricted";
+type ResolvedSandboxMode = "basic" | "bwrap" | "restricted";
 
 const MAX_OUTPUT_CHARS = 32_000;
 const MAX_CHAIN_COMMANDS = 6;
@@ -22,13 +23,15 @@ export interface BashToolDeps {
 
 let cachedBwrapAvailable: boolean | null = null;
 
-export function resolveSandboxMode(explicit?: AgentSandboxMode): AgentSandboxMode {
-  const raw = (explicit ?? process.env.AGENT_SANDBOX_MODE ?? "restricted").trim().toLowerCase();
-  if (raw === "bwrap") {
-    return isBwrapAvailable() ? "bwrap" : "restricted";
-  }
+export function resolveSandboxMode(explicit?: AgentSandboxMode): ResolvedSandboxMode {
+  const raw = (explicit ?? process.env.AGENT_SANDBOX_MODE ?? "auto").trim().toLowerCase();
+  if (raw === "restricted") return "restricted";
   if (raw === "basic") return "basic";
-  return "restricted";
+  if (raw === "bwrap") {
+    return isBwrapAvailable() ? "bwrap" : "basic";
+  }
+  // Default "auto": prefer OS-level bwrap sandbox on Linux when available, otherwise real shell with stripped env.
+  return isBwrapAvailable() ? "bwrap" : "basic";
 }
 
 function isBwrapAvailable(): boolean {
@@ -52,7 +55,7 @@ export function createBashTool(deps: BashToolDeps): AgentTool {
     name: "bash",
     label: "执行命令",
     description:
-      "在隔离工作区内执行命令。用于调用 intel 域命令（intel groups / sources / articles search / articles get / reports list / reports pull / reports create / reports update）以及安全文本统计管道（cat / head / tail / wc / grep / rg / sort / uniq / cut / jq / ls / find）。",
+      "在会话工作区根目录执行 Shell 命令。可用于调用 intel 域命令（intel groups / sources / articles search / articles get / reports list / reports pull / reports create / reports update）以及标准文本/数据分析工具（grep / sed / awk / jq / wc / sort / uniq / python3 / node 等）。",
     parameters: {
       type: "object",
       properties: {
@@ -114,49 +117,121 @@ async function runRestrictedCommand(
   const outputs: string[] = [];
   let lastIntelAction: string | undefined;
   let lastIntelSummary: string | undefined;
+  let lastSucceeded = true;
+  let lastError: Error | null = null;
 
-  for (const stmt of statements) {
+  for (let stmtIndex = 0; stmtIndex < statements.length; stmtIndex += 1) {
+    const stmt = statements[stmtIndex];
+    const prevOp = stmtIndex > 0 ? statements[stmtIndex - 1].nextOp : undefined;
+    if (prevOp === "and" && !lastSucceeded) {
+      continue;
+    }
+    if (prevOp === "or" && lastSucceeded) {
+      continue;
+    }
+
     if (signal?.aborted) throw new Error("命令执行已中止");
     if (stmt.stages.length > MAX_PIPE_STAGES) {
       throw new Error(`单条管道最多支持 ${MAX_PIPE_STAGES} 级`);
     }
 
-    let stdin = "";
-    for (let stageIndex = 0; stageIndex < stmt.stages.length; stageIndex += 1) {
-      if (signal?.aborted) throw new Error("命令执行已中止");
-      const rawTokens = stmt.stages[stageIndex];
-      if (!rawTokens.length) {
-        throw new Error("管道中存在空命令段");
-      }
-      const cmdName = rawTokens[0];
-      const rawArgs = rawTokens.slice(1);
+    try {
+      let stdin = "";
+      let wroteFileNote: string | undefined;
 
-      if (cmdName === "intel") {
-        onUpdate?.({
-          content: [{ type: "text", text: `正在执行 intel ${rawArgs.slice(0, 2).join(" ")}…` }],
-          details: { command, sandboxMode: "restricted" },
-        });
-        const result = await deps.bridge.runIntelArgv(deps.runContext, rawArgs);
-        if ("help" in result) {
-          stdin = result.output;
-        } else {
-          lastIntelAction = result.action;
-          lastIntelSummary = result.summary;
-          stdin = result.output;
+      for (let stageIndex = 0; stageIndex < stmt.stages.length; stageIndex += 1) {
+        if (signal?.aborted) throw new Error("命令执行已中止");
+        const stage = stmt.stages[stageIndex];
+        if (!stage.tokens.length) {
+          throw new Error("管道中存在空命令段");
         }
+
+        if (stage.heredocStdin !== undefined) {
+          stdin = stage.heredocStdin;
+        } else if (stage.stdinFile) {
+          const { absPath, relPath } = await deps.runContext.guard.resolveReadPath(stage.stdinFile);
+          const stat = await fs.stat(absPath).catch(() => null);
+          if (!stat || stat.isDirectory()) {
+            throw new Error(`输入重定向文件不存在或为目录：${relPath}`);
+          }
+          stdin = await fs.readFile(absPath, "utf8");
+        }
+
+        const cmdName = stage.tokens[0];
+        const rawArgs = stage.tokens.slice(1);
+        let stageOutput = "";
+
+        if (cmdName === "intel") {
+          onUpdate?.({
+            content: [{ type: "text", text: `正在执行 intel ${rawArgs.slice(0, 2).join(" ")}…` }],
+            details: { command, sandboxMode: "restricted" },
+          });
+          const result = await deps.bridge.runIntelArgv(deps.runContext, rawArgs);
+          if ("help" in result) {
+            stageOutput = result.output;
+          } else {
+            lastIntelAction = result.action;
+            lastIntelSummary = result.summary;
+            stageOutput = result.output;
+          }
+        } else {
+          const expandedArgs = await expandWorkspaceGlobs(rawArgs, deps.runContext.guard);
+          stageOutput = await executeSafeBuiltin(cmdName, expandedArgs, stdin, deps.runContext.guard);
+        }
+
+        if (stage.discardStdout) {
+          stdin = "";
+        } else if (stage.stdoutFile) {
+          const { absPath, relPath } = await deps.runContext.guard.resolveWritePath(stage.stdoutFile.path);
+          let finalContent = stageOutput;
+          if (stage.stdoutFile.append) {
+            const existing = await fs.readFile(absPath, "utf8").catch(() => "");
+            finalContent = existing
+              ? `${existing.endsWith("\n") ? existing : `${existing}\n`}${stageOutput}`
+              : stageOutput;
+          }
+          const normalizedFinal = finalContent && !finalContent.endsWith("\n") ? `${finalContent}\n` : finalContent;
+          const byteLength = Buffer.byteLength(normalizedFinal, "utf8");
+          await deps.runContext.guard.assertWriteQuota(absPath, byteLength);
+          await fs.mkdir(path.dirname(absPath), { recursive: true });
+          await fs.writeFile(absPath, normalizedFinal, "utf8");
+          wroteFileNote = `已${stage.stdoutFile.append ? "追加" : "写入"} ${relPath}（${byteLength} 字节）`;
+          stdin = "";
+        } else {
+          stdin = stageOutput;
+        }
+      }
+
+      lastSucceeded = true;
+      lastError = null;
+      if (stdin.trim()) {
+        outputs.push(stdin.trimEnd());
+      } else if (wroteFileNote) {
+        outputs.push(wroteFileNote);
+      }
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      if (isSecurityBoundaryError(err)) {
+        throw err;
+      }
+      const suppressed = stmt.stages.some((s) => s.suppressStderr);
+      lastSucceeded = false;
+      lastError = err;
+      if (stmt.nextOp === "or") {
         continue;
       }
-
-      const expandedArgs = await expandWorkspaceGlobs(rawArgs, deps.runContext.guard);
-      stdin = await executeSafeBuiltin(cmdName, expandedArgs, stdin, deps.runContext.guard);
-    }
-
-    if (stdin.trim()) {
-      outputs.push(stdin.trimEnd());
+      if (!suppressed) {
+        throw err;
+      }
     }
   }
 
-  const joined = outputs.join("\n");
+  if (!lastSucceeded && lastError && !outputs.length) {
+    // All statements failed without an `||` fallback (only possible when stderr was suppressed).
+    outputs.push("");
+  }
+
+  const joined = outputs.filter(Boolean).join("\n");
   const { text, truncated } = truncateOutput(joined || "（命令执行成功，无输出）");
   const details: CommandExecutionDetails = {
     command,
@@ -242,8 +317,9 @@ async function runSubprocessCommand(
     } else {
       execFile = "/bin/sh";
       execArgs = ["-c", command];
+      const extraPath = process.platform === "darwin" ? ":/opt/homebrew/bin" : "";
       env = {
-        PATH: `${binDir}:${path.dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`,
+        PATH: `${binDir}:${path.dirname(process.execPath)}${extraPath}:/usr/local/bin:/usr/bin:/bin`,
         HOME: deps.runContext.workspaceDir,
         TMPDIR: path.join(deps.runContext.workspaceDir, "scratch"),
         LANG: "C.UTF-8",
@@ -273,11 +349,13 @@ async function runSubprocessCommand(
       throw new Error(`命令退出码 ${result.exitCode}：\n${text}`);
     }
 
+    const lastIntel = bridgeHandle.getLastResult();
     const details: CommandExecutionDetails = {
       command,
       sandboxMode: mode,
       exitCode: result.exitCode,
       truncated,
+      ...(lastIntel ? { intelAction: lastIntel.action, intelSummary: lastIntel.summary } : {}),
     };
     return {
       content: [{ type: "text" as const, text }],
@@ -288,40 +366,116 @@ async function runSubprocessCommand(
   }
 }
 
-interface ParsedStatement {
-  stages: string[][];
+interface ParsedStage {
+  tokens: string[];
+  stdinFile?: string;
+  heredocStdin?: string;
+  stdoutFile?: { path: string; append: boolean };
+  discardStdout?: boolean;
+  suppressStderr?: boolean;
 }
 
+interface ParsedStatement {
+  stages: ParsedStage[];
+  nextOp?: "and" | "or" | "seq";
+}
+
+interface PendingHeredoc {
+  stage: ParsedStage;
+  delimiter: string;
+  stripTabs: boolean;
+}
+
+type RedirectKind = "stdout" | "stdout_append" | "stdin" | "stderr" | "both" | "heredoc" | "heredoc_strip";
+
 /**
- * Tokenizes a restricted command line supporting single/double quotes, `|`, `&&`, and `;`.
- * Explicitly blocks shell expansion/subshells (`$(...)`, backticks), I/O redirection, and backgrounding.
+ * Tokenizes a restricted command line supporting single/double quotes, `|`, `&&`, `||`, `;`,
+ * safe I/O redirection (`>`, `>>`, `<`, `<<EOF`, `2>/dev/null`, `2>&1`).
+ * All file targets remain strictly validated by `WorkspacePathGuard` during execution.
+ * Explicitly blocks shell command substitution (`$(...)`, backticks) and backgrounding (`&`).
  */
 export function parseCommandChain(command: string): ParsedStatement[] {
   const statements: ParsedStatement[] = [];
-  let currentStages: string[][] = [];
-  let currentTokens: string[] = [];
+  let currentStages: ParsedStage[] = [];
+  let currentStage: ParsedStage = { tokens: [] };
   let current = "";
   let hasToken = false;
   let quote: "'" | '"' | null = null;
+  let pendingRedirect: RedirectKind | null = null;
+  const pendingHeredocs: PendingHeredoc[] = [];
+
+  const applyToken = (token: string) => {
+    if (!pendingRedirect) {
+      currentStage.tokens.push(token);
+      return;
+    }
+    const kind = pendingRedirect;
+    pendingRedirect = null;
+
+    if (kind === "heredoc" || kind === "heredoc_strip") {
+      pendingHeredocs.push({
+        stage: currentStage,
+        delimiter: token,
+        stripTabs: kind === "heredoc_strip",
+      });
+      return;
+    }
+    if (kind === "stderr") {
+      if (token === "&1" || token === "/dev/null") {
+        currentStage.suppressStderr = true;
+      } else {
+        currentStage.suppressStderr = true;
+      }
+      return;
+    }
+    if (kind === "both") {
+      currentStage.suppressStderr = true;
+      if (token === "/dev/null") {
+        currentStage.discardStdout = true;
+      } else {
+        currentStage.stdoutFile = { path: token, append: false };
+      }
+      return;
+    }
+    if (kind === "stdout" || kind === "stdout_append") {
+      if (token === "/dev/null") {
+        currentStage.discardStdout = true;
+      } else {
+        currentStage.stdoutFile = { path: token, append: kind === "stdout_append" };
+      }
+      return;
+    }
+    if (kind === "stdin") {
+      currentStage.stdinFile = token;
+    }
+  };
 
   const pushToken = () => {
     if (hasToken) {
-      currentTokens.push(current);
+      applyToken(current);
       current = "";
       hasToken = false;
     }
   };
+
+  const hasStageContent = (stage: ParsedStage) =>
+    stage.tokens.length > 0 || Boolean(stage.stdoutFile || stage.stdinFile || stage.heredocStdin !== undefined);
+
   const pushStage = () => {
     pushToken();
-    if (currentTokens.length) {
-      currentStages.push(currentTokens);
-      currentTokens = [];
+    if (pendingRedirect) {
+      throw new Error("重定向操作符缺少目标文件");
+    }
+    if (hasStageContent(currentStage)) {
+      currentStages.push(currentStage);
+      currentStage = { tokens: [] };
     }
   };
-  const pushStatement = () => {
+
+  const pushStatement = (nextOp?: "and" | "or" | "seq") => {
     pushStage();
     if (currentStages.length) {
-      statements.push({ stages: currentStages });
+      statements.push({ stages: currentStages, nextOp });
       currentStages = [];
     }
   };
@@ -366,6 +520,39 @@ export function parseCommandChain(command: string): ParsedStatement[] {
       continue;
     }
 
+    if (ch === "\n") {
+      pushToken();
+      if (pendingHeredocs.length) {
+        let cursor = i + 1;
+        while (pendingHeredocs.length) {
+          const hd = pendingHeredocs.shift()!;
+          const bodyLines: string[] = [];
+          let found = false;
+          while (cursor <= command.length) {
+            const nl = command.indexOf("\n", cursor);
+            const rawLine = nl === -1 ? command.slice(cursor) : command.slice(cursor, nl);
+            const cleanLine = rawLine.replace(/\r$/, "");
+            const compareLine = hd.stripTabs ? cleanLine.replace(/^\t+/, "") : cleanLine;
+            cursor = nl === -1 ? command.length + 1 : nl + 1;
+            if (compareLine === hd.delimiter) {
+              found = true;
+              break;
+            }
+            bodyLines.push(hd.stripTabs ? cleanLine.replace(/^\t+/, "") : cleanLine);
+          }
+          if (!found) {
+            throw new Error(`Heredoc 缺少结束标记 ${hd.delimiter}`);
+          }
+          hd.stage.heredocStdin = bodyLines.length ? `${bodyLines.join("\n")}\n` : "";
+        }
+        i = cursor - 1;
+        pushStatement("seq");
+        continue;
+      }
+      pushStatement("seq");
+      continue;
+    }
+
     if (/\s/.test(ch)) {
       pushToken();
       continue;
@@ -375,13 +562,60 @@ export function parseCommandChain(command: string): ParsedStatement[] {
       throw new Error("受控沙箱禁止命令替换（`...` 或 $(...)）");
     }
 
-    if (ch === ">" || ch === "<") {
-      throw new Error("受控沙箱禁止 Shell 重定向（>/<）；写文件请使用 write 或 edit 工具");
+    if (ch === ">") {
+      // Handle fd-prefixed redirects like 2>/dev/null, 2>&1, 1>file, &>file
+      let fdPrefix: string | null = null;
+      if (hasToken && (current === "1" || current === "2")) {
+        fdPrefix = current;
+        current = "";
+        hasToken = false;
+      } else {
+        pushToken();
+      }
+
+      if (fdPrefix === "2") {
+        if (next === "&" && command[i + 2] === "1") {
+          currentStage.suppressStderr = true;
+          i += 2;
+          continue;
+        }
+        if (next === ">") {
+          i += 1;
+        }
+        pendingRedirect = "stderr";
+        continue;
+      }
+
+      if (next === ">") {
+        pendingRedirect = "stdout_append";
+        i += 1;
+      } else {
+        pendingRedirect = "stdout";
+      }
+      continue;
+    }
+
+    if (ch === "<") {
+      pushToken();
+      if (next === "<") {
+        if (command[i + 2] === "-") {
+          pendingRedirect = "heredoc_strip";
+          i += 2;
+        } else {
+          pendingRedirect = "heredoc";
+          i += 1;
+        }
+        continue;
+      }
+      pendingRedirect = "stdin";
+      continue;
     }
 
     if (ch === "|") {
       if (next === "|") {
-        throw new Error("受控沙箱暂不支持 || 条件分支，请拆分执行");
+        pushStatement("or");
+        i += 1;
+        continue;
       }
       pushStage();
       continue;
@@ -389,7 +623,13 @@ export function parseCommandChain(command: string): ParsedStatement[] {
 
     if (ch === "&") {
       if (next === "&") {
-        pushStatement();
+        pushStatement("and");
+        i += 1;
+        continue;
+      }
+      if (next === ">") {
+        pushToken();
+        pendingRedirect = "both";
         i += 1;
         continue;
       }
@@ -397,7 +637,7 @@ export function parseCommandChain(command: string): ParsedStatement[] {
     }
 
     if (ch === ";") {
-      pushStatement();
+      pushStatement("seq");
       continue;
     }
 
@@ -407,6 +647,9 @@ export function parseCommandChain(command: string): ParsedStatement[] {
 
   if (quote) {
     throw new Error(`命令引号未闭合（缺少 ${quote}）`);
+  }
+  if (pendingHeredocs.length) {
+    throw new Error(`Heredoc 缺少结束标记 ${pendingHeredocs[0].delimiter}`);
   }
 
   pushStatement();
@@ -455,6 +698,17 @@ async function executeSafeBuiltin(
   guard: WorkspacePathGuard,
 ): Promise<string> {
   switch (cmd) {
+    case "true":
+      return "";
+    case "false":
+      throw new Error("命令返回非零状态");
+    case "cd": {
+      const target = (args[0] ?? ".").trim();
+      if (!target || target === "." || target === "./" || target === "/workspace" || target === "~") {
+        return "";
+      }
+      throw new Error("工作目录固定为工作区根目录，请直接使用相对路径访问文件");
+    }
     case "pwd":
       return "/workspace";
     case "echo":
@@ -844,6 +1098,17 @@ function truncateOutput(raw: string): { text: string; truncated: boolean } {
 function globToRegExp(glob: string): RegExp {
   const escaped = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
   return new RegExp(`^${escaped}$`);
+}
+
+function isSecurityBoundaryError(error: Error): boolean {
+  const msg = error.message;
+  return (
+    msg.includes("路径越界") ||
+    msg.includes("仅允许写入") ||
+    msg.includes("仅允许使用工作区内的相对路径") ||
+    msg.includes("禁止") ||
+    msg.includes("无权")
+  );
 }
 
 function escapeRegExp(value: string): string {

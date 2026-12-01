@@ -474,6 +474,7 @@ export interface AgentConversation extends AgentConversationSummary {
 
 export type AgentStreamEvent =
   | { type: "connected" }
+  | { type: "ping" }
   | { type: "status"; message: string }
   | { type: "assistant_start"; turn: number }
   | { type: "assistant_delta"; delta: string }

@@ -22,7 +22,8 @@ export interface PiAgentRunOptions {
   userPrompt: string;
   tools: AgentTool<any>[];
   preferStreaming: boolean;
-  maxTurns?: number;
+  /** Maximum total wall-clock runtime in milliseconds (default: 1 hour / 3,600,000 ms). */
+  timeoutMs?: number;
   compaction?: ContextCompactionOptions;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void | Promise<void>;
@@ -43,17 +44,20 @@ export interface PiAgentRunResult {
   finalAssistantMessage: AssistantMessage | null;
   model: string;
   turns: number;
-  reachedMaxTurns: boolean;
+  timedOut: boolean;
   aborted: boolean;
   errorMessage?: string;
 }
 
-const DEFAULT_MAX_TURNS = Math.max(Number(process.env.AGENT_MAX_TURNS ?? 16), 1);
+export const DEFAULT_AGENT_RUN_TIMEOUT_MS = Math.max(
+  Number(process.env.AGENT_RUN_TIMEOUT_MS ?? 3_600_000),
+  1_000,
+);
 
 /**
  * Minimal execution kernel powered directly by `@earendil-works/pi-agent-core`'s
- * `runAgentLoop`. Contains zero market-report business logic: it only orchestrates
- * the turn loop, context compaction, schema-validated tool calls, hooks, and events.
+ * `runAgentLoop`. No hard turn/step cap — bounded by total run timeout (default 1 hour)
+ * and caller AbortSignal.
  */
 @Injectable()
 export class PiAgentRunner {
@@ -61,11 +65,23 @@ export class PiAgentRunner {
 
   async run(options: PiAgentRunOptions): Promise<PiAgentRunResult> {
     const runtime = await loadPiRuntime();
-    const maxTurns = Math.max(options.maxTurns ?? DEFAULT_MAX_TURNS, 1);
+    const timeoutMs = Math.max(options.timeoutMs ?? DEFAULT_AGENT_RUN_TIMEOUT_MS, 100);
     const model = buildPlaceholderModel();
     const streamFn = createLlmStreamFn(this.llm, runtime, {
       preferStreaming: options.preferStreaming,
     });
+
+    const timeoutController = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort();
+    }, timeoutMs);
+    timer.unref?.();
+
+    const combinedSignal = options.signal
+      ? AbortSignal.any([options.signal, timeoutController.signal])
+      : timeoutController.signal;
 
     const context: AgentContext = {
       messages: [
@@ -88,7 +104,6 @@ export class PiAgentRunner {
     ];
 
     let turns = 0;
-    let reachedMaxTurns = false;
     let lastAssistant: AssistantMessage | null = null;
     let lastModel = "";
 
@@ -107,29 +122,27 @@ export class PiAgentRunner {
         if (turn.message.model && turn.message.model !== "configured-llm") {
           lastModel = turn.message.model;
         }
-        if (turn.message.stopReason === "error" || turn.message.stopReason === "aborted") {
-          return undefined;
-        }
-        if (turn.toolResults.length > 0 && turns >= maxTurns) {
-          reachedMaxTurns = true;
-          return { action: "end" };
-        }
         return undefined;
       },
     };
 
-    const newMessages = await runtime.runAgentLoop(
-      prompts,
-      context,
-      config,
-      async (event) => {
-        if (options.onEvent) {
-          await options.onEvent(event);
-        }
-      },
-      options.signal,
-      streamFn,
-    );
+    let newMessages: AgentMessage[];
+    try {
+      newMessages = await runtime.runAgentLoop(
+        prompts,
+        context,
+        config,
+        async (event) => {
+          if (options.onEvent) {
+            await options.onEvent(event);
+          }
+        },
+        combinedSignal,
+        streamFn,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
 
     const finalAssistant =
       lastAssistant ??
@@ -138,17 +151,19 @@ export class PiAgentRunner {
         .find((msg): msg is AssistantMessage => msg.role === "assistant") ??
       null;
 
-    const aborted =
-      Boolean(options.signal?.aborted) || finalAssistant?.stopReason === "aborted";
+    const userAborted = Boolean(options.signal?.aborted);
+    const aborted = !timedOut && (userAborted || finalAssistant?.stopReason === "aborted");
     const errorMessage =
-      finalAssistant?.stopReason === "error" ? finalAssistant.errorMessage : undefined;
+      !timedOut && finalAssistant?.stopReason === "error" ? finalAssistant.errorMessage : undefined;
 
     return {
       newMessages,
       finalAssistantMessage: finalAssistant,
-      model: lastModel || (finalAssistant?.model && finalAssistant.model !== "configured-llm" ? finalAssistant.model : ""),
+      model:
+        lastModel ||
+        (finalAssistant?.model && finalAssistant.model !== "configured-llm" ? finalAssistant.model : ""),
       turns,
-      reachedMaxTurns,
+      timedOut,
       aborted,
       errorMessage,
     };
