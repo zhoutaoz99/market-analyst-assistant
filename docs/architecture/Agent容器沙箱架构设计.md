@@ -1,21 +1,21 @@
 # Agent 容器沙箱架构设计方案
 
 > **文档状态**：已实施（默认 `node:22-alpine` 镜像；远端 Linux 复用宿主机 Docker，本地 macOS 复用 Podman）  
-> **适用范围**：`apps/api` 智能报告助手运行时（[agent/](file:///Users/tao/work/market-analyst-assistant/apps/api/src/agent)）、本地开发（macOS Podman）与生产环境（Linux 混合部署 Docker / Podman）  
-> **前置基线**：智能报告助手已完成基于 `@earendil-works/pi-agent-core` 最小运行 Loop 内核、系统工具集（`read` / `write` / `edit` / `bash` / `grep` / `ls`）、多租户工作区与 `intel` 域桥接的重构，并取消步数限制改为 1 小时总超时。
+> **适用范围**：`apps/api` 智能报告助手运行时（[apps/api/src/agent](../../apps/api/src/agent)）、本地开发（macOS Podman）与生产环境（Linux 混合部署 Docker / Podman）  
+> **前置基线**：智能报告助手已完成基于 `@earendil-works/pi-agent-core` 最小运行 Loop 内核、系统工具集（`read` / `write` / `edit` / `bash` / `grep` / `ls`）、多租户工作区与 `intel` 域桥接的重构（详见 [智能报告助手 Pi Agent 内核重构方案](./智能报告助手PiAgent内核重构方案.md)），并取消步数限制改为 1 小时总超时。
 
 ---
 
 ## 1. 背景与现状分析
 
-### 1.1 当前实现与安全短板
+### 1.1 改造前的隔离机制与安全短板
 
-当前智能报告助手的隔离机制分为两层：
+在引入容器沙箱前，智能报告助手的隔离机制分为两层：
 
-| 工具类别 | 当前实现位置 | 隔离机制 | 局限性 |
+| 工具类别 | 实现位置 | 改造前隔离机制 | 局限性 |
 | --- | --- | --- | --- |
-| 文件工具（`read` / `write` / `edit` / `grep` / `ls`） | [workspace-guard.ts](file:///Users/tao/work/market-analyst-assistant/apps/api/src/agent/workspace/workspace-guard.ts) | `realpath` 校验防路径穿越与 Symlink 逃逸；强制仅 `reports/` 与 `scratch/` 可写；单文件 2MB / 工作区 50MB 配额 | 仅覆盖文件工具本身，无法约束 `bash` 子进程 |
-| 命令工具（`bash`） | [bash.tool.ts](file:///Users/tao/work/market-analyst-assistant/apps/api/src/agent/tools/bash.tool.ts) | 默认 `auto`：Linux 有 `bwrap` 时用 `bubblewrap`；否则回退 `basic`（宿主机 `/bin/sh` + 清空敏感环境变量 + `cwd=工作区` + 单次 Token UDS 桥接） | ① **`basic` 模式无内核隔离**：虽不泄露 `DATABASE_URL` 等环境变量，但子进程仍可读取宿主机可读路径、查看其他租户工作区目录、发起内网 SSRF 或耗尽 CPU/内存；<br>② **`bwrap` 依赖平台**：macOS 不可用，部分受限 Linux 环境未安装或禁用 userns；<br>③ **`restricted` 模式能力受限**：纯 Node 模拟不支持 `sed`/`awk`/`python3` 等常用数据分析工具 |
+| 文件工具（`read` / `write` / `edit` / `grep` / `ls`） | [workspace-guard.ts](../../apps/api/src/agent/workspace/workspace-guard.ts) | `realpath` 校验防路径穿越与 Symlink 逃逸；强制仅 `reports/` 与 `scratch/` 可写；单文件 2MB / 工作区 50MB 配额 | 仅覆盖文件工具本身，无法约束 `bash` 子进程 |
+| 命令工具（`bash`） | [bash.tool.ts](../../apps/api/src/agent/tools/bash.tool.ts) | 曾采用 `auto`（Linux 优先 `bwrap`，否则回退宿主机 `/bin/sh` + 脱敏环境变量）或 `restricted` 命令白名单 | ① **`basic` 模式无内核隔离**：虽不泄露 `DATABASE_URL` 等环境变量，但子进程仍可读取宿主机可读路径、查看其他租户工作区目录、发起内网 SSRF 或耗尽 CPU/内存；<br>② **`bwrap` 依赖平台**：macOS 不可用，部分受限 Linux 环境未安装或禁用 userns；<br>③ **`restricted` 模式能力受限**：纯 Node 模拟不支持 `sed`/`awk`/`python3` 等常用数据分析工具 |
 
 ### 1.2 容器沙箱的可行性与环境契合度
 
@@ -93,7 +93,7 @@
 | `docker` | 强制使用 `docker` CLI |
 | `podman` | 强制使用 `podman` CLI |
 
-在 [bash.tool.ts](file:///Users/tao/work/market-analyst-assistant/apps/api/src/agent/tools/bash.tool.ts) 中，已彻底移除早期的无容器模式（`restricted` 手写命令白名单、`bwrap` 与 `basic` 宿主机子进程），`bash` 工具**仅通过 `ContainerSandboxService` 在隔离容器内执行真实 Shell**；当容器运行时或镜像未就绪时直接显式报错，绝不静默降级到宿主机执行。
+在 [bash.tool.ts](../../apps/api/src/agent/tools/bash.tool.ts) 中，已彻底移除早期的无容器模式（`restricted` 手写命令白名单、`bwrap` 与 `basic` 宿主机子进程），`bash` 工具**仅通过 `ContainerSandboxService` 在隔离容器内执行真实 Shell**；当容器运行时或镜像未就绪时直接显式报错，绝不静默降级到宿主机执行。
 
 ### 3.2 容器启动安全加固参数对照
 
@@ -150,7 +150,7 @@
 
 1. **UDS 传输模式（Linux Docker / Linux Podman）**：
    - 每个会话在工作区外创建专用桥接目录 `<bridgeRoot>/<safeTenant>/<safeConv>/`（权限 `0o700`），容器启动时固定挂载到 `/run/wec-bridge`。
-   - 每次 `AgentService.run()` 启动时，[intel-bridge.service.ts](file:///Users/tao/work/market-analyst-assistant/apps/api/src/agent/workspace/intel-bridge.service.ts) 在该目录下监听 `intel.sock` 并生成一次性 256-bit 随机 `token`。
+   - 每次 `AgentService.run()` 启动时，[intel-bridge.service.ts](../../apps/api/src/agent/workspace/intel-bridge.service.ts) 在该目录下监听 `intel.sock` 并生成一次性 256-bit 随机 `token`。
    - 每次 `docker/podman exec` 通过 `-e INTEL_BRIDGE_SOCK=/run/wec-bridge/intel.sock -e INTEL_BRIDGE_TOKEN=<token>` 传入凭据；`run()` 结束时立即关闭监听并删除 `intel.sock`。
 2. **HTTP 传输模式（macOS Podman 自动启用）**：
    - 每次 `AgentService.run()` 启动时，`IntelBridgeService` 在宿主机绑定随机可用端口的临时 HTTP 服务（`server.listen(0, bindHost)`），生成 256-bit 随机 `token`。
@@ -163,7 +163,7 @@
 
 ### 4.2 `intel-cli.mjs` 统一双通道客户端
 
-更新 [intel-cli.mjs](file:///Users/tao/work/market-analyst-assistant/apps/api/src/agent/cli/intel-cli.mjs) 并打入镜像 `/usr/local/bin/intel`：
+更新 [intel-cli.mjs](../../apps/api/src/agent/cli/intel-cli.mjs) 并打入镜像 `/usr/local/bin/intel`：
 - 若存在 `INTEL_BRIDGE_SOCK`：走 `http.request({ socketPath, path: "/rpc", ... })`；
 - 否则若存在 `INTEL_BRIDGE_URL`：走 `http.request(INTEL_BRIDGE_URL, ...)`；
 - 均附带 `Authorization: Bearer ${INTEL_BRIDGE_TOKEN}`，标准输出/退出码与当前完全一致。
@@ -287,7 +287,7 @@ apps/api/src/agent/
 │   └── intel-bridge.service.ts                   # 新增 UDS 固定目录监听 + Ephemeral HTTP 双模桥接
 └── tools/
     ├── container-sandbox.service.ts              # 容器运行时探测、会话容器池、exec/中止、TTL & 孤儿回收
-    ├── bash.tool.ts                              # 新增 container 模式执行分支
+    ├── bash.tool.ts                              # 移除全部无容器回退，仅通过 ContainerSandboxService 执行
     └── system-tools.factory.ts                   # 注入 ContainerSandboxService
 
 apps/api/test/
@@ -302,7 +302,7 @@ apps/api/test/
    - 改造 `intel-cli.mjs` 与 `IntelBridgeService` 支持 UDS 目录模式与 Ephemeral HTTP 模式，单测覆盖 Token 校验与端口销毁。
 2. **阶段二：`ContainerSandboxService` 与 `bash.tool.ts` 接入**
    - 实现运行时自动探测（`podman` / `docker`）、会话级常驻容器复用、进程组中止清理与四重 GC。
-   - 接入 `bash.tool.ts` 的 `container` 与 `auto` 策略，并在 `AgentService.deleteConversation` 联动回收容器。
+   - 清理 `bash.tool.ts` 的无容器模式（`restricted`/`bwrap`/`basic`），仅保留 `ContainerSandboxService` 容器执行，并在 `AgentService.deleteConversation` 联动回收容器。
 3. **阶段三：本机 Podman 端到端实测与安全验收**
    - 在本机 `podman`（`wec-sandbox` VM）上实测以下场景：
      - `bash("intel groups")` / `intel articles search` / `sed` / `awk` / `jq` / `python3` 正常执行并同步物化到宿主机 `articles/`；
