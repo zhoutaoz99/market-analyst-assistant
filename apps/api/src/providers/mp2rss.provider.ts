@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger } from "@nestjs/common";
 import { canonicalizeUrl } from "../documents/url-normalizer";
 import { WechatArticleFetcher } from "../fetchers/wechat/wechat-article-fetcher";
 import { DEFAULT_MP2RSS_BASE_URL, SettingsService } from "../settings/settings.service";
@@ -15,6 +15,9 @@ import {
 const SUBSCRIPTIONS_PAGE_SIZE = 50;
 const MAX_SUBSCRIPTION_PAGES = 100;
 const ARTICLES_MAX_PAGE_SIZE = 100;
+const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
+const DEFAULT_FETCH_MAX_RETRIES = 3;
+const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
 
 interface RawMpSubscriptionItem {
   sourceType?: string;
@@ -59,6 +62,8 @@ export interface Mp2RssSubscription {
 
 @Injectable()
 export class Mp2RssProvider implements ContentProvider {
+  private readonly logger = new Logger(Mp2RssProvider.name);
+
   constructor(
     private readonly settings: SettingsService,
     private readonly wechatFetcher: WechatArticleFetcher,
@@ -317,60 +322,93 @@ export class Mp2RssProvider implements ContentProvider {
     }
     const baseUrl = (config.baseUrl?.trim() || DEFAULT_MP2RSS_BASE_URL).replace(/\/+$/, "");
     const url = `${baseUrl}${path}`;
-    const timeoutMs = parseTimeoutMs(process.env.MP2RSS_FETCH_TIMEOUT_MS, 20_000);
+    const timeoutMs = parseTimeoutMs(process.env.MP2RSS_FETCH_TIMEOUT_MS, DEFAULT_FETCH_TIMEOUT_MS);
+    const method = (init.method ?? "GET").toUpperCase();
+    const maxRetries =
+      method === "GET" || method === "HEAD"
+        ? parseNonNegativeInt(process.env.MP2RSS_FETCH_MAX_RETRIES, DEFAULT_FETCH_MAX_RETRIES, 5)
+        : 0;
+    const retryBaseDelayMs = parseNonNegativeInt(
+      process.env.MP2RSS_RETRY_BASE_DELAY_MS,
+      DEFAULT_RETRY_BASE_DELAY_MS,
+      10_000,
+    );
 
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        ...init,
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${feedKey}`,
-          ...(init.body ? { "Content-Type": "application/json" } : {}),
-          ...(init.headers ?? {}),
-        },
-      });
-    } catch (error) {
-      const isTimeout = error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
-      throw new ProviderError(
-        "transient",
-        isTimeout
-          ? "请求 Mp2RSS 超时，请稍后重试"
-          : `请求 Mp2RSS 失败：${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
+    const headers: HeadersInit = {
+      Accept: "application/json",
+      Authorization: `Bearer ${feedKey}`,
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      ...(init.headers ?? {}),
+    };
 
-    if (response.status === 204) {
-      return undefined as T;
-    }
-
-    const text = await response.text();
-    let body: Record<string, unknown> | null = null;
-    if (text) {
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      let response: Response;
+      let text = "";
       try {
-        body = JSON.parse(text) as Record<string, unknown>;
-      } catch {
-        body = null;
+        response = await fetch(url, {
+          ...init,
+          signal: AbortSignal.timeout(timeoutMs),
+          headers,
+        });
+        if (response.status === 204) {
+          return undefined as T;
+        }
+        text = await response.text();
+      } catch (error) {
+        const providerError = buildNetworkProviderError(error, attempt);
+        if (attempt < maxRetries) {
+          const delayMs = computeRetryDelayMs(retryBaseDelayMs, attempt);
+          this.logger.warn(
+            `Mp2RSS ${method} ${path} 网络异常（第 ${attempt + 1}/${maxRetries + 1} 次尝试）：${formatNetworkCause(error) || (error instanceof Error ? error.message : String(error))}，${delayMs}ms 后自动重试`,
+          );
+          await sleep(delayMs);
+          continue;
+        }
+        throw providerError;
       }
+
+      let body: Record<string, unknown> | null = null;
+      if (text) {
+        try {
+          body = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          body = null;
+        }
+      }
+
+      if (!response.ok) {
+        const remoteMessage = typeof body?.errorMessage === "string"
+          ? body.errorMessage.trim()
+          : "";
+        const retryAfterSec = parseRetryAfterSec(response.headers.get("retry-after"));
+        const retryableStatus = response.status === 408 || response.status >= 500;
+        if (retryableStatus && attempt < maxRetries) {
+          const delayMs = computeRetryDelayMs(retryBaseDelayMs, attempt);
+          this.logger.warn(
+            `Mp2RSS ${method} ${path} 返回 HTTP ${response.status}（第 ${attempt + 1}/${maxRetries + 1} 次尝试），${delayMs}ms 后自动重试`,
+          );
+          await sleep(delayMs);
+          continue;
+        }
+        throw this.toProviderError(response.status, remoteMessage, retryAfterSec, attempt);
+      }
+
+      if (!text) return {} as T;
+      if (!body) {
+        throw new ProviderError("invalid_response", "Mp2RSS 返回了无法解析的响应内容", response.status);
+      }
+      return body as T;
     }
 
-    if (!response.ok) {
-      const remoteMessage = typeof body?.errorMessage === "string"
-        ? body.errorMessage.trim()
-        : "";
-      const retryAfterSec = parseRetryAfterSec(response.headers.get("retry-after"));
-      throw this.toProviderError(response.status, remoteMessage, retryAfterSec);
-    }
-
-    if (!text) return {} as T;
-    if (!body) {
-      throw new ProviderError("invalid_response", "Mp2RSS 返回了无法解析的响应内容", response.status);
-    }
-    return body as T;
+    throw new ProviderError("transient", "请求 Mp2RSS 失败，请稍后重试");
   }
 
-  private toProviderError(status: number, remoteMessage: string, retryAfterSec?: number): ProviderError {
+  private toProviderError(
+    status: number,
+    remoteMessage: string,
+    retryAfterSec?: number,
+    retriesDone = 0,
+  ): ProviderError {
     if (status === 401) {
       return new ProviderError(
         "auth_required",
@@ -429,12 +467,13 @@ export class Mp2RssProvider implements ContentProvider {
         status,
       );
     }
-    if (status >= 500) {
+    if (status === 408 || status >= 500) {
+      const retryNote = retriesDone > 0 ? `，已重试 ${retriesDone} 次` : "";
       return new ProviderError(
         "transient",
         remoteMessage
-          ? `Mp2RSS 服务暂时不可用（HTTP ${status}：${remoteMessage}）`
-          : `Mp2RSS 服务暂时不可用（HTTP ${status}）`,
+          ? `Mp2RSS 服务暂时不可用（HTTP ${status}${retryNote}：${remoteMessage}）`
+          : `Mp2RSS 服务暂时不可用（HTTP ${status}${retryNote}）`,
         status,
       );
     }
@@ -444,6 +483,59 @@ export class Mp2RssProvider implements ContentProvider {
       status,
     );
   }
+}
+
+function buildNetworkProviderError(error: unknown, retriesDone: number): ProviderError {
+  const isTimeout = error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+  const retryNote = retriesDone > 0 ? `（已重试 ${retriesDone} 次）` : "";
+  if (isTimeout) {
+    return new ProviderError("transient", `请求 Mp2RSS 超时${retryNote}，请稍后重试`);
+  }
+  const baseMessage = error instanceof Error ? error.message : String(error);
+  const causeDetail = formatNetworkCause(error);
+  const fullDetail = causeDetail && !baseMessage.includes(causeDetail)
+    ? `${baseMessage} (${causeDetail})`
+    : baseMessage;
+  return new ProviderError("transient", `请求 Mp2RSS 失败${retryNote}：${fullDetail}`);
+}
+
+function formatNetworkCause(error: unknown): string {
+  const parts: string[] = [];
+  let cursor: unknown = error;
+  for (let depth = 0; depth < 4 && cursor && typeof cursor === "object"; depth += 1) {
+    const obj = cursor as { code?: unknown; message?: unknown; cause?: unknown; errors?: unknown[] };
+    if (depth > 0) {
+      if (typeof obj.code === "string" && obj.code.trim()) {
+        parts.push(obj.code.trim());
+      } else if (typeof obj.message === "string" && obj.message.trim()) {
+        parts.push(obj.message.trim());
+      }
+    }
+    if (Array.isArray(obj.errors) && obj.errors.length > 0 && !obj.cause) {
+      cursor = obj.errors[0];
+    } else {
+      cursor = obj.cause;
+    }
+  }
+  return Array.from(new Set(parts)).join(": ");
+}
+
+function parseNonNegativeInt(value: string | undefined, fallback: number, max: number) {
+  if (value === undefined || value.trim() === "") return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return Math.min(max, Math.trunc(parsed));
+}
+
+function computeRetryDelayMs(baseDelayMs: number, attempt: number): number {
+  if (baseDelayMs <= 0) return 0;
+  const jitterFactor = 0.85 + Math.random() * 0.3;
+  return Math.round(baseDelayMs * 2 ** attempt * jitterFactor);
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function parseTimeoutMs(value: string | undefined, fallback: number) {

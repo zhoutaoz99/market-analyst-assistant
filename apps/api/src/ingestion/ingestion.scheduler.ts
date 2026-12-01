@@ -189,7 +189,6 @@ export class IngestionScheduler {
     const message = errorMessage(error).slice(0, 1000);
     const kind = error instanceof ProviderError ? error.kind : "transient";
     const status = kind === "auth_required" ? "auth_required" : kind === "rate_limited" ? "rate_limited" : "degraded";
-    const backoffSeconds = computeBackoffSeconds(error);
     this.logger.warn(`Mp2RSS precheck failed (${status}): ${message}`);
 
     const sourceIds = dueSources.map((item) => item.id);
@@ -201,6 +200,22 @@ export class IngestionScheduler {
          WHERE id=ANY($1::varchar[])`,
         [bindingIds, status, message],
       );
+      const cursorRes = await client.query<{ consecutive_failures: number }>(
+        `INSERT INTO ingestion_cursors(binding_id, last_error_at, consecutive_failures, updated_at)
+         SELECT b_id, now(), 1, now()
+         FROM unnest($1::varchar[]) AS b_id
+         ON CONFLICT(binding_id) DO UPDATE SET
+           last_error_at=now(),
+           consecutive_failures=ingestion_cursors.consecutive_failures+1,
+           updated_at=now()
+         RETURNING consecutive_failures`,
+        [bindingIds],
+      );
+      const maxFailures = cursorRes.rows.reduce(
+        (max, row) => Math.max(max, Number(row.consecutive_failures ?? 1)),
+        1,
+      );
+      const backoffSeconds = computeBackoffSeconds(error, maxFailures);
       await client.query(
         `UPDATE sources
          SET next_poll_at=now() + ($2 * interval '1 second'), updated_at=now()

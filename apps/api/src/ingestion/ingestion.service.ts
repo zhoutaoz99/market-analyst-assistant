@@ -176,19 +176,21 @@ export class IngestionService implements OnApplicationBootstrap {
       const status = kind === "auth_required" ? "auth_required" : kind === "rate_limited" ? "rate_limited" : "degraded";
       const message = errorMessage(error).slice(0, 1000);
       const binding = await this.getBinding(sourceId);
-      const backoffSeconds = computeBackoffSeconds(error);
       await this.db.transaction(async (client) => {
         await client.query(
           `UPDATE source_provider_bindings SET status=$2, last_error_at=now(), last_error=$3,
              provider_config=provider_config - 'sync_started_at', updated_at=now() WHERE id=$1`,
           [binding.binding_id, status, message],
         );
-        await client.query(
+        const cursorRes = await client.query<{ consecutive_failures: number }>(
           `INSERT INTO ingestion_cursors(binding_id, last_error_at, consecutive_failures, updated_at)
            VALUES($1,now(),1,now()) ON CONFLICT(binding_id) DO UPDATE SET
-             last_error_at=now(), consecutive_failures=ingestion_cursors.consecutive_failures+1, updated_at=now()`,
+             last_error_at=now(), consecutive_failures=ingestion_cursors.consecutive_failures+1, updated_at=now()
+           RETURNING consecutive_failures`,
           [binding.binding_id],
         );
+        const consecutiveFailures = Number(cursorRes.rows[0]?.consecutive_failures ?? 1);
+        const backoffSeconds = computeBackoffSeconds(error, consecutiveFailures);
         await client.query(
           `UPDATE sources SET next_poll_at=now() + ($2 * interval '1 second'), updated_at=now() WHERE id=$1`,
           [sourceId, backoffSeconds],
@@ -362,7 +364,7 @@ export class IngestionService implements OnApplicationBootstrap {
   }
 }
 
-export function computeBackoffSeconds(error: unknown) {
+export function computeBackoffSeconds(error: unknown, consecutiveFailures = 1) {
   if (error instanceof ProviderError) {
     if (error.kind === "rate_limited") {
       if (typeof error.retryAfterSec === "number" && Number.isFinite(error.retryAfterSec) && error.retryAfterSec > 0) {
@@ -373,5 +375,8 @@ export function computeBackoffSeconds(error: unknown) {
     if (error.kind === "auth_required") return 21600;
     if (error.status === 404) return 21600;
   }
+  const failures = Number.isFinite(consecutiveFailures) ? Math.max(1, Math.trunc(consecutiveFailures)) : 1;
+  if (failures <= 1) return 180;
+  if (failures === 2) return 600;
   return 900;
 }

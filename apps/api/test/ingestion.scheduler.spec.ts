@@ -222,4 +222,42 @@ describe("IngestionScheduler", () => {
       [["source-1"], 21600],
     );
   });
+
+  it("uses progressive backoff for transient precheck failures based on consecutive_failures", async () => {
+    jest.spyOn(Logger.prototype, "warn").mockImplementation();
+    const clientQuery = jest.fn(async (sql: string) => {
+      if (sql.includes("INSERT INTO ingestion_cursors")) {
+        return { rowCount: 1, rows: [{ consecutive_failures: 1 }] };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+    const db = {
+      query: jest.fn().mockResolvedValue({
+        rowCount: 1,
+        rows: [{
+          id: "source-1",
+          name: "公众号 A",
+          binding_id: "bind-1",
+          provider_source_id: "2234567",
+          last_success_at: null,
+          provider_config: {},
+        }],
+      }),
+      transaction: jest.fn(async (callback: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        callback({ query: clientQuery })),
+    } as unknown as PostgresService;
+    const ingestion = { syncSource: jest.fn() } as unknown as IngestionService;
+    const mp2rss = {
+      listSubscriptions: jest.fn().mockRejectedValue(
+        new ProviderError("transient", "请求 Mp2RSS 失败（已重试 3 次）：fetch failed (ECONNRESET)"),
+      ),
+    } as unknown as Mp2RssProvider;
+
+    await new IngestionScheduler(db, ingestion, mp2rss, mockSettings()).tick();
+
+    expect(clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE sources"),
+      [["source-1"], 180],
+    );
+  });
 });

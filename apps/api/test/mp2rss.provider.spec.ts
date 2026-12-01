@@ -1,3 +1,4 @@
+import { Logger } from "@nestjs/common";
 import { WechatArticleFetcher } from "../src/fetchers/wechat/wechat-article-fetcher";
 import { Mp2RssProvider } from "../src/providers/mp2rss.provider";
 import { ProviderError } from "../src/providers/provider.types";
@@ -21,7 +22,21 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 }
 
 describe("Mp2RssProvider", () => {
-  afterEach(() => jest.restoreAllMocks());
+  const originalRetryDelay = process.env.MP2RSS_RETRY_BASE_DELAY_MS;
+  const originalMaxRetries = process.env.MP2RSS_FETCH_MAX_RETRIES;
+
+  beforeEach(() => {
+    process.env.MP2RSS_RETRY_BASE_DELAY_MS = "0";
+    delete process.env.MP2RSS_FETCH_MAX_RETRIES;
+  });
+
+  afterEach(() => {
+    if (originalRetryDelay === undefined) delete process.env.MP2RSS_RETRY_BASE_DELAY_MS;
+    else process.env.MP2RSS_RETRY_BASE_DELAY_MS = originalRetryDelay;
+    if (originalMaxRetries === undefined) delete process.env.MP2RSS_FETCH_MAX_RETRIES;
+    else process.env.MP2RSS_FETCH_MAX_RETRIES = originalMaxRetries;
+    jest.restoreAllMocks();
+  });
 
   it("reports healthy with total subscription count on healthCheck", async () => {
     const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
@@ -263,5 +278,59 @@ describe("Mp2RssProvider", () => {
       status: 400,
       message: expect.stringContaining("套餐上限"),
     });
+  });
+
+  it("retries transient GET network and 5xx failures up to 3 times and succeeds on recovery", async () => {
+    jest.spyOn(Logger.prototype, "warn").mockImplementation();
+    const netError = Object.assign(new TypeError("fetch failed"), {
+      cause: { code: "ECONNRESET", message: "read ECONNRESET" },
+    });
+    const fetchMock = jest.spyOn(global, "fetch")
+      .mockRejectedValueOnce(netError)
+      .mockResolvedValueOnce(jsonResponse({ errorMessage: "Bad Gateway" }, 502))
+      .mockResolvedValueOnce(jsonResponse({ items: [] }));
+    const provider = new Mp2RssProvider(mockSettings(), {} as WechatArticleFetcher);
+
+    await expect(provider.listLatest("2234567", 50)).resolves.toEqual({
+      documents: [],
+      refreshStatus: "completed",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("reports retry count and underlying network cause after exhausting GET retries", async () => {
+    jest.spyOn(Logger.prototype, "warn").mockImplementation();
+    const netError = Object.assign(new TypeError("fetch failed"), {
+      cause: { code: "ECONNRESET" },
+    });
+    const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(netError);
+    const provider = new Mp2RssProvider(mockSettings(), {} as WechatArticleFetcher);
+
+    await expect(provider.listLatest("2234567", 50)).rejects.toMatchObject({
+      kind: "transient",
+      message: "请求 Mp2RSS 失败（已重试 3 次）：fetch failed (ECONNRESET)",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not retry non-retryable statuses (429/401) or non-idempotent POST requests", async () => {
+    const provider = new Mp2RssProvider(mockSettings(), {} as WechatArticleFetcher);
+
+    const rateLimitFetch = jest.spyOn(global, "fetch").mockResolvedValue(
+      jsonResponse({ errorMessage: "Too many requests" }, 429),
+    );
+    await expect(provider.listLatest("2234567", 50)).rejects.toMatchObject({ kind: "rate_limited" });
+    expect(rateLimitFetch).toHaveBeenCalledTimes(1);
+    rateLimitFetch.mockRestore();
+
+    const netError = new TypeError("fetch failed");
+    const postFetch = jest.spyOn(global, "fetch")
+      .mockResolvedValueOnce(jsonResponse({ items: [], total: 0, page: 1, pageSize: 50 }))
+      .mockRejectedValueOnce(netError);
+    await expect(provider.subscribeByArticleUrl("https://mp.weixin.qq.com/s/test")).rejects.toMatchObject({
+      kind: "transient",
+      message: "请求 Mp2RSS 失败：fetch failed",
+    });
+    expect(postFetch).toHaveBeenCalledTimes(2);
   });
 });

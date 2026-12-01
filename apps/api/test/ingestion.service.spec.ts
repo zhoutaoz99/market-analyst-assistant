@@ -124,12 +124,15 @@ describe("IngestionService", () => {
     });
   });
 
-  it("uses Retry-After backoff for 429 and 6-hour backoff for 403/404", () => {
+  it("uses Retry-After backoff for 429, 6-hour backoff for 403/404, and progressive backoff for transient failures", () => {
     expect(computeBackoffSeconds(new ProviderError("rate_limited", "limit", 429, 300))).toBe(300);
     expect(computeBackoffSeconds(new ProviderError("rate_limited", "limit", 429, 10))).toBe(60);
     expect(computeBackoffSeconds(new ProviderError("rate_limited", "limit", 429))).toBe(7200);
     expect(computeBackoffSeconds(new ProviderError("auth_required", "expired", 403))).toBe(21600);
     expect(computeBackoffSeconds(new ProviderError("invalid_response", "unsubscribed", 404))).toBe(21600);
-    expect(computeBackoffSeconds(new ProviderError("transient", "timeout", 503))).toBe(900);
+    expect(computeBackoffSeconds(new ProviderError("transient", "timeout", 503), 1)).toBe(180);
+    expect(computeBackoffSeconds(new ProviderError("transient", "timeout", 503), 2)).toBe(600);
+    expect(computeBackoffSeconds(new ProviderError("transient", "timeout", 503), 3)).toBe(900);
+    expect(computeBackoffSeconds(new ProviderError("transient", "timeout", 503), 5)).toBe(900);
   });
 });
