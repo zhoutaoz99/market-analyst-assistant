@@ -687,12 +687,11 @@
   justify-content: space-between;
   gap: 10px;
   padding: 9px 0;
-  border-bottom: 1px solid var(--surface-muted);
   font-size: 13px;
 }
 
-.health-row:last-of-type {
-  border-bottom: 0;
+.health-row + .health-row {
+  border-top: 1px solid var(--surface-muted);
 }
 
 .health-row strong {
@@ -708,7 +707,6 @@
 }
 
 .health-popover-foot {
-  margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--surface-muted);
   display: flex;
