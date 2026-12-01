@@ -16,13 +16,13 @@ import { ArticleSummaryCandidate, ArticleSummaryService } from "../documents/art
 import { Mp2RssProvider } from "../providers/mp2rss.provider";
 import { ContentProvider, ProviderDocument, ProviderError } from "../providers/provider.types";
 import { HistorySyncRange } from "./ingestion.dto";
+import { SettingsService } from "../settings/settings.service";
 
 interface SourceBinding {
   source_id: string;
   source_name: string;
   group_id: string | null;
   platform: string;
-  poll_interval_sec: number;
   binding_id: string;
   provider: string;
   provider_source_id: string;
@@ -52,6 +52,7 @@ export class IngestionService implements OnApplicationBootstrap {
     private readonly db: PostgresService,
     private readonly articleSummaries: ArticleSummaryService,
     private readonly mp2rss: Mp2RssProvider,
+    private readonly settings: SettingsService,
   ) {}
 
   async onApplicationBootstrap() {
@@ -124,6 +125,7 @@ export class IngestionService implements OnApplicationBootstrap {
             },
           });
       const items = fetched.documents;
+      const { pollIntervalSec } = await this.settings.get("mp2rss");
       onProgress?.({ stage: "ingesting", completed: 0, total: items.length });
       const stats = await this.db.transaction(async (client) => {
         let created = 0;
@@ -165,15 +167,15 @@ export class IngestionService implements OnApplicationBootstrap {
              updated_at=now() WHERE id=$1`,
           [binding.binding_id, providerStatus, fetched.message ?? null],
         );
-        const jitter = Math.floor(Math.random() * Math.min(300, binding.poll_interval_sec * 0.1));
+        const jitter = Math.floor(Math.random() * Math.min(300, pollIntervalSec * 0.1));
         const nextPollSeconds = fetched.refreshStatus === "rate_limited"
           ? 7200
-          : binding.poll_interval_sec + jitter;
+          : pollIntervalSec + jitter;
         await client.query(
-          `UPDATE sources SET next_poll_at=now() + ($2 * interval '1 second'),
+          `UPDATE sources SET poll_interval_sec=$4, next_poll_at=now() + ($2 * interval '1 second'),
              last_document_at=COALESCE(GREATEST(last_document_at, $3::timestamptz), last_document_at, $3::timestamptz),
              updated_at=now() WHERE id=$1`,
-          [sourceId, nextPollSeconds, latestPublishedAt ?? null],
+          [sourceId, nextPollSeconds, latestPublishedAt ?? null, pollIntervalSec],
         );
         return { discovered: items.length, created, updated, duplicated, ignored, summaryCandidates };
       });
@@ -230,7 +232,7 @@ export class IngestionService implements OnApplicationBootstrap {
 
   private async getBinding(sourceId: string): Promise<SourceBinding> {
     const result = await this.db.query<SourceBinding>(
-      `SELECT s.id AS source_id, s.name AS source_name, s.group_id, s.platform, s.poll_interval_sec,
+      `SELECT s.id AS source_id, s.name AS source_name, s.group_id, s.platform,
               b.id AS binding_id, b.provider, b.provider_source_id,
               EXISTS(SELECT 1 FROM documents d WHERE d.source_id=s.id) AS has_documents
        FROM sources s JOIN source_provider_bindings b ON b.source_id=s.id

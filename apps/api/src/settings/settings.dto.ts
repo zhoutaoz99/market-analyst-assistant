@@ -23,6 +23,11 @@ export class UpdateLlmSettingsDto {
 export class UpdateMp2RssSettingsDto {
   @IsString() baseUrl!: string;
   @IsOptional() @IsString() feedKey?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(300) @Max(86400) pollIntervalSec?: number;
+}
+
+export class UpdateMp2RssPollIntervalDto {
+  @Type(() => Number) @IsInt() @Min(300) @Max(86400) pollIntervalSec!: number;
 }
 
 export class UpdateDeliverySettingsDto {

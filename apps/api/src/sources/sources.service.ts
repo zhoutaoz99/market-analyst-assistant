@@ -3,6 +3,7 @@ import { PoolClient } from "pg";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import { Mp2RssProvider, Mp2RssSubscription } from "../providers/mp2rss.provider";
+import { DEFAULT_MP2RSS_POLL_INTERVAL_SEC, SettingsService } from "../settings/settings.service";
 import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
 import {
   CreateGroupDto,
@@ -12,13 +13,14 @@ import {
   UpdateSourceDto,
 } from "./sources.dto";
 
-export const DEFAULT_MP2RSS_POLL_INTERVAL_SEC = 1800;
+export { DEFAULT_MP2RSS_POLL_INTERVAL_SEC };
 
 @Injectable()
 export class SourcesService {
   constructor(
     private readonly db: PostgresService,
     private readonly mp2rss: Mp2RssProvider,
+    private readonly settings: SettingsService,
   ) {}
 
   async listGroups(tenantId = DEFAULT_TENANT_ID) {
@@ -126,11 +128,14 @@ export class SourcesService {
     if (dto.groupId) {
       await this.assertGroupBelongsToTenant(tenantId, dto.groupId);
     }
-    const subscription = await this.mp2rss.subscribeByArticleUrl(dto.articleUrl);
+    const [subscription, mp2rssConfig] = await Promise.all([
+      this.mp2rss.subscribeByArticleUrl(dto.articleUrl),
+      this.settings.get("mp2rss"),
+    ]);
     try {
       return await this.db.transaction(async (client) => {
         const upserted = await this.upsertMp2RssSubscription(client, subscription, {
-          pollIntervalSec: dto.pollIntervalSec ?? DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
+          pollIntervalSec: mp2rssConfig.pollIntervalSec,
           priority: dto.priority ?? 100,
         });
         const sourceId = String(upserted.source.id);
@@ -187,14 +192,17 @@ export class SourcesService {
     if (dto.groupId) {
       await this.assertGroupBelongsToTenant(tenantId, dto.groupId);
     }
-    const subscriptions = await this.mp2rss.listSubscriptions();
+    const [subscriptions, mp2rssConfig] = await Promise.all([
+      this.mp2rss.listSubscriptions(),
+      this.settings.get("mp2rss"),
+    ]);
     return this.db.transaction(async (client) => {
       let created = 0;
       let linked = 0;
       let updated = 0;
       for (const subscription of subscriptions) {
         const result = await this.upsertMp2RssSubscription(client, subscription, {
-          pollIntervalSec: dto.pollIntervalSec ?? DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
+          pollIntervalSec: mp2rssConfig.pollIntervalSec,
           priority: 100,
         });
         const sourceId = String(result.source.id);
@@ -241,10 +249,9 @@ export class SourcesService {
       enabled: boolean;
       priority: number;
       global_name: string;
-      poll_interval_sec: number;
     }>(
       `SELECT ts.id AS ts_id, ts.source_id, ts.group_id, ts.alias_name, ts.enabled, ts.priority,
-              s.name AS global_name, s.poll_interval_sec
+              s.name AS global_name
        FROM tenant_sources ts
        JOIN sources s ON s.id = ts.source_id
        WHERE ts.tenant_id = $1 AND ts.source_id = $2`,
@@ -275,15 +282,13 @@ export class SourcesService {
         [tenantId, id, nextGroupId, nextAliasName, nextEnabled, nextPriority],
       );
 
-      const nextPoll = dto.pollIntervalSec ?? row.poll_interval_sec;
       await client.query(
         `UPDATE sources
-         SET poll_interval_sec = $2,
-             enabled = EXISTS (SELECT 1 FROM tenant_sources ts2 WHERE ts2.source_id = $1 AND ts2.enabled = TRUE),
-             next_poll_at = CASE WHEN $3 THEN LEAST(next_poll_at, now()) ELSE next_poll_at END,
+         SET enabled = EXISTS (SELECT 1 FROM tenant_sources ts2 WHERE ts2.source_id = $1 AND ts2.enabled = TRUE),
+             next_poll_at = CASE WHEN $2 THEN LEAST(next_poll_at, now()) ELSE next_poll_at END,
              updated_at = now()
          WHERE id = $1`,
-        [id, nextPoll, nextEnabled],
+        [id, nextEnabled],
       );
     });
 

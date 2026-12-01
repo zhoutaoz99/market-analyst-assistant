@@ -4,6 +4,7 @@ import { errorMessage } from "../common/errors";
 import { PostgresService } from "../data/postgres.service";
 import { Mp2RssProvider, Mp2RssSubscription } from "../providers/mp2rss.provider";
 import { ProviderError } from "../providers/provider.types";
+import { SettingsService } from "../settings/settings.service";
 import { computeBackoffSeconds, IngestionService } from "./ingestion.service";
 
 const MAX_DUE_SCAN_PER_TICK = 50;
@@ -12,7 +13,6 @@ const MAX_ARTICLE_SYNCS_PER_TICK = 5;
 interface DueMp2RssSource {
   id: string;
   name: string;
-  poll_interval_sec: number;
   binding_id: string;
   provider_source_id: string;
   last_success_at: Date | string | null;
@@ -28,6 +28,7 @@ export class IngestionScheduler {
     private readonly db: PostgresService,
     private readonly ingestion: IngestionService,
     private readonly mp2rss: Mp2RssProvider,
+    private readonly settings: SettingsService,
   ) {}
 
   @Interval(Number(process.env.SCHEDULER_TICK_MS ?? 60000))
@@ -36,7 +37,7 @@ export class IngestionScheduler {
     this.running = true;
     try {
       const due = await this.db.query<DueMp2RssSource>(
-        `SELECT s.id, s.name, s.poll_interval_sec,
+        `SELECT s.id, s.name,
                 b.id AS binding_id, b.provider_source_id,
                 b.last_success_at, b.provider_config
          FROM sources s
@@ -48,6 +49,8 @@ export class IngestionScheduler {
         [MAX_DUE_SCAN_PER_TICK],
       );
       if (!due.rowCount) return;
+
+      const { pollIntervalSec } = await this.settings.get("mp2rss");
 
       let remoteByMpId: Map<string, Mp2RssSubscription>;
       try {
@@ -74,7 +77,7 @@ export class IngestionScheduler {
         );
 
         if (hasNoNewArticles) {
-          await this.advanceUnchangedSource(source, remote);
+          await this.advanceUnchangedSource(source, remote, pollIntervalSec);
           continue;
         }
 
@@ -101,9 +104,13 @@ export class IngestionScheduler {
     }
   }
 
-  private async advanceUnchangedSource(source: DueMp2RssSource, remote: Mp2RssSubscription) {
-    const jitter = Math.floor(Math.random() * Math.min(300, source.poll_interval_sec * 0.1));
-    const nextPollSeconds = source.poll_interval_sec + jitter;
+  private async advanceUnchangedSource(
+    source: DueMp2RssSource,
+    remote: Mp2RssSubscription,
+    pollIntervalSec: number,
+  ) {
+    const jitter = Math.floor(Math.random() * Math.min(300, pollIntervalSec * 0.1));
+    const nextPollSeconds = pollIntervalSec + jitter;
     const configPatch = JSON.stringify({
       mp_id: remote.mpId,
       mp_name: remote.mpName,
@@ -127,9 +134,9 @@ export class IngestionScheduler {
       );
       await client.query(
         `UPDATE sources
-         SET name=$2, next_poll_at=now() + ($3 * interval '1 second'), updated_at=now()
+         SET name=$2, poll_interval_sec=$4, next_poll_at=now() + ($3 * interval '1 second'), updated_at=now()
          WHERE id=$1`,
-        [source.id, remote.mpName, nextPollSeconds],
+        [source.id, remote.mpName, nextPollSeconds, pollIntervalSec],
       );
     });
   }

@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Put } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Patch, Put } from "@nestjs/common";
 import {
   CurrentTenantId,
   CurrentUser,
@@ -7,10 +7,15 @@ import {
   SkipTenantScope,
 } from "../auth/auth.decorators";
 import { PublicUser } from "../auth/auth.types";
-import { DEFAULT_MP2RSS_BASE_URL, SettingsService } from "./settings.service";
+import {
+  clampMp2RssPollIntervalSec,
+  DEFAULT_MP2RSS_BASE_URL,
+  SettingsService,
+} from "./settings.service";
 import {
   UpdateDeliverySettingsDto,
   UpdateLlmSettingsDto,
+  UpdateMp2RssPollIntervalDto,
   UpdateMp2RssSettingsDto,
 } from "./settings.dto";
 
@@ -56,7 +61,22 @@ export class SettingsController {
     const current = await this.settings.get("mp2rss");
     const baseUrl = normalizeHttpBaseUrl(dto.baseUrl?.trim() || DEFAULT_MP2RSS_BASE_URL);
     const feedKey = dto.feedKey?.trim() || current.feedKey;
-    const next = await this.settings.update("mp2rss", { baseUrl, feedKey });
+    const pollIntervalSec =
+      dto.pollIntervalSec !== undefined
+        ? clampMp2RssPollIntervalSec(dto.pollIntervalSec, current.pollIntervalSec)
+        : current.pollIntervalSec;
+    const next = await this.settings.update("mp2rss", { baseUrl, feedKey, pollIntervalSec });
+    if (pollIntervalSec !== current.pollIntervalSec) {
+      await this.settings.applyMp2RssPollIntervalToSources(pollIntervalSec);
+    }
+    return this.settings.publicView("mp2rss", next);
+  }
+
+  @SkipTenantScope()
+  @Roles("admin")
+  @Patch("settings/mp2rss/poll-interval")
+  async updateMp2RssPollInterval(@Body() dto: UpdateMp2RssPollIntervalDto) {
+    const next = await this.settings.updateMp2RssPollInterval(dto.pollIntervalSec);
     return this.settings.publicView("mp2rss", next);
   }
 

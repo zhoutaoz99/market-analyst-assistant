@@ -21,6 +21,7 @@ export interface ShellHealthSummary {
   reportCount: number;
   providerAlerts: number;
   mp2rssConfigured: boolean;
+  mp2rssPollIntervalSec: number;
   llmConfigured: boolean;
   llmModel: string;
   deliveryConfigured: boolean;

@@ -192,6 +192,7 @@ export interface AuthPublicStatus {
 
 export interface SystemReadiness {
   mp2rssConfigured: boolean;
+  mp2rssPollIntervalSec?: number;
   llmConfigured: boolean;
   llmModel: string;
   deliveryConfigured: boolean;
@@ -397,6 +398,7 @@ export interface DashboardData {
 export interface Mp2RssConfig {
   baseUrl: string;
   feedKey: string;
+  pollIntervalSec: number;
   hasFeedKey?: boolean;
 }
 

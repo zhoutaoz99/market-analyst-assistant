@@ -4,6 +4,17 @@ import { PostgresService } from "../src/data/postgres.service";
 import { computeBackoffSeconds, IngestionService } from "../src/ingestion/ingestion.service";
 import { Mp2RssProvider } from "../src/providers/mp2rss.provider";
 import { ProviderError, ProviderListOptions } from "../src/providers/provider.types";
+import { SettingsService } from "../src/settings/settings.service";
+
+function mockSettings(pollIntervalSec = 1800) {
+  return {
+    get: jest.fn().mockResolvedValue({
+      baseUrl: "https://mp2rss.bugcode.dev",
+      feedKey: "test-key",
+      pollIntervalSec,
+    }),
+  } as unknown as SettingsService;
+}
 
 describe("IngestionService", () => {
   const summaries = {
@@ -11,10 +22,11 @@ describe("IngestionService", () => {
   } as unknown as ArticleSummaryService;
 
   beforeEach(() => jest.clearAllMocks());
+  afterEach(() => jest.restoreAllMocks());
 
   it("marks sync tasks interrupted by an API restart as degraded", async () => {
     const db = { query: jest.fn().mockResolvedValue({ rowCount: 2, rows: [] }) } as unknown as PostgresService;
-    const service = new IngestionService(db, summaries, {} as Mp2RssProvider);
+    const service = new IngestionService(db, summaries, {} as Mp2RssProvider, mockSettings());
 
     await service.onApplicationBootstrap();
 
@@ -44,7 +56,7 @@ describe("IngestionService", () => {
         return { documents: [], refreshStatus: "completed" as const };
       }),
     } as unknown as Mp2RssProvider;
-    const service = new IngestionService(db, summaries, mp2rss);
+    const service = new IngestionService(db, summaries, mp2rss, mockSettings());
     const onProgress = jest.fn();
 
     const first = service.syncSource("source-1", true, onProgress);
@@ -92,10 +104,13 @@ describe("IngestionService", () => {
       }),
     } as unknown as Mp2RssProvider;
 
-    const service = new IngestionService(db, summaries, mp2rss);
+    jest.spyOn(Math, "random").mockReturnValue(0);
+    const service = new IngestionService(db, summaries, mp2rss, mockSettings(900));
     const result = await service.syncSource("source-1");
 
     expect(result).toMatchObject({ status: "success", discovered: 1, created: 1, summarized: 1 });
+    const updateSourceCall = clientQuery.mock.calls.find(([sql]) => (sql as string).includes("UPDATE sources SET poll_interval_sec"));
+    expect(updateSourceCall?.[1]).toEqual(["source-1", 900, new Date("2026-11-27T08:00:00Z"), 900]);
     const insertDocCall = clientQuery.mock.calls.find(([sql]) => sql.includes("INSERT INTO documents"));
     const insertParams = insertDocCall?.[1] ?? [];
     expect(insertParams[1]).toBe("source-1");

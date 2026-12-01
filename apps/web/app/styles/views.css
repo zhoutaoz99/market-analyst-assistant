@@ -1244,6 +1244,41 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sources-toolbar-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.sources-global-sync {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.sources-global-sync label {
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.sources-toolbar-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+}
+
+.sources-toolbar-count {
+  font-size: 13px;
+  color: var(--ink-3);
+  white-space: nowrap;
 }
 
 .data-table-wrap {
@@ -2456,6 +2491,16 @@ table.modern-table tbody tr:hover td {
   .settings-foot-actions {
     width: 100%;
     justify-content: flex-end;
+  }
+
+  .sources-toolbar-meta {
+    width: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+
+  .sources-toolbar-divider {
+    display: none;
   }
 
   .auth-card {

@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
+import { DEFAULT_MP2RSS_POLL_INTERVAL_SEC, formatPollIntervalPhrase } from "../lib/markdown";
 import type { DeliveryConfig, LlmConfig, Mp2RssConfig, OidcConfig } from "../lib/types";
 import { useAppShell } from "./layout/AppContext";
 import { DeliverySettingsSection } from "./settings/DeliverySettingsSection";
@@ -31,6 +32,7 @@ interface SavedSnapshot {
 const DEFAULT_MP2RSS: Mp2RssConfig = {
   baseUrl: "https://mp2rss.bugcode.dev",
   feedKey: "",
+  pollIntervalSec: DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
 };
 
 const DEFAULT_LLM: LlmConfig = {
@@ -172,7 +174,9 @@ export function SettingsView() {
     Promise.all(requests)
       .then(([m, l, d, o]) => {
         if (cancelled) return;
-        const nextMp2Rss = m ?? DEFAULT_MP2RSS;
+        const nextMp2Rss = m
+          ? { ...DEFAULT_MP2RSS, ...m, pollIntervalSec: m.pollIntervalSec ?? DEFAULT_MP2RSS_POLL_INTERVAL_SEC }
+          : DEFAULT_MP2RSS;
         const nextLlm = l ?? DEFAULT_LLM;
         const nextDelivery = d ?? DEFAULT_DELIVERY;
         const nextOidc = o ?? DEFAULT_OIDC;
@@ -303,7 +307,9 @@ export function SettingsView() {
     return {
       mp2rss:
         isPlatformAdmin &&
-        (mp2rss.baseUrl !== saved.mp2rss.baseUrl || mp2rss.feedKey !== saved.mp2rss.feedKey),
+        (mp2rss.baseUrl !== saved.mp2rss.baseUrl ||
+          mp2rss.feedKey !== saved.mp2rss.feedKey ||
+          mp2rss.pollIntervalSec !== saved.mp2rss.pollIntervalSec),
       llm:
         isPlatformAdmin &&
         (llm.baseUrl !== saved.llm.baseUrl ||
@@ -349,7 +355,7 @@ export function SettingsView() {
     {
       id: "mp2rss",
       label: "Mp2RSS 数据源",
-      summary: `${mp2rss.baseUrl.replace(/^https?:\/\//, "") || "公众号订阅接口"}${
+      summary: `${mp2rss.baseUrl.replace(/^https?:\/\//, "") || "公众号订阅接口"} · ${formatPollIntervalPhrase(mp2rss.pollIntervalSec)}${
         testResults.mp2rss?.latencyMs ? ` · ${testResults.mp2rss.latencyMs}ms` : ""
       }`,
       icon: SourcesIcon,

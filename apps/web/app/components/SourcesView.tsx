@@ -2,8 +2,14 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { api, relativeTime } from "../lib/api";
-import { GROUP_COLOR_SWATCHES, SOURCE_STATUS_META } from "../lib/markdown";
-import type { Group, Source } from "../lib/types";
+import {
+  DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
+  formatPollIntervalPhrase,
+  GROUP_COLOR_SWATCHES,
+  MP2RSS_POLL_INTERVAL_OPTIONS,
+  SOURCE_STATUS_META,
+} from "../lib/markdown";
+import type { Group, Mp2RssConfig, Source } from "../lib/types";
 import { useAppShell } from "./layout/AppContext";
 import { useConfirm } from "./ui/ConfirmDialog";
 import {
@@ -54,7 +60,7 @@ function syncCounts(result: SyncResult) {
 }
 
 export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: string) => void }) {
-  const { navigate, refreshShell, dataVersion, hasPermission } = useAppShell();
+  const { navigate, refreshShell, dataVersion, hasPermission, health, isPlatformAdmin } = useAppShell();
   const { toast } = useToast();
   const { confirm } = useConfirm();
   const canWriteSources = hasPermission("sources:write");
@@ -66,6 +72,9 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   const [busy, setBusy] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
+  const [globalPollIntervalSec, setGlobalPollIntervalSec] = useState(
+    () => health.mp2rssPollIntervalSec || DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
+  );
 
   // Modals
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -75,7 +84,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   // Add subscription form
   const [articleUrl, setArticleUrl] = useState("");
   const [newSourceGroup, setNewSourceGroup] = useState("");
-  const [newSourceInterval, setNewSourceInterval] = useState(1800);
 
   // Group manager form
   const [newGroupName, setNewGroupName] = useState("");
@@ -102,6 +110,12 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   useEffect(() => {
     void load();
   }, [load, dataVersion]);
+
+  useEffect(() => {
+    if (health.loaded && health.mp2rssPollIntervalSec > 0) {
+      setGlobalPollIntervalSec(health.mp2rssPollIntervalSec);
+    }
+  }, [health.loaded, health.mp2rssPollIntervalSec]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 5000);
@@ -136,7 +150,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
         body: JSON.stringify({
           articleUrl: articleUrl.trim(),
           groupId: newSourceGroup || undefined,
-          pollIntervalSec: newSourceInterval,
         }),
       });
       setArticleUrl("");
@@ -162,7 +175,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
         method: "POST",
         body: JSON.stringify({
           groupId: groupFilter !== "all" && groupFilter !== "ungrouped" ? groupFilter : undefined,
-          pollIntervalSec: 1800,
         }),
       });
       toast(
@@ -173,6 +185,29 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
       await load();
       refreshShell();
     } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function updateGlobalPollInterval(nextSec: number) {
+    if (!isPlatformAdmin || nextSec === globalPollIntervalSec) return;
+    const prevSec = globalPollIntervalSec;
+    setGlobalPollIntervalSec(nextSec);
+    setBusy("poll-interval");
+    try {
+      const updated = await api<Mp2RssConfig>("/v1/settings/mp2rss/poll-interval", {
+        method: "PATCH",
+        body: JSON.stringify({ pollIntervalSec: nextSec }),
+      });
+      const effectiveSec = updated.pollIntervalSec || nextSec;
+      setGlobalPollIntervalSec(effectiveSec);
+      toast(`已将全部公众号自动同步频率调整为「${formatPollIntervalPhrase(effectiveSec)}」`);
+      await load();
+      refreshShell();
+    } catch (error) {
+      setGlobalPollIntervalSec(prevSec);
       toast((error as Error).message, "error");
     } finally {
       setBusy("");
@@ -342,6 +377,9 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   }
 
   const enabledMp2RssCount = sources.filter((item) => item.provider === "mp2rss" && item.enabled).length;
+  const hasCustomGlobalInterval = !MP2RSS_POLL_INTERVAL_OPTIONS.some(
+    (option) => option.value === globalPollIntervalSec,
+  );
 
   return (
     <div className="container">
@@ -423,10 +461,41 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               placeholder="搜索公众号名称…"
             />
           </div>
-          <span style={{ fontSize: 13, color: "var(--ink-3)", whiteSpace: "nowrap" }}>
-            共 <strong className="num" style={{ color: "var(--ink)" }}>{filteredSources.length}</strong> 个来源 ·{" "}
-            <span className="num">{enabledMp2RssCount}</span> 个自动同步启用
-          </span>
+          <div className="sources-toolbar-meta">
+            <div className="sources-global-sync">
+              <label htmlFor="global-sync-interval">全局同步频率</label>
+              {isPlatformAdmin ? (
+                <select
+                  id="global-sync-interval"
+                  className="inline-select"
+                  aria-label="全局同步频率"
+                  disabled={busy === "poll-interval"}
+                  value={globalPollIntervalSec}
+                  onChange={(event) => void updateGlobalPollInterval(Number(event.target.value))}
+                >
+                  {hasCustomGlobalInterval && (
+                    <option value={globalPollIntervalSec}>
+                      {formatPollIntervalPhrase(globalPollIntervalSec)}
+                    </option>
+                  )}
+                  {MP2RSS_POLL_INTERVAL_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="badge badge-neutral" title="由平台超级管理员统一设置">
+                  {formatPollIntervalPhrase(globalPollIntervalSec)}
+                </span>
+              )}
+            </div>
+            <span className="sources-toolbar-divider" aria-hidden="true" />
+            <span className="sources-toolbar-count">
+              共 <strong className="num" style={{ color: "var(--ink)" }}>{filteredSources.length}</strong> 个来源 ·{" "}
+              <span className="num">{enabledMp2RssCount}</span> 个自动同步启用
+            </span>
+          </div>
         </div>
 
         <div className="data-table-wrap">
@@ -440,7 +509,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                 <tr>
                   <th>公众号</th>
                   <th>研究分组</th>
-                  <th>同步频率</th>
                   <th>收录文章</th>
                   <th>最近同步</th>
                   <th>运行状态</th>
@@ -511,33 +579,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                             </option>
                           ))}
                         </select>
-                      </td>
-
-                      <td>
-                        {isMp2Rss ? (
-                          <select
-                            className="inline-select"
-                            aria-label={`${source.name} 同步频率`}
-                            disabled={!canWriteSources}
-                            value={source.poll_interval_sec}
-                            onChange={(event) =>
-                              void patchSource(
-                                source,
-                                { pollIntervalSec: Number(event.target.value) },
-                                `已更新「${source.name}」自动同步频率`,
-                              )
-                            }
-                          >
-                            <option value={300}>5 分钟</option>
-                            <option value={900}>15 分钟</option>
-                            <option value={1800}>30 分钟</option>
-                            <option value={3600}>1 小时</option>
-                            <option value={21600}>6 小时</option>
-                            <option value={86400}>每天</option>
-                          </select>
-                        ) : (
-                          <span style={{ color: "var(--ink-4)" }}>—</span>
-                        )}
                       </td>
 
                       <td>
@@ -695,39 +736,24 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               </small>
             </div>
 
-            <div className="form-grid-2">
-              <div>
-                <label className="field-label" htmlFor="add-source-group">归入研究分组</label>
-                <select
-                  id="add-source-group"
-                  className="select"
-                  value={newSourceGroup}
-                  onChange={(event) => setNewSourceGroup(event.target.value)}
-                >
-                  <option value="">未分组</option>
-                  {groups.map((group) => (
-                    <option key={group.id} value={group.id}>
-                      {group.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="field-label" htmlFor="add-source-interval">自动同步频率</label>
-                <select
-                  id="add-source-interval"
-                  className="select"
-                  value={newSourceInterval}
-                  onChange={(event) => setNewSourceInterval(Number(event.target.value))}
-                >
-                  <option value={300}>5 分钟</option>
-                  <option value={900}>15 分钟</option>
-                  <option value={1800}>30 分钟</option>
-                  <option value={3600}>1 小时</option>
-                  <option value={21600}>6 小时</option>
-                  <option value={86400}>每天</option>
-                </select>
-              </div>
+            <div>
+              <label className="field-label" htmlFor="add-source-group">归入研究分组</label>
+              <select
+                id="add-source-group"
+                className="select"
+                value={newSourceGroup}
+                onChange={(event) => setNewSourceGroup(event.target.value)}
+              >
+                <option value="">未分组</option>
+                {groups.map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {group.name}
+                  </option>
+                ))}
+              </select>
+              <small className="field-hint">
+                新订阅将按当前全局同步频率（{formatPollIntervalPhrase(globalPollIntervalSec)}）自动检查更新。
+              </small>
             </div>
           </form>
         </Modal>

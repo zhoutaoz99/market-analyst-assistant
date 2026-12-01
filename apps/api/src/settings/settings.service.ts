@@ -10,6 +10,9 @@ import {
 } from "./settings.types";
 
 export const DEFAULT_MP2RSS_BASE_URL = "https://mp2rss.bugcode.dev";
+export const DEFAULT_MP2RSS_POLL_INTERVAL_SEC = 1800;
+export const MIN_MP2RSS_POLL_INTERVAL_SEC = 300;
+export const MAX_MP2RSS_POLL_INTERVAL_SEC = 86400;
 export const DEFAULT_OIDC_SCOPES = "openid profile email employee";
 export const DEFAULT_OIDC_BUTTON_LABEL = "使用 wec-work 统一认证登录";
 
@@ -50,6 +53,15 @@ function clampSessionTtl(value: unknown, fallback = 8): number {
   return Math.min(24, Math.max(1, Math.round(num)));
 }
 
+export function clampMp2RssPollIntervalSec(
+  value: unknown,
+  fallback = DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
+): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(MAX_MP2RSS_POLL_INTERVAL_SEC, Math.max(MIN_MP2RSS_POLL_INTERVAL_SEC, Math.round(num)));
+}
+
 function defaultSetting<K extends SettingKey>(key: K): SettingsMap[K] {
   if (key === "llm") {
     return {
@@ -64,6 +76,10 @@ function defaultSetting<K extends SettingKey>(key: K): SettingsMap[K] {
     return {
       baseUrl: process.env.MP2RSS_BASE_URL?.trim() || DEFAULT_MP2RSS_BASE_URL,
       feedKey: process.env.MP2RSS_FEED_KEY?.trim() || "",
+      pollIntervalSec: clampMp2RssPollIntervalSec(
+        process.env.MP2RSS_POLL_INTERVAL_SEC,
+        DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
+      ),
     } satisfies Mp2RssSettings as SettingsMap[K];
   }
   if (key === "oidc") {
@@ -129,6 +145,10 @@ export class SettingsService {
         return {
           baseUrl: mp2rss.baseUrl?.trim() || envDefaults.baseUrl,
           feedKey: mp2rss.feedKey?.trim() || envDefaults.feedKey,
+          pollIntervalSec: clampMp2RssPollIntervalSec(
+            mp2rss.pollIntervalSec,
+            envDefaults.pollIntervalSec,
+          ),
         } as SettingsMap[K];
       }
       if (key === "oidc") {
@@ -236,6 +256,37 @@ export class SettingsService {
     return next;
   }
 
+  async updateMp2RssPollInterval(pollIntervalSec: number): Promise<Mp2RssSettings> {
+    const normalized = clampMp2RssPollIntervalSec(pollIntervalSec);
+    const next = await this.update("mp2rss", { pollIntervalSec: normalized });
+    await this.applyMp2RssPollIntervalToSources(normalized);
+    return next;
+  }
+
+  async applyMp2RssPollIntervalToSources(pollIntervalSec: number): Promise<void> {
+    const normalized = clampMp2RssPollIntervalSec(pollIntervalSec);
+    await this.db.query(
+      `UPDATE sources s
+       SET poll_interval_sec = $1,
+           next_poll_at = CASE
+             WHEN s.enabled
+               AND EXISTS (
+                 SELECT 1 FROM source_provider_bindings b2
+                 WHERE b2.source_id = s.id AND b2.provider = 'mp2rss' AND b2.enabled AND b2.status = 'active'
+               )
+               AND s.next_poll_at > now() + ($1 * interval '1 second')
+             THEN now() + ($1 * interval '1 second')
+             ELSE s.next_poll_at
+           END,
+           updated_at = now()
+       WHERE EXISTS (
+         SELECT 1 FROM source_provider_bindings b
+         WHERE b.source_id = s.id AND b.provider = 'mp2rss'
+       )`,
+      [normalized],
+    );
+  }
+
   async getReadiness(tenantId?: string) {
     const [mp2rss, llm, delivery, oidc] = await Promise.all([
       this.get("mp2rss"),
@@ -245,6 +296,7 @@ export class SettingsService {
     ]);
     return {
       mp2rssConfigured: Boolean(mp2rss.feedKey),
+      mp2rssPollIntervalSec: mp2rss.pollIntervalSec,
       llmConfigured: Boolean(llm.apiKey),
       llmModel: llm.model || "",
       deliveryConfigured: Boolean(delivery.smtpHost || delivery.webhookUrl),

@@ -9,6 +9,7 @@ export interface LlmSettings {
 export interface Mp2RssSettings {
   baseUrl: string;
   feedKey: string;
+  pollIntervalSec: number;
 }
 
 export interface DeliverySettings {

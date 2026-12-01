@@ -31,6 +31,29 @@ export const SOURCE_STATUS_META: Record<string, { label: string; tone: "emerald"
   degraded: { label: "同步异常", tone: "crimson" },
 };
 
+export const DEFAULT_MP2RSS_POLL_INTERVAL_SEC = 1800;
+
+export const MP2RSS_POLL_INTERVAL_OPTIONS = [
+  { value: 300, label: "每 5 分钟" },
+  { value: 900, label: "每 15 分钟" },
+  { value: 1800, label: "每 30 分钟" },
+  { value: 3600, label: "每 1 小时" },
+  { value: 21600, label: "每 6 小时" },
+  { value: 86400, label: "每天" },
+] as const;
+
+export function formatPollIntervalPhrase(seconds?: number): string {
+  const sec =
+    typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+      ? Math.round(seconds)
+      : DEFAULT_MP2RSS_POLL_INTERVAL_SEC;
+  const preset = MP2RSS_POLL_INTERVAL_OPTIONS.find((item) => item.value === sec);
+  if (preset) return preset.label;
+  if (sec % 3600 === 0) return `每 ${sec / 3600} 小时`;
+  if (sec % 60 === 0) return `每 ${sec / 60} 分钟`;
+  return `每 ${sec} 秒`;
+}
+
 export const GROUP_COLOR_SWATCHES = [
   "#0f6e5d",
   "#395b8c",

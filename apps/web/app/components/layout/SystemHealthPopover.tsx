@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPollIntervalPhrase } from "../../lib/markdown";
 import type { ViewName } from "../../lib/types";
 import type { ShellHealthSummary } from "./AppContext";
 
@@ -50,7 +51,7 @@ export function SystemHealthPopover({
           <strong>Mp2RSS 数据源</strong>
           <small>
             {health.mp2rssConfigured
-              ? `${health.sourceCount} 个公众号 · ${health.providerAlerts ? `${health.providerAlerts} 个异常/限流` : "全部正常"}`
+              ? `${health.sourceCount} 个公众号 · ${formatPollIntervalPhrase(health.mp2rssPollIntervalSec)}同步 · ${health.providerAlerts ? `${health.providerAlerts} 个异常/限流` : "全部正常"}`
               : isAdmin
                 ? "请先配置 Feed 密钥"
                 : "待管理员配置 Feed 密钥"}

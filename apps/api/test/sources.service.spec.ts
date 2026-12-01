@@ -1,14 +1,25 @@
 import { ConflictException, NotFoundException } from "@nestjs/common";
 import { PostgresService } from "../src/data/postgres.service";
 import { Mp2RssProvider } from "../src/providers/mp2rss.provider";
+import { SettingsService } from "../src/settings/settings.service";
 import { DEFAULT_MP2RSS_POLL_INTERVAL_SEC, SourcesService } from "../src/sources/sources.service";
 
 const TENANT_A = "tnt_alpha";
 
+function mockSettings(pollIntervalSec = DEFAULT_MP2RSS_POLL_INTERVAL_SEC) {
+  return {
+    get: jest.fn().mockResolvedValue({
+      baseUrl: "https://mp2rss.bugcode.dev",
+      feedKey: "test-key",
+      pollIntervalSec,
+    }),
+  } as unknown as SettingsService;
+}
+
 describe("SourcesService", () => {
   const emptyMp2Rss = {} as Mp2RssProvider;
 
-  it("creates a new Mp2RSS source with default 30-minute interval and registers tenant binding", async () => {
+  it("creates a new Mp2RSS source with global poll interval and registers tenant binding", async () => {
     const mp2rss = {
       subscribeByArticleUrl: jest.fn().mockResolvedValue({
         mpId: 2234567,
@@ -25,7 +36,7 @@ describe("SourcesService", () => {
       if (sql.includes("FROM sources s")) return { rowCount: 0, rows: [] };
       if (sql.includes("SELECT id FROM tenant_sources")) return { rowCount: 0, rows: [] };
       if (sql.includes("INSERT INTO sources")) {
-        return { rowCount: 1, rows: [{ id: "src_1", name: "半导体行业观察", poll_interval_sec: 1800 }] };
+        return { rowCount: 1, rows: [{ id: "src_1", name: "半导体行业观察", poll_interval_sec: 3600 }] };
       }
       if (sql.includes("INSERT INTO tenant_sources")) {
         return { rowCount: 1, rows: [{ id: "tsrc_1", group_id: null, enabled: true, priority: 100 }] };
@@ -37,7 +48,7 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    const result = await new SourcesService(db, mp2rss).createMp2RssSource(TENANT_A, {
+    const result = await new SourcesService(db, mp2rss, mockSettings(3600)).createMp2RssSource(TENANT_A, {
       articleUrl: "https://mp.weixin.qq.com/s/test-article",
     });
 
@@ -45,11 +56,11 @@ describe("SourcesService", () => {
       id: "src_1",
       provider: "mp2rss",
       provider_source_id: "2234567",
-      poll_interval_sec: DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
+      poll_interval_sec: 3600,
       action: "created",
     });
     const insertSourceCall = clientQuery.mock.calls.find(([sql]) => (sql as string).includes("INSERT INTO sources"));
-    expect(insertSourceCall?.[1]).toEqual(expect.arrayContaining(["mp2rss:2234567", DEFAULT_MP2RSS_POLL_INTERVAL_SEC]));
+    expect(insertSourceCall?.[1]).toEqual(expect.arrayContaining(["mp2rss:2234567", 3600]));
     expect(clientQuery).toHaveBeenCalledWith(
       expect.stringContaining("INSERT INTO tenant_sources"),
       expect.arrayContaining([TENANT_A, "src_1"]),
@@ -85,7 +96,7 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    const result = await new SourcesService(db, mp2rss).createMp2RssSource(TENANT_A, {
+    const result = await new SourcesService(db, mp2rss, mockSettings()).createMp2RssSource(TENANT_A, {
       articleUrl: "https://mp.weixin.qq.com/s/latepost",
     });
 
@@ -126,7 +137,7 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    await expect(new SourcesService(db, mp2rss).createMp2RssSource(TENANT_A, {
+    await expect(new SourcesService(db, mp2rss, mockSettings()).createMp2RssSource(TENANT_A, {
       articleUrl: "https://mp.weixin.qq.com/s/dup",
     })).rejects.toBeInstanceOf(ConflictException);
   });
@@ -169,12 +180,14 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    await expect(new SourcesService(db, mp2rss).syncMp2RssSubscriptions(TENANT_A)).resolves.toEqual({
+    await expect(new SourcesService(db, mp2rss, mockSettings(900)).syncMp2RssSubscriptions(TENANT_A)).resolves.toEqual({
       total: 3,
       created: 1,
       linked: 1,
       updated: 1,
     });
+    const insertCall = clientQuery.mock.calls.find(([sql]) => (sql as string).includes("INSERT INTO sources"));
+    expect(insertCall?.[1]).toEqual(expect.arrayContaining(["mp2rss:3", 900]));
   });
 
   it("unsubscribes from Mp2RSS only when the last subscribed tenant deletes the source (ADR-1)", async () => {
@@ -197,7 +210,7 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    await expect(new SourcesService(db, mp2rss).deleteSource(TENANT_A, "source-1")).resolves.toEqual({
+    await expect(new SourcesService(db, mp2rss, mockSettings()).deleteSource(TENANT_A, "source-1")).resolves.toEqual({
       deleted: true,
       id: "source-1",
       name: "测试公众号",
@@ -228,7 +241,7 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    await expect(new SourcesService(db, mp2rss).deleteSource(TENANT_A, "source-shared")).resolves.toEqual({
+    await expect(new SourcesService(db, mp2rss, mockSettings()).deleteSource(TENANT_A, "source-shared")).resolves.toEqual({
       deleted: true,
       id: "source-shared",
       name: "共享公众号",
@@ -257,7 +270,7 @@ describe("SourcesService", () => {
         callback({ query: clientQuery })),
     } as unknown as PostgresService;
 
-    await expect(new SourcesService(db, mp2rss).deleteSource(TENANT_A, "source-2")).resolves.toEqual({
+    await expect(new SourcesService(db, mp2rss, mockSettings()).deleteSource(TENANT_A, "source-2")).resolves.toEqual({
       deleted: true,
       id: "source-2",
       name: "手动号",
@@ -269,6 +282,6 @@ describe("SourcesService", () => {
 
   it("returns not found when deleting a source not owned by the tenant", async () => {
     const db = { query: jest.fn().mockResolvedValue({ rowCount: 0, rows: [] }) } as unknown as PostgresService;
-    await expect(new SourcesService(db, emptyMp2Rss).deleteSource(TENANT_A, "missing")).rejects.toBeInstanceOf(NotFoundException);
+    await expect(new SourcesService(db, emptyMp2Rss, mockSettings()).deleteSource(TENANT_A, "missing")).rejects.toBeInstanceOf(NotFoundException);
   });
 });

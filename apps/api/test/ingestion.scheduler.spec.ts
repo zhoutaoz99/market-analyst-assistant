@@ -4,6 +4,17 @@ import { IngestionScheduler } from "../src/ingestion/ingestion.scheduler";
 import { IngestionService } from "../src/ingestion/ingestion.service";
 import { Mp2RssProvider } from "../src/providers/mp2rss.provider";
 import { ProviderError } from "../src/providers/provider.types";
+import { SettingsService } from "../src/settings/settings.service";
+
+function mockSettings(pollIntervalSec = 1800) {
+  return {
+    get: jest.fn().mockResolvedValue({
+      baseUrl: "https://mp2rss.bugcode.dev",
+      feedKey: "test-key",
+      pollIntervalSec,
+    }),
+  } as unknown as SettingsService;
+}
 
 describe("IngestionScheduler", () => {
   afterEach(() => jest.restoreAllMocks());
@@ -12,7 +23,7 @@ describe("IngestionScheduler", () => {
     const db = { query: jest.fn() } as unknown as PostgresService;
     const ingestion = { syncSource: jest.fn() } as unknown as IngestionService;
     const mp2rss = { listSubscriptions: jest.fn() } as unknown as Mp2RssProvider;
-    const scheduler = new IngestionScheduler(db, ingestion, mp2rss);
+    const scheduler = new IngestionScheduler(db, ingestion, mp2rss, mockSettings());
     (scheduler as unknown as { running: boolean }).running = true;
 
     await scheduler.tick();
@@ -22,7 +33,8 @@ describe("IngestionScheduler", () => {
     expect(ingestion.syncSource).not.toHaveBeenCalled();
   });
 
-  it("skips article fetching when mpLastArticleAt has not advanced since last sync", async () => {
+  it("skips article fetching when mpLastArticleAt has not advanced and schedules with global pollIntervalSec", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(0);
     const clientQuery = jest.fn().mockResolvedValue({ rowCount: 1, rows: [] });
     const db = {
       query: jest.fn().mockResolvedValue({
@@ -30,7 +42,6 @@ describe("IngestionScheduler", () => {
         rows: [{
           id: "source-1",
           name: "公众号 A",
-          poll_interval_sec: 1800,
           binding_id: "bind-1",
           provider_source_id: "2234567",
           last_success_at: new Date("2026-11-27T08:00:00Z"),
@@ -51,12 +62,15 @@ describe("IngestionScheduler", () => {
         mpLastArticleAtMs: 1776854096000,
       }]),
     } as unknown as Mp2RssProvider;
-    const scheduler = new IngestionScheduler(db, ingestion, mp2rss);
+    const scheduler = new IngestionScheduler(db, ingestion, mp2rss, mockSettings(3600));
 
     await scheduler.tick();
 
     expect(ingestion.syncSource).not.toHaveBeenCalled();
-    expect(clientQuery).toHaveBeenCalledWith(expect.stringContaining("UPDATE sources"), expect.arrayContaining(["source-1", "公众号 A"]));
+    expect(clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE sources"),
+      ["source-1", "公众号 A", 3600, 3600],
+    );
   });
 
   it("syncs articles and persists mp_last_article_at when new articles exist", async () => {
@@ -89,7 +103,7 @@ describe("IngestionScheduler", () => {
         mpLastArticleAtMs: 1776854096000,
       }]),
     } as unknown as Mp2RssProvider;
-    const scheduler = new IngestionScheduler(db, ingestion, mp2rss);
+    const scheduler = new IngestionScheduler(db, ingestion, mp2rss, mockSettings());
 
     await scheduler.tick();
 
@@ -127,7 +141,7 @@ describe("IngestionScheduler", () => {
       listSubscriptions: jest.fn().mockResolvedValue([]),
     } as unknown as Mp2RssProvider;
 
-    await new IngestionScheduler(db, ingestion, mp2rss).tick();
+    await new IngestionScheduler(db, ingestion, mp2rss, mockSettings()).tick();
 
     expect(ingestion.syncSource).not.toHaveBeenCalled();
     expect(clientQuery).toHaveBeenCalledWith(
@@ -166,7 +180,7 @@ describe("IngestionScheduler", () => {
       }]),
     } as unknown as Mp2RssProvider;
 
-    await new IngestionScheduler(db, ingestion, mp2rss).tick();
+    await new IngestionScheduler(db, ingestion, mp2rss, mockSettings()).tick();
 
     expect(ingestion.syncSource).toHaveBeenCalledWith("source-1", true);
     expect(warn).not.toHaveBeenCalled();
@@ -196,7 +210,7 @@ describe("IngestionScheduler", () => {
       listSubscriptions: jest.fn().mockRejectedValue(new ProviderError("auth_required", "密钥失效", 401)),
     } as unknown as Mp2RssProvider;
 
-    await new IngestionScheduler(db, ingestion, mp2rss).tick();
+    await new IngestionScheduler(db, ingestion, mp2rss, mockSettings()).tick();
 
     expect(ingestion.syncSource).not.toHaveBeenCalled();
     expect(clientQuery).toHaveBeenCalledWith(
