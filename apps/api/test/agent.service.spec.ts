@@ -4,8 +4,9 @@ import * as path from "node:path";
 import { NotFoundException } from "@nestjs/common";
 import { AgentActorScope, AgentProgressEvent, AgentService } from "../src/agent/agent.service";
 import { PiAgentRunner } from "../src/agent/kernel/pi-agent-runner";
+import { ContainerSandboxService } from "../src/agent/tools/container-sandbox.service";
 import { SystemToolsFactory } from "../src/agent/tools/system-tools.factory";
-import { IntelBridgeService } from "../src/agent/workspace/intel-bridge.service";
+import { IntelBridgeRunContext, IntelBridgeService } from "../src/agent/workspace/intel-bridge.service";
 import { WorkspaceService } from "../src/agent/workspace/workspace.service";
 import { PostgresService } from "../src/data/postgres.service";
 import { LlmService } from "../src/llm/llm.service";
@@ -245,8 +246,29 @@ describe("AgentService (Pi Kernel + System Tools + Private Scoping)", () => {
       const runner = new PiAgentRunner(llm);
       const workspace = new WorkspaceService();
       const bridge = new IntelBridgeService(db, reports);
-      const toolsFactory = new SystemToolsFactory(bridge);
-      const service = new AgentService(db, runner, workspace, toolsFactory, reports);
+      const mockContainerSandbox = {
+        execCommand: jest.fn(async (runContext: IntelBridgeRunContext, command: string, opts: { onUpdate?: (u: unknown) => void }) => {
+          opts.onUpdate?.({ content: [{ type: "text", text: `running ${command}` }], details: { sandboxMode: "container" } });
+          const tokens = command.match(/(?:[^\s"]+|"[^"]*")+/g)?.map((t) => t.replace(/^"|"$/g, "")) ?? [];
+          if (tokens[0] === "intel") {
+            const res = await bridge.runIntelArgv(runContext, tokens.slice(1));
+            if ("help" in res) {
+              return { stdout: res.output, stderr: "", exitCode: 0, runtime: "docker" as const };
+            }
+            return {
+              stdout: res.output,
+              stderr: "",
+              exitCode: 0,
+              runtime: "docker" as const,
+              intelAction: res.action,
+              intelSummary: res.summary,
+            };
+          }
+          return { stdout: "", stderr: "", exitCode: 0, runtime: "docker" as const };
+        }),
+      } as unknown as ContainerSandboxService;
+      const toolsFactory = new SystemToolsFactory(mockContainerSandbox);
+      const service = new AgentService(db, runner, workspace, toolsFactory, reports, mockContainerSandbox);
 
       jest
         .spyOn(service, "getConversation")

@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as http from "node:http";
+import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Injectable } from "@nestjs/common";
@@ -15,8 +16,10 @@ import { sanitizeWorkspaceSegment, WorkspacePathGuard } from "./workspace-guard"
 export interface IntelBridgeRunContext {
   tenantId: string;
   userId?: string;
+  conversationId?: string;
   canWriteReports: boolean;
   workspaceDir: string;
+  bridgeDir?: string;
   guard: WorkspacePathGuard;
   getModel?: () => string;
   onReportSaved?: (report: { id: string; title: string; action: "create" | "update" }) => void;
@@ -29,8 +32,21 @@ export interface IntelBridgeActionResult {
   data: Record<string, unknown>;
 }
 
+export interface OpenRunBridgeOptions {
+  transport?: "uds" | "http";
+  /** Optional directory where the UDS socket file should be created (e.g. session bridge mount). */
+  socketDir?: string;
+  /** Bind address for ephemeral HTTP bridge (default 127.0.0.1). */
+  httpBindHost?: string;
+  /** Hostname container clients use to reach the HTTP bridge (default host.containers.internal). */
+  httpConnectHost?: string;
+}
+
 export interface RunBridgeHandle {
-  socketPath: string;
+  transport: "uds" | "http";
+  socketPath?: string;
+  socketFileName?: string;
+  bridgeUrl?: string;
   token: string;
   getLastResult(): { action: IntelActionName; summary: string } | null;
   close(): Promise<void>;
@@ -88,15 +104,17 @@ export class IntelBridgeService {
   }
 
   /**
-   * Opens a short-lived Unix Domain Socket IPC server bound to a single run's scoped context.
-   * Used when `bash` executes external subprocesses (L1 basic / L2 bwrap).
+   * Opens a short-lived IPC server bound to a single run's scoped context.
+   * - `uds`: Unix Domain Socket (used by Linux Docker/Podman `--network=none`).
+   * - `http`: Ephemeral random-port HTTP loopback server with 256-bit Bearer token (used by macOS Podman/Docker VM).
    */
-  async openRunBridge(runContext: IntelBridgeRunContext): Promise<RunBridgeHandle> {
+  async openRunBridge(
+    runContext: IntelBridgeRunContext,
+    options: OpenRunBridgeOptions = {},
+  ): Promise<RunBridgeHandle> {
+    const transport = options.transport ?? "uds";
     const token = randomBytes(32).toString("hex");
     const tokenBuf = Buffer.from(token, "utf8");
-    const shortId = createId("brg").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24);
-    const socketPath = path.join(os.tmpdir(), `wec-${shortId}.sock`);
-    await fs.rm(socketPath, { force: true }).catch(() => undefined);
 
     let lastResult: { action: IntelActionName; summary: string } | null = null;
     const server = http.createServer(async (req, res) => {
@@ -127,6 +145,43 @@ export class IntelBridgeService {
       }
     });
 
+    if (transport === "http") {
+      const bindHost = options.httpBindHost?.trim() || "127.0.0.1";
+      const connectHost = options.httpConnectHost?.trim() || "host.containers.internal";
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, bindHost, () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+      const address = server.address() as AddressInfo | null;
+      if (!address || typeof address.port !== "number") {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        throw new Error("无法分配临时 HTTP Bridge 端口");
+      }
+      const bridgeUrl = `http://${connectHost}:${address.port}/rpc`;
+      let closed = false;
+      return {
+        transport: "http",
+        bridgeUrl,
+        token,
+        getLastResult: () => lastResult,
+        close: async () => {
+          if (closed) return;
+          closed = true;
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        },
+      };
+    }
+
+    const shortId = createId("brg").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24);
+    const socketDir = options.socketDir?.trim() || os.tmpdir();
+    await fs.mkdir(socketDir, { recursive: true, mode: 0o700 });
+    const socketFileName = `wec-${shortId}.sock`;
+    const socketPath = path.join(socketDir, socketFileName);
+    await fs.rm(socketPath, { force: true }).catch(() => undefined);
+
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(socketPath, () => {
@@ -138,7 +193,9 @@ export class IntelBridgeService {
 
     let closed = false;
     return {
+      transport: "uds",
       socketPath,
+      socketFileName,
       token,
       getLastResult: () => lastResult,
       close: async () => {

@@ -199,13 +199,63 @@ describe("IntelBridgeService (multi-tenant domain bridge & UDS IPC)", () => {
     });
 
     try {
-      const unauth = await postUds(handle.socketPath, "wrong-token", { argv: ["groups"] });
+      const unauth = await postUds(handle.socketPath!, "wrong-token", { argv: ["groups"] });
       expect(unauth.status).toBe(401);
 
-      const ok = await postUds(handle.socketPath, handle.token, { argv: ["groups"] });
+      const ok = await postUds(handle.socketPath!, handle.token, { argv: ["groups"] });
       expect(ok.status).toBe(200);
       expect(ok.body.ok).toBe(true);
       expect(ok.body.result.summary).toBe("找到 1 个分组");
+      expect(handle.getLastResult()).toEqual({ action: "groups", summary: "找到 1 个分组" });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("authenticates ephemeral HTTP IPC bridge with per-run bearer token (macOS Podman transport)", async () => {
+    const db = {
+      query: jest.fn().mockResolvedValue({
+        rowCount: 1,
+        rows: [{ id: "grp-2", name: "人工智能", description: "", color: "#0f6e5d", source_count: 5 }],
+      }),
+    } as unknown as PostgresService;
+    const bridge = new IntelBridgeService(db, {} as ReportsService);
+    const handle = await bridge.openRunBridge(
+      {
+        tenantId: "tnt_alpha",
+        userId: "usr_1",
+        canWriteReports: true,
+        workspaceDir,
+        guard,
+      },
+      {
+        transport: "http",
+        httpBindHost: "127.0.0.1",
+        httpConnectHost: "127.0.0.1",
+      },
+    );
+
+    try {
+      expect(handle.transport).toBe("http");
+      expect(handle.bridgeUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/rpc$/);
+
+      const unauth = await fetch(handle.bridgeUrl!, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer wrong" },
+        body: JSON.stringify({ argv: ["groups"] }),
+      });
+      expect(unauth.status).toBe(401);
+
+      const okRes = await fetch(handle.bridgeUrl!, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${handle.token}` },
+        body: JSON.stringify({ argv: ["groups"] }),
+      });
+      expect(okRes.status).toBe(200);
+      const body = (await okRes.json()) as { ok: boolean; result: { summary: string } };
+      expect(body.ok).toBe(true);
+      expect(body.result.summary).toBe("找到 1 个分组");
+      expect(handle.getLastResult()).toEqual({ action: "groups", summary: "找到 1 个分组" });
     } finally {
       await handle.close();
     }

@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { createId } from "../common/id";
@@ -19,6 +20,7 @@ import type {
   ToolCall,
   Usage,
 } from "./kernel/pi-loader";
+import { ContainerSandboxService } from "./tools/container-sandbox.service";
 import { SystemToolsFactory } from "./tools/system-tools.factory";
 import { publicToolInput, sanitizeToolOutputForDisplay, toolLabel, toolResultSummary } from "./tools/tool-presenter";
 import { BUILTIN_AGENT_SKILLS } from "./workspace/skills.registry";
@@ -103,6 +105,7 @@ export class AgentService {
     private readonly workspace: WorkspaceService,
     private readonly systemTools: SystemToolsFactory,
     private readonly reports: ReportsService,
+    @Optional() private readonly containerSandbox?: ContainerSandboxService,
   ) {}
 
   async listConversations(scope: AgentActorScope) {
@@ -163,7 +166,10 @@ export class AgentService {
       [id, scope.tenantId, scope.userId],
     );
     if (!result.rowCount) throw new NotFoundException("对话不存在");
-    await this.workspace.removeWorkspace(scope.tenantId, id).catch(() => undefined);
+    await Promise.all([
+      this.containerSandbox?.destroyConversationContainer(scope.tenantId, id).catch(() => undefined),
+      this.workspace.removeWorkspace(scope.tenantId, id).catch(() => undefined),
+    ]);
     return { deleted: true };
   }
 
@@ -327,8 +333,10 @@ export class AgentService {
       runContext: {
         tenantId: scope.tenantId,
         userId: scope.userId,
+        conversationId,
         canWriteReports: scope.canWriteReports,
         workspaceDir: sessionWorkspace.rootDir,
+        bridgeDir: sessionWorkspace.bridgeDir,
         guard: sessionWorkspace.guard,
         getModel: () => model,
         onReportSaved: ({ id, title }) => {

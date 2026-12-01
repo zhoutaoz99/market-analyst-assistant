@@ -4,6 +4,7 @@ import { ReportsModule } from "../reports/reports.module";
 import { AgentController } from "./agent.controller";
 import { AgentService } from "./agent.service";
 import { PiAgentRunner } from "./kernel/pi-agent-runner";
+import { ContainerSandboxService } from "./tools/container-sandbox.service";
 import { SystemToolsFactory } from "./tools/system-tools.factory";
 import { IntelBridgeService } from "./workspace/intel-bridge.service";
 import { WorkspaceService } from "./workspace/workspace.service";
@@ -15,6 +16,7 @@ import { WorkspaceService } from "./workspace/workspace.service";
     PiAgentRunner,
     WorkspaceService,
     IntelBridgeService,
+    ContainerSandboxService,
     SystemToolsFactory,
     AgentService,
   ],

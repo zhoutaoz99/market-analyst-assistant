@@ -135,6 +135,11 @@ generate_production_env() {
       'REPORT_SCHEDULER_ENABLED=true' \
       'REPORT_MAX_CONCURRENCY=2' \
       '' \
+      'AGENT_RUN_TIMEOUT_MS=3600000' \
+      'AGENT_CONTAINER_RUNTIME=docker' \
+      'AGENT_CONTAINER_IMAGE=wec-agent-sandbox:latest' \
+      "AGENT_WORKSPACE_ROOT=$DEPLOY_PATH/shared/agent-workspaces" \
+      '' \
       'WECHAT_HTTP_TIMEOUT_MS=20000' \
       'WECHAT_MAX_HTML_BYTES=8388608' \
       'WECHAT_BROWSER_FALLBACK_ENABLED=true' \
@@ -191,10 +196,13 @@ fi
 if ! id "$run_user" >/dev/null 2>&1; then
   useradd --system --home-dir "$shared_path" --shell /usr/sbin/nologin "$run_user"
 fi
+if getent group docker >/dev/null 2>&1; then
+  usermod -aG docker "$run_user"
+fi
 
 run_group="$(id -gn "$run_user")"
 install -d -o root -g "$run_group" -m 0750 "$base_path" "$base_path/releases"
-install -d -o "$run_user" -g "$run_group" -m 0750 "$shared_path" "$shared_path/ms-playwright"
+install -d -o "$run_user" -g "$run_group" -m 0750 "$shared_path" "$shared_path/ms-playwright" "$shared_path/agent-workspaces"
 
 unit_path="/etc/systemd/system/$service_name.service"
 unit_tmp="$(mktemp)"
@@ -344,6 +352,24 @@ if ! grep -Eiq '^[[:space:]]*WECHAT_BROWSER_FALLBACK_ENABLED[[:space:]]*=[[:spac
 fi
 
 docker compose --env-file "$shared_path/.env" up -d postgres
+
+if getent group docker >/dev/null 2>&1; then
+  usermod -aG docker "$run_user"
+fi
+install -d -o "$run_user" -g "$run_group" -m 0750 "$shared_path/agent-workspaces"
+
+if [[ -f "$release_path/deploy/sandbox/Dockerfile" ]]; then
+  sandbox_image="$(grep -E '^[[:space:]]*AGENT_CONTAINER_IMAGE=' "$shared_path/.env" | tail -n 1 | cut -d'=' -f2- | tr -d '\r' | xargs || true)"
+  sandbox_image="${sandbox_image:-wec-agent-sandbox:latest}"
+  sandbox_hash="$(sha256sum "$release_path/deploy/sandbox/Dockerfile" "$release_path/apps/api/src/agent/cli/intel-cli.mjs" | sha256sum | awk '{print $1}')"
+  sandbox_marker="$shared_path/.sandbox-image-$sandbox_hash"
+  if [[ ! -f "$sandbox_marker" ]] || ! docker image inspect "$sandbox_image" >/dev/null 2>&1; then
+    echo "Building Agent sandbox image $sandbox_image ..."
+    docker build -t "$sandbox_image" -f "$release_path/deploy/sandbox/Dockerfile" "$release_path"
+    rm -f -- "$shared_path"/.sandbox-image-*
+    touch "$sandbox_marker"
+  fi
+fi
 
 chown -R "$run_user:$run_group" "$release_path"
 previous_release="$(readlink -f "$current_path" 2>/dev/null || true)"

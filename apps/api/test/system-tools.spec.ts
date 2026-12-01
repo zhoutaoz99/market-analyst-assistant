@@ -1,15 +1,14 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { PostgresService } from "../src/data/postgres.service";
-import { ReportsService } from "../src/reports/reports.service";
 import { createBashTool } from "../src/agent/tools/bash.tool";
+import { ContainerSandboxService } from "../src/agent/tools/container-sandbox.service";
 import { createEditTool } from "../src/agent/tools/edit.tool";
 import { createGrepTool } from "../src/agent/tools/grep.tool";
 import { createLsTool } from "../src/agent/tools/ls.tool";
 import { createReadTool } from "../src/agent/tools/read.tool";
 import { createWriteTool } from "../src/agent/tools/write.tool";
-import { IntelBridgeRunContext, IntelBridgeService } from "../src/agent/workspace/intel-bridge.service";
+import { IntelBridgeRunContext } from "../src/agent/workspace/intel-bridge.service";
 import { WorkspacePathGuard } from "../src/agent/workspace/workspace-guard";
 
 describe("Pi System Tools (read / write / edit / grep / ls / bash)", () => {
@@ -69,121 +68,72 @@ describe("Pi System Tools (read / write / edit / grep / ls / bash)", () => {
     expect(lsText).toContain("draft.md");
   });
 
-  it("executes intel + jq/sort/uniq/wc pipelines safely in L3 restricted mode and blocks unsafe commands", async () => {
-    const jsonl = [
-      JSON.stringify({ id: "d1", source_name: "芯片观察", title: "晶圆涨价" }),
-      JSON.stringify({ id: "d2", source_name: "新能源前线", title: "锂价回升" }),
-      JSON.stringify({ id: "d3", source_name: "芯片观察", title: "封装扩产" }),
-    ].join("\n");
-    await fs.writeFile(path.join(workspaceDir, "articles", "index.jsonl"), `${jsonl}\n`, "utf8");
-
-    const db = {
-      query: jest.fn().mockResolvedValue({
-        rowCount: 1,
-        rows: [{ id: "grp-1", name: "半导体", description: "", color: "#0f6e5d", source_count: 2 }],
-      }),
-    } as unknown as PostgresService;
-    const bridge = new IntelBridgeService(db, {} as ReportsService);
+  it("delegates bash commands exclusively to ContainerSandboxService with timeout clamping, truncation, and error handling", async () => {
     const runContext: IntelBridgeRunContext = {
       tenantId: "tnt_alpha",
       userId: "usr_1",
+      conversationId: "chat_1",
       canWriteReports: true,
       workspaceDir,
       guard,
     };
 
-    const bashTool = createBashTool({ bridge, runContext, sandboxMode: "restricted" });
+    const execCommand = jest.fn();
+    const containerSandbox = { execCommand } as unknown as ContainerSandboxService;
+    const bashTool = createBashTool({ runContext, containerSandbox });
 
-    // Intel subcommand works directly
-    const groupsRes = await bashTool.execute("b1", { command: "intel groups" });
-    const groupsText = groupsRes.content[0].type === "text" ? groupsRes.content[0].text : "";
-    expect(groupsText).toContain("半导体");
-    expect((groupsRes.details as { intelSummary?: string }).intelSummary).toBe("找到 1 个分组");
-
-    // Pipeline analytics works across articles/index.jsonl
-    const statsRes = await bashTool.execute("b2", {
-      command: "cat articles/index.jsonl | jq -r .source_name | sort | uniq -c | sort -rn",
+    // 1. Standard command & intel metadata forwarding
+    execCommand.mockResolvedValueOnce({
+      stdout: "共找到 1 个分组：半导体\n",
+      stderr: "",
+      exitCode: 0,
+      runtime: "docker",
+      intelAction: "groups",
+      intelSummary: "找到 1 个分组",
     });
-    const statsText = statsRes.content[0].type === "text" ? statsRes.content[0].text : "";
-    expect(statsText).toContain("2 芯片观察");
-    expect(statsText).toContain("1 新能源前线");
 
-    // Safe I/O redirections: >, >>, <, <<'EOF', 2>/dev/null, 2>&1, ||, cd /workspace
-    await bashTool.execute("b2_redir_write", {
-      command: "cd /workspace && cat articles/index.jsonl | jq -r .source_name | sort | uniq -c > scratch/stats.txt",
+    const okRes = await bashTool.execute("b1", { command: "intel groups", timeoutSec: 999 });
+    expect(execCommand).toHaveBeenCalledWith(
+      runContext,
+      "intel groups",
+      expect.objectContaining({ timeoutMs: 300_000 }),
+    );
+    expect(okRes.content[0].type === "text" ? okRes.content[0].text : "").toContain("半导体");
+    expect(okRes.details).toEqual(
+      expect.objectContaining({
+        sandboxMode: "container",
+        runtime: "docker",
+        exitCode: 0,
+        truncated: false,
+        intelAction: "groups",
+        intelSummary: "找到 1 个分组",
+      }),
+    );
+
+    // 2. Output > 32KB is truncated
+    execCommand.mockResolvedValueOnce({
+      stdout: "x".repeat(40_000),
+      stderr: "",
+      exitCode: 0,
+      runtime: "podman",
     });
-    await bashTool.execute("b2_redir_append", {
-      command: "echo total-done >> scratch/stats.txt",
+    const truncRes = await bashTool.execute("b2", { command: "cat huge.txt" });
+    expect((truncRes.details as { truncated: boolean }).truncated).toBe(true);
+    expect(truncRes.content[0].type === "text" ? truncRes.content[0].text : "").toContain("输出已截断");
+
+    // 3. Non-zero exit code rejects with exit code & stderr
+    execCommand.mockResolvedValueOnce({
+      stdout: "",
+      stderr: "permission denied",
+      exitCode: 126,
+      runtime: "docker",
     });
-    const statsFromFile = await bashTool.execute("b2_redir_in", {
-      command: "wc -l < scratch/stats.txt",
-    });
-    expect(statsFromFile.content[0].type === "text" ? statsFromFile.content[0].text : "").toBe("3");
+    await expect(bashTool.execute("b3", { command: "touch /etc/evil" })).rejects.toThrow("命令退出码 126");
 
-    await bashTool.execute("b2_heredoc", {
-      command: "cat <<'EOF' > reports/draft.md\n# 日报标题\n正文第一行\nEOF",
-    });
-    const draftBody = await fs.readFile(path.join(workspaceDir, "reports", "draft.md"), "utf8");
-    expect(draftBody).toContain("# 日报标题\n正文第一行");
-
-    const fallbackRes = await bashTool.execute("b2_fallback", {
-      command: "ls nonexistent_dir 2>/dev/null || echo fallback-ok",
-    });
-    expect(fallbackRes.content[0].type === "text" ? fallbackRes.content[0].text : "").toBe("fallback-ok");
-
-    const stderrMerge = await bashTool.execute("b2_2to1", {
-      command: "ls articles 2>&1 | head -n 5",
-    });
-    expect(stderrMerge.content[0].type === "text" ? stderrMerge.content[0].text : "").toContain("index.jsonl");
-
-    // Dangerous commands, shell expansion, read-only/outside redirections, and traversal are still blocked
-    await expect(bashTool.execute("b3", { command: "rm -rf /" })).rejects.toThrow("不支持命令");
-    await expect(bashTool.execute("b4", { command: "env" })).rejects.toThrow("不支持命令");
-    await expect(bashTool.execute("b5", { command: "echo $(whoami)" })).rejects.toThrow("禁止命令替换");
-    await expect(bashTool.execute("b6", { command: "echo x > articles/index.jsonl" })).rejects.toThrow("仅允许写入 reports/ 或 scratch/");
-    await expect(bashTool.execute("b6b", { command: "echo x > ../escape.txt 2>/dev/null" })).rejects.toThrow("路径越界");
-    await expect(bashTool.execute("b6c", { command: "wc -l < /etc/passwd" })).rejects.toThrow("相对路径");
-    await expect(bashTool.execute("b7", { command: "cat ../../../etc/passwd" })).rejects.toThrow("路径越界");
-  });
-
-  it("runs standard POSIX commands (sed/awk/redirects) in default auto/basic mode while stripping host secrets", async () => {
-    const prevDbUrl = process.env.DATABASE_URL;
-    process.env.DATABASE_URL = "postgresql://secret:password@db:5432/prod";
-    try {
-      await fs.writeFile(path.join(workspaceDir, "articles", "sample.txt"), "line1 foo\nline2 bar\n", "utf8");
-      const db = {
-        query: jest.fn().mockResolvedValue({
-          rowCount: 1,
-          rows: [{ id: "grp-9", name: "宏微观", description: "", color: "#16a085", source_count: 1 }],
-        }),
-      } as unknown as PostgresService;
-      const bridge = new IntelBridgeService(db, {} as ReportsService);
-      const runContext: IntelBridgeRunContext = {
-        tenantId: "tnt_alpha",
-        userId: "usr_1",
-        canWriteReports: true,
-        workspaceDir,
-        guard,
-      };
-      const bashTool = createBashTool({ bridge, runContext });
-
-      const sedRes = await bashTool.execute("s0", {
-        command: "sed -n '1,2p' articles/sample.txt | awk '{print $2}'",
-      });
-      const sedText = sedRes.content[0].type === "text" ? sedRes.content[0].text : "";
-      expect(sedText).toBe("foo\nbar");
-
-      const envCheck = await bashTool.execute("s1", { command: 'printf "%s" "${DATABASE_URL:-EMPTY}"' });
-      const envText = envCheck.content[0].type === "text" ? envCheck.content[0].text : "";
-      expect(envText).toBe("EMPTY");
-
-      const cliRes = await bashTool.execute("s2", { command: "intel groups" });
-      const cliText = cliRes.content[0].type === "text" ? cliRes.content[0].text : "";
-      expect(cliText).toContain("宏微观");
-      expect((cliRes.details as { intelSummary?: string }).intelSummary).toBe("找到 1 个分组");
-    } finally {
-      if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
-      else process.env.DATABASE_URL = prevDbUrl;
-    }
+    // 4. Pre-aborted signal rejects before hitting container runtime
+    const ac = new AbortController();
+    ac.abort();
+    await expect(bashTool.execute("b4", { command: "sleep 10" }, ac.signal)).rejects.toThrow("命令执行已中止");
+    expect(execCommand).toHaveBeenCalledTimes(3);
   });
 });

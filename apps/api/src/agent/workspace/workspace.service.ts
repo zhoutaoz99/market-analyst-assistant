@@ -15,6 +15,7 @@ export interface WorkspacePrepareOptions {
 
 export interface WorkspaceSession {
   rootDir: string;
+  bridgeDir: string;
   guard: WorkspacePathGuard;
 }
 
@@ -30,7 +31,9 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
   constructor() {
     this.baseRoot =
       process.env.AGENT_WORKSPACE_ROOT?.trim() ||
-      path.join(os.tmpdir(), "wec-work-agent-workspaces");
+      (process.platform === "darwin"
+        ? path.join(os.homedir(), ".cache", "wec-work-agent-workspaces")
+        : path.join(os.tmpdir(), "wec-work-agent-workspaces"));
   }
 
   onModuleInit() {
@@ -56,9 +59,19 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
     return path.join(this.baseRoot, safeTenant, safeConv);
   }
 
+  getBridgeDir(tenantId: string, conversationId: string): string {
+    const safeTenant = sanitizeWorkspaceSegment(tenantId, "tenant");
+    const safeConv = sanitizeWorkspaceSegment(conversationId, "chat");
+    return path.join(this.baseRoot, ".bridges", safeTenant, safeConv);
+  }
+
   async ensureWorkspace(options: WorkspacePrepareOptions): Promise<WorkspaceSession> {
     const rootDir = this.getWorkspaceDir(options.tenantId, options.conversationId);
-    await fs.mkdir(rootDir, { recursive: true, mode: 0o700 });
+    const bridgeDir = this.getBridgeDir(options.tenantId, options.conversationId);
+    await Promise.all([
+      fs.mkdir(rootDir, { recursive: true, mode: 0o700 }),
+      fs.mkdir(bridgeDir, { recursive: true, mode: 0o700 }),
+    ]);
     await Promise.all([
       fs.mkdir(path.join(rootDir, "meta"), { recursive: true }),
       fs.mkdir(path.join(rootDir, "articles"), { recursive: true }),
@@ -85,6 +98,7 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
 
     return {
       rootDir,
+      bridgeDir,
       guard: new WorkspacePathGuard(rootDir),
     };
   }
@@ -92,6 +106,7 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
   /**
    * Clears transient working files when a user retries or edits a previous message,
    * so stale drafts or search results from the rewound branch do not leak.
+   * Preserves directory inodes so live container bind mounts stay attached.
    */
   async resetTransientFiles(tenantId: string, conversationId: string): Promise<void> {
     const rootDir = this.getWorkspaceDir(tenantId, conversationId);
@@ -101,20 +116,20 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     await Promise.all([
-      fs.rm(path.join(rootDir, "articles"), { recursive: true, force: true }),
-      fs.rm(path.join(rootDir, "scratch"), { recursive: true, force: true }),
-      fs.rm(path.join(rootDir, "reports", "draft.md"), { force: true }),
-    ]);
-    await Promise.all([
-      fs.mkdir(path.join(rootDir, "articles"), { recursive: true }),
-      fs.mkdir(path.join(rootDir, "scratch"), { recursive: true }),
+      emptyDirectory(path.join(rootDir, "articles")),
+      emptyDirectory(path.join(rootDir, "scratch")),
       fs.mkdir(path.join(rootDir, "reports"), { recursive: true }),
+      fs.rm(path.join(rootDir, "reports", "draft.md"), { force: true }),
     ]);
   }
 
   async removeWorkspace(tenantId: string, conversationId: string): Promise<void> {
     const rootDir = this.getWorkspaceDir(tenantId, conversationId);
-    await fs.rm(rootDir, { recursive: true, force: true });
+    const bridgeDir = this.getBridgeDir(tenantId, conversationId);
+    await Promise.all([
+      fs.rm(rootDir, { recursive: true, force: true }),
+      fs.rm(bridgeDir, { recursive: true, force: true }),
+    ]);
   }
 
   async cleanupExpiredWorkspaces(ttlMs = DEFAULT_WORKSPACE_TTL_MS): Promise<number> {
@@ -127,7 +142,7 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
       return 0;
     }
     for (const tenantEntry of tenantDirs) {
-      if (!tenantEntry.isDirectory()) continue;
+      if (!tenantEntry.isDirectory() || tenantEntry.name === ".bridges") continue;
       const tenantPath = path.join(this.baseRoot, tenantEntry.name);
       let convDirs;
       try {
@@ -142,6 +157,12 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
           const stat = await fs.stat(convPath);
           if (stat.mtimeMs < cutoff) {
             await fs.rm(convPath, { recursive: true, force: true });
+            await fs
+              .rm(path.join(this.baseRoot, ".bridges", tenantEntry.name, convEntry.name), {
+                recursive: true,
+                force: true,
+              })
+              .catch(() => undefined);
             removed += 1;
           }
         } catch {
@@ -151,6 +172,14 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
     }
     return removed;
   }
+}
+
+async function emptyDirectory(dirPath: string): Promise<void> {
+  await fs.mkdir(dirPath, { recursive: true });
+  const entries = await fs.readdir(dirPath);
+  await Promise.all(
+    entries.map((entry) => fs.rm(path.join(dirPath, entry), { recursive: true, force: true })),
+  );
 }
 
 function renderWorkspaceGuide(options: WorkspacePrepareOptions): string {
