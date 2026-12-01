@@ -424,11 +424,13 @@ export interface DeliveryConfig {
 
 export interface AgentToolEvent {
   callId?: string;
+  turn?: number;
   name: string;
   ok: boolean;
   label: string;
   input?: Record<string, unknown>;
   summary?: string;
+  output?: string;
 }
 
 export interface AgentProcess {
@@ -451,6 +453,8 @@ export interface AgentMessage {
     reasoning_content?: string;
     process?: AgentProcess;
     model?: string;
+    runtime?: string;
+    aborted?: boolean;
   };
 }
 
@@ -482,12 +486,20 @@ export type AgentStreamEvent =
       input: Record<string, unknown>;
     }
   | {
+      type: "tool_update";
+      callId: string;
+      name: string;
+      label: string;
+      message: string;
+    }
+  | {
       type: "tool_result";
       callId: string;
       name: string;
       label: string;
       ok: boolean;
       summary: string;
+      output?: string;
     }
   | { type: "done"; conversation: AgentConversation }
   | { type: "error"; message: string };

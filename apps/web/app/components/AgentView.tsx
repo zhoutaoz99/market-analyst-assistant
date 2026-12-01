@@ -5,16 +5,16 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, streamApi } from "../lib/api";
 import { copyTextToClipboard } from "../lib/markdown";
+import { buildTimelineFromProcess, type ProcessTimelineStep } from "../lib/processSummary";
 import type {
   AgentConversation,
   AgentConversationSummary,
   AgentMessage,
-  AgentProcess,
   AgentStreamEvent,
-  AgentToolEvent,
   Group,
   Report,
 } from "../lib/types";
+import { AgentProcessFold } from "./AgentProcessFold";
 import { useAppShell } from "./layout/AppContext";
 import { ReportCanvas } from "./shared/ReportDetailDrawer";
 import { useConfirm } from "./ui/ConfirmDialog";
@@ -26,6 +26,7 @@ import {
   ReportsIcon,
   SendIcon,
   SparkleIcon,
+  StopIcon,
   SyncIcon,
   TrashIcon,
 } from "./ui/Icons";
@@ -47,21 +48,12 @@ const HISTORY_DEFAULT_WIDTH = 248;
 const HISTORY_MIN_WIDTH = 200;
 const HISTORY_MAX_WIDTH = 340;
 
-interface LiveToolStep {
-  callId: string;
-  name: string;
-  label: string;
-  input: Record<string, unknown>;
-  status: "running" | "done" | "failed";
-  summary?: string;
-}
-
 interface LiveAgentState {
+  startedAt: number;
+  turn: number;
   content: string;
-  reasoning: string;
-  thoughts: string[];
-  statuses: string[];
-  steps: LiveToolStep[];
+  statusText: string;
+  steps: ProcessTimelineStep[];
 }
 
 function conversationGroupLabel(iso: string): "今天" | "近 7 天" | "更早" {
@@ -95,6 +87,7 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
   const [scopeGroupId, setScopeGroupId] = useState("");
   const [scopeRange, setScopeRange] = useState("");
   const [busy, setBusy] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [editing, setEditing] = useState<{ id: string; content: string } | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState("");
   const [live, setLive] = useState<LiveAgentState | null>(null);
@@ -105,6 +98,7 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
 
   const messagesEnd = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const activeRunConversationIdRef = useRef<string | null>(null);
   const stopHistoryResize = useRef<(() => void) | null>(null);
   const copyResetTimeout = useRef<number | null>(null);
 
@@ -156,7 +150,7 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
 
   useEffect(() => {
     messagesEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [active?.messages, busy, live?.content.length, live?.reasoning.length, live?.steps.length]);
+  }, [active?.messages, busy, live?.content.length, live?.steps.length]);
 
   useEffect(() => () => stopHistoryResize.current?.(), []);
   useEffect(() => () => {
@@ -194,78 +188,147 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
 
   async function runAgentStream(path: string, init: RequestInit) {
     let completed: AgentConversation | null = null;
-    setLive({ content: "", reasoning: "", thoughts: [], statuses: ["正在连接智能报告助手"], steps: [] });
+    setLive({
+      startedAt: Date.now(),
+      turn: 0,
+      content: "",
+      statusText: "正在理解需求并规划步骤",
+      steps: [],
+    });
     await streamApi<AgentStreamEvent>(path, init, (streamEvent) => {
       if (streamEvent.type === "status") {
         setLive((current) =>
-          current
-            ? {
-                ...current,
-                statuses:
-                  current.statuses.at(-1) === streamEvent.message
-                    ? current.statuses
-                    : [...current.statuses, streamEvent.message].slice(-8),
-              }
-            : current,
+          current ? { ...current, statusText: streamEvent.message } : current,
         );
       } else if (streamEvent.type === "assistant_start") {
         setLive((current) => {
           if (!current) return current;
-          const thought = distinctText([current.reasoning, current.content]).join("\n\n");
+          const settledSteps = current.steps.map((step) =>
+            step.kind === "thinking" && step.item.isStreaming
+              ? { ...step, item: { ...step.item, isStreaming: false } }
+              : step,
+          );
           return {
             ...current,
+            turn: streamEvent.turn,
             content: "",
-            reasoning: "",
-            thoughts: thought ? [...current.thoughts, thought] : current.thoughts,
+            steps: settledSteps,
           };
         });
       } else if (streamEvent.type === "assistant_delta") {
         setLive((current) => (current ? { ...current, content: current.content + streamEvent.delta } : current));
       } else if (streamEvent.type === "assistant_reasoning_delta") {
-        setLive((current) => (current ? { ...current, reasoning: current.reasoning + streamEvent.delta } : current));
+        setLive((current) => {
+          if (!current) return current;
+          const thinkId = `live-think-${current.turn}`;
+          const last = current.steps[current.steps.length - 1];
+          if (last && last.kind === "thinking" && last.item.id === thinkId) {
+            return {
+              ...current,
+              steps: [
+                ...current.steps.slice(0, -1),
+                {
+                  kind: "thinking",
+                  item: {
+                    ...last.item,
+                    content: last.item.content + streamEvent.delta,
+                    isStreaming: true,
+                  },
+                },
+              ],
+            };
+          }
+          return {
+            ...current,
+            steps: [
+              ...current.steps,
+              {
+                kind: "thinking",
+                item: {
+                  id: thinkId,
+                  turn: current.turn,
+                  content: streamEvent.delta,
+                  isStreaming: true,
+                },
+              },
+            ],
+          };
+        });
       } else if (streamEvent.type === "tool_start") {
+        setLive((current) => {
+          if (!current) return current;
+          const filtered = current.steps.filter(
+            (step) => !(step.kind === "tool" && step.item.id === streamEvent.callId),
+          );
+          return {
+            ...current,
+            steps: [
+              ...filtered,
+              {
+                kind: "tool",
+                item: {
+                  id: streamEvent.callId,
+                  name: streamEvent.name,
+                  label: streamEvent.label,
+                  input: streamEvent.input,
+                  status: "running",
+                },
+              },
+            ],
+          };
+        });
+      } else if (streamEvent.type === "tool_update") {
         setLive((current) =>
           current
             ? {
                 ...current,
-                steps: [
-                  ...current.steps.filter((step) => step.callId !== streamEvent.callId),
-                  {
-                    callId: streamEvent.callId,
-                    name: streamEvent.name,
-                    label: streamEvent.label,
-                    input: streamEvent.input,
-                    status: "running",
-                  },
-                ],
+                steps: current.steps.map((step) =>
+                  step.kind === "tool" && step.item.id === streamEvent.callId
+                    ? { ...step, item: { ...step.item, summary: streamEvent.message } }
+                    : step,
+                ),
               }
             : current,
         );
       } else if (streamEvent.type === "tool_result") {
-        setLive((current) =>
-          current
-            ? {
-                ...current,
-                steps: current.steps.some((step) => step.callId === streamEvent.callId)
-                  ? current.steps.map((step) =>
-                      step.callId === streamEvent.callId
-                        ? { ...step, status: streamEvent.ok ? "done" : "failed", summary: streamEvent.summary }
-                        : step,
-                    )
-                  : [
-                      ...current.steps,
-                      {
-                        callId: streamEvent.callId,
-                        name: streamEvent.name,
-                        label: streamEvent.label,
-                        input: {},
-                        status: streamEvent.ok ? "done" : "failed",
-                        summary: streamEvent.summary,
-                      },
-                    ],
-              }
-            : current,
-        );
+        setLive((current) => {
+          if (!current) return current;
+          const exists = current.steps.some(
+            (step) => step.kind === "tool" && step.item.id === streamEvent.callId,
+          );
+          return {
+            ...current,
+            steps: exists
+              ? current.steps.map((step) =>
+                  step.kind === "tool" && step.item.id === streamEvent.callId
+                    ? {
+                        ...step,
+                        item: {
+                          ...step.item,
+                          status: streamEvent.ok ? "done" : "failed",
+                          summary: streamEvent.summary,
+                          output: streamEvent.output,
+                        },
+                      }
+                    : step,
+                )
+              : [
+                  ...current.steps,
+                  {
+                    kind: "tool",
+                    item: {
+                      id: streamEvent.callId,
+                      name: streamEvent.name,
+                      label: streamEvent.label,
+                      input: {},
+                      status: streamEvent.ok ? "done" : "failed",
+                      summary: streamEvent.summary,
+                      output: streamEvent.output,
+                    },
+                  },
+                ],
+          };
+        });
       } else if (streamEvent.type === "done") {
         completed = streamEvent.conversation;
       } else if (streamEvent.type === "error") {
@@ -374,6 +437,7 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
         created_at: new Date().toISOString(),
       };
       setActive({ ...conversation, messages: [...conversation.messages, optimistic] });
+      activeRunConversationIdRef.current = conversation.id;
       const result = await runAgentStream(`/v1/agent/conversations/${conversation.id}/messages/stream`, {
         method: "POST",
         body: JSON.stringify({ content }),
@@ -394,8 +458,22 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
         }
       }
     } finally {
+      activeRunConversationIdRef.current = null;
       setBusy(false);
+      setStopping(false);
       setLive(null);
+    }
+  }
+
+  async function stopGeneration() {
+    const convId = activeRunConversationIdRef.current ?? active?.id;
+    if (!convId || !busy || stopping) return;
+    setStopping(true);
+    try {
+      await api(`/v1/agent/conversations/${convId}/abort`, { method: "POST" });
+    } catch (reason) {
+      toast((reason as Error).message, "error");
+      setStopping(false);
     }
   }
 
@@ -413,6 +491,7 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
     setEditing(null);
     setActive((current) => rewindConversation(current, messageId));
     try {
+      activeRunConversationIdRef.current = active.id;
       const result = await runAgentStream(
         `/v1/agent/conversations/${active.id}/messages/${messageId}/retry/stream`,
         { method: "POST" },
@@ -428,7 +507,9 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
         // keep current view
       }
     } finally {
+      activeRunConversationIdRef.current = null;
       setBusy(false);
+      setStopping(false);
       setLive(null);
     }
   }
@@ -441,6 +522,7 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
     setActive((current) => rewindConversation(current, editedMessage.id, editedMessage.content));
     setEditing(null);
     try {
+      activeRunConversationIdRef.current = active.id;
       const result = await runAgentStream(
         `/v1/agent/conversations/${active.id}/messages/${editedMessage.id}/stream`,
         { method: "PATCH", body: JSON.stringify({ content: editedMessage.content }) },
@@ -456,7 +538,9 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
         // keep current view
       }
     } finally {
+      activeRunConversationIdRef.current = null;
       setBusy(false);
+      setStopping(false);
       setLive(null);
     }
   }
@@ -681,6 +765,14 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
             <div className={`msg-row ${message.role}`} key={message.id}>
               <div className="msg-avatar">{message.role === "user" ? "我" : "W"}</div>
               <div className="msg-content">
+                {message.role === "assistant" && (
+                  <AgentProcessFold
+                    steps={buildTimelineFromProcess(
+                      message.metadata?.process,
+                      message.metadata?.tool_events,
+                    )}
+                  />
+                )}
                 <div className="msg-bubble">
                   {message.role === "user" && editing?.id === message.id ? (
                     <div className="msg-editor">
@@ -706,21 +798,15 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
                       </div>
                     </div>
                   ) : message.role === "assistant" ? (
-                    <>
-                      <AgentProcessDetails
-                        process={message.metadata?.process}
-                        legacyTools={message.metadata?.tool_events}
-                      />
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        components={{
-                          a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
-                          img: () => null,
-                        }}
-                      >
-                        {message.content}
-                      </ReactMarkdown>
-                    </>
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm]}
+                      components={{
+                        a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+                        img: () => null,
+                      }}
+                    >
+                      {message.content}
+                    </ReactMarkdown>
                   ) : (
                     <p style={{ whiteSpace: "pre-wrap" }}>{message.content}</p>
                   )}
@@ -845,14 +931,27 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
               rows={2}
               disabled={busy}
             />
-            <button
-              type="submit"
-              className="composer-send"
-              disabled={busy || !draft.trim()}
-              aria-label="发送消息"
-            >
-              <SendIcon width={16} height={16} />
-            </button>
+            {busy ? (
+              <button
+                type="button"
+                className="composer-stop"
+                disabled={stopping}
+                onClick={() => void stopGeneration()}
+                title={stopping ? "正在停止…" : "停止生成"}
+                aria-label="停止生成"
+              >
+                <StopIcon width={15} height={15} />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="composer-send"
+                disabled={!draft.trim()}
+                aria-label="发送消息"
+              >
+                <SendIcon width={16} height={16} />
+              </button>
+            )}
           </div>
         </form>
       </section>
@@ -880,96 +979,12 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
   );
 }
 
-function AgentProcessDetails({
-  process,
-  legacyTools = [],
-}: {
-  process?: AgentProcess;
-  legacyTools?: AgentToolEvent[];
-}) {
-  const statuses = process?.statuses ?? [];
-  const thoughts = process?.thoughts ?? [];
-  const tools = process?.tools ?? legacyTools;
-  if (!statuses.length && !thoughts.length && !tools.length) return null;
-
-  const failedCount = tools.filter((tool) => !tool.ok).length;
-  const detail =
-    [
-      thoughts.length ? `${thoughts.length} 段思考` : "",
-      tools.length ? `${tools.length} 次工具调用` : "",
-    ]
-      .filter(Boolean)
-      .join(" · ") || "查看分析过程";
-
-  return (
-    <details className="process-box">
-      <summary>
-        <span className={`badge ${failedCount ? "badge-crimson" : "badge-emerald"}`} style={{ padding: "1px 7px" }}>
-          {failedCount ? `${failedCount} 项异常` : "已完成"}
-        </span>
-        <span>思考与工具调用过程</span>
-        <span className="process-summary-meta">{detail}</span>
-      </summary>
-
-      <div className="process-body">
-        {tools.length > 0 && (
-          <div>
-            <div className="process-section-label">工具调用链</div>
-            <div className="process-steps">
-              {tools.map((tool, index) => (
-                <div
-                  className={`tool-step ${tool.ok ? "done" : "failed"}`}
-                  key={tool.callId ?? `${tool.name}-${index}`}
-                >
-                  <span className="tool-step-icon">{tool.ok ? "✓" : "!"}</span>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <strong>{tool.label}</strong>
-                    <code>{tool.name}</code>
-                    {tool.input && Object.keys(tool.input).length > 0 && (
-                      <small>{formatToolInput(tool.input)}</small>
-                    )}
-                    {tool.summary && <small>{tool.summary}</small>}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {thoughts.length > 0 && (
-          <div>
-            <div className="process-section-label">模型推理过程</div>
-            <div className="process-steps">
-              {thoughts.map((thought, index) => (
-                <div className="thought-card" key={`${thought.turn}-${index}`}>
-                  <small>第 {thought.turn + 1} 轮思考</small>
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: () => null }}>
-                    {thought.content}
-                  </ReactMarkdown>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {statuses.length > 0 && !tools.length && (
-          <div className="live-statuses">
-            {statuses.map((status, index) => (
-              <div key={`${status}-${index}`}>✓ {status}</div>
-            ))}
-          </div>
-        )}
-      </div>
-    </details>
-  );
-}
-
 function LiveAgentMessage({ live }: { live: LiveAgentState | null }) {
   const state = live ?? {
+    startedAt: Date.now(),
+    turn: 0,
     content: "",
-    reasoning: "",
-    thoughts: [],
-    statuses: ["正在连接智能报告助手"],
+    statusText: "正在连接智能报告助手",
     steps: [],
   };
 
@@ -977,107 +992,30 @@ function LiveAgentMessage({ live }: { live: LiveAgentState | null }) {
     <div className="msg-row assistant">
       <div className="msg-avatar">W</div>
       <div className="msg-content">
-        <div className="msg-bubble">
-          <div className="live-progress">
-            <div className="live-title">
-              <span className="live-pulse" />
-              <span>分析执行中</span>
-            </div>
-            <div className="live-statuses">
-              {state.statuses.map((status, index) => (
-                <div
-                  key={`${status}-${index}`}
-                  className={index === state.statuses.length - 1 ? "current" : ""}
-                >
-                  {index === state.statuses.length - 1 ? "…" : "✓"} {status}
-                </div>
-              ))}
-            </div>
+        <AgentProcessFold
+          steps={state.steps}
+          isStreaming
+          liveStatusText={state.statusText}
+          startedAt={state.startedAt}
+        />
 
-            {(state.thoughts.length > 0 || state.reasoning) && (
-              <div className="thought-card" style={{ marginTop: 10, maxHeight: 160, overflowY: "auto" }}>
-                <small>实时思考中</small>
-                {[...state.thoughts, state.reasoning].filter(Boolean).map((text, idx) => (
-                  <p key={idx} style={{ margin: "4px 0 0", whiteSpace: "pre-wrap" }}>
-                    {text}
-                  </p>
-                ))}
-              </div>
-            )}
-
-            {state.steps.length > 0 && (
-              <div className="process-steps" style={{ marginTop: 10 }}>
-                {state.steps.map((step) => (
-                  <div className={`tool-step ${step.status}`} key={step.callId}>
-                    <span className="tool-step-icon">
-                      {step.status === "running" ? "↻" : step.status === "done" ? "✓" : "!"}
-                    </span>
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <strong>{step.label}</strong>
-                      <code>{step.name}</code>
-                      {Object.keys(step.input).length > 0 && <small>{formatToolInput(step.input)}</small>}
-                      {step.summary && <small>{step.summary}</small>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+        {state.content ? (
+          <div className="msg-bubble">
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              components={{
+                a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
+                img: () => null,
+              }}
+            >
+              {state.content}
+            </ReactMarkdown>
+            <span className="stream-caret" />
           </div>
-
-          {state.content ? (
-            <div>
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                components={{
-                  a: (props) => <a {...props} target="_blank" rel="noreferrer" />,
-                  img: () => null,
-                }}
-              >
-                {state.content}
-              </ReactMarkdown>
-              <span className="stream-caret" />
-            </div>
-          ) : (
-            <div style={{ fontSize: 13, color: "var(--ink-3)" }}>正在整理分析结论…</div>
-          )}
-        </div>
+        ) : null}
       </div>
     </div>
   );
-}
-
-function formatToolInput(input: Record<string, unknown>) {
-  const labels: Record<string, string> = {
-    groupIds: "分组",
-    sourceIds: "公众号",
-    name: "名称",
-    publishedAfter: "开始",
-    publishedBefore: "结束",
-    keyword: "关键词",
-    limit: "上限",
-    articleId: "文章",
-    reportId: "报告",
-    title: "标题",
-    reportType: "类型",
-    documentIds: "引用文章",
-    editInstruction: "修改要求",
-  };
-  return Object.entries(input)
-    .map(([key, value]) => {
-      const display = Array.isArray(value)
-        ? key === "documentIds"
-          ? `${value.length} 篇`
-          : value.join("、")
-        : String(value);
-      return `${labels[key] ?? key}：${display}`;
-    })
-    .join(" · ");
-}
-
-function distinctText(values: string[]) {
-  return values
-    .map((value) => value.trim())
-    .filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
 }
 
 function visibleMessages(messages: AgentMessage[]) {
