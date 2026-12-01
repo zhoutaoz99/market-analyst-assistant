@@ -1,5 +1,6 @@
 node_modules/
 .next/
+next-env.d.ts
 dist/
 coverage/
 *.tsbuildinfo
@@ -7,6 +8,7 @@ coverage/
 .deploy.env
 deploy/production.env
 *.log
+.DS_Store
 deploy/werss-data/*
 !deploy/werss-data/.gitkeep
 
