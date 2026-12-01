@@ -416,19 +416,6 @@
   color: var(--primary);
 }
 
-.nav-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--emerald);
-  box-shadow: 0 0 0 3px rgba(18, 125, 88, 0.14);
-}
-
-.nav-dot.warn {
-  background: #e19422;
-  box-shadow: 0 0 0 3px rgba(225, 148, 34, 0.18);
-}
-
 .sidebar-foot {
   padding: 8px 10px;
   border-top: 1px solid var(--border);
