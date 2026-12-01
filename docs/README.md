@@ -11,6 +11,7 @@
 | [AGENTS.md](../AGENTS.md) | AI 协作规则与仓库级开发约束 |
 | [Mp2RSS 公众号订阅设计](./architecture/Mp2RSS公众号订阅设计.md) | Mp2RSS Open API 契约、订阅 CRUD、数据库存储约定、`mpLastArticleAt` 预检调度、流控退避与 `MP2RSS_*` 配置 |
 | [手动导入公众号文章](./architecture/手动导入公众号文章.md) | 单条/批量 URL 导入接口、`WechatArticleFetcher`（HTTP + Playwright）、HTML/SSR 解析清洗、删除墓碑与 `WECHAT_*` 配置 |
+| [多租户与权限架构设计](./architecture/多租户与权限架构设计.md) | 多工作空间（Tenant）模型、OA 登录自动建租户、跨租户加入与切换、平台/租户两层细粒度权限矩阵与幂等迁移方案 |
 | [远程部署与运维指南](./operations/远程部署与运维指南.md) | 生产混合部署、初始化与一键发布、环境变量同步、老 RSS 版本升级迁移与运维排障 |
 | [通用全栈脚手架模板](./reference/通用全栈脚手架模板.md) | 与本项目业务无关的 NestJS + Next.js 起项目通用参考模板 |
 
