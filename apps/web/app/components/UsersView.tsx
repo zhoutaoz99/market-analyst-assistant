@@ -653,8 +653,8 @@ export function UsersView() {
                   value={form.role}
                   onChange={(e) => setForm({ ...form, role: e.target.value as UserRole })}
                 >
-                  <option value="user">普通成员（可使用情报与分析，不可修改系统配置）</option>
-                  <option value="admin">管理员（拥有系统配置与用户管理权限）</option>
+                  <option value="user">普通成员（可使用情报分析与报告投递配置）</option>
+                  <option value="admin">管理员（拥有全部系统配置与用户管理权限）</option>
                 </select>
               </div>
             </div>

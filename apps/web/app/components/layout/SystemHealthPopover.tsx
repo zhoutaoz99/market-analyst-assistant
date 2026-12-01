@@ -101,21 +101,19 @@ export function SystemHealthPopover({
           </button>
         ) : (
           <span style={{ fontSize: 12, color: "var(--ink-3)", alignSelf: "center" }}>
-            {isAdmin ? "本地 PostgreSQL 正常" : "系统配置仅管理员可修改"}
+            {isAdmin ? "本地 PostgreSQL 正常" : "核心配置仅管理员可修改"}
           </span>
         )}
-        {isAdmin && (
-          <button
-            type="button"
-            className="btn btn-soft btn-sm"
-            onClick={() => {
-              onClose();
-              onNavigate("settings");
-            }}
-          >
-            系统配置 →
-          </button>
-        )}
+        <button
+          type="button"
+          className="btn btn-soft btn-sm"
+          onClick={() => {
+            onClose();
+            onNavigate("settings");
+          }}
+        >
+          {isAdmin ? "系统配置 →" : "投递配置 →"}
+        </button>
       </div>
     </div>
   );

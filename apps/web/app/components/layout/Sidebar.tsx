@@ -87,7 +87,6 @@ export const NAV_GROUPS: Array<{ label: string; items: NavItemConfig[] }> = [
         subtitle: "加密管理数据源、大模型、投递与 wec-work 统一认证",
         icon: SettingsIcon,
         showDot: true,
-        adminOnly: true,
       },
       {
         id: "users",
@@ -210,7 +209,7 @@ export function Sidebar({
                       <Icon />
                       <span className="nav-label">{item.label}</span>
                       {badgeText && <span className="nav-badge">{badgeText}</span>}
-                      {item.showDot && health.loaded && (
+                      {item.showDot && isAdmin && health.loaded && (
                         <span
                           className={`nav-dot ${configReady ? "" : "warn"}`}
                           title={configReady ? "核心配置已就绪" : "请完善 Mp2RSS 或 LLM 配置"}

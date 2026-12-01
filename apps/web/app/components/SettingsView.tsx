@@ -71,12 +71,6 @@ const DEFAULT_OIDC: OidcConfig = {
   autoRedirect: false,
 };
 
-const VALID_SECTIONS: SettingsSectionId[] = ["mp2rss", "llm", "delivery", "oidc"];
-
-function isSettingsSection(value: string | null): value is SettingsSectionId {
-  return Boolean(value && VALID_SECTIONS.includes(value as SettingsSectionId));
-}
-
 function normalizeOidcCompare(config: OidcConfig) {
   return {
     enabled: config.enabled,
@@ -98,10 +92,17 @@ function normalizeOidcCompare(config: OidcConfig) {
 }
 
 export function SettingsView() {
-  const { refreshShell } = useAppShell();
+  const { refreshShell, isAdmin } = useAppShell();
   const { toast } = useToast();
 
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>("mp2rss");
+  const allowedSections = useMemo<SettingsSectionId[]>(
+    () => (isAdmin ? ["mp2rss", "llm", "delivery", "oidc"] : ["delivery"]),
+    [isAdmin],
+  );
+
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(() =>
+    isAdmin ? "mp2rss" : "delivery",
+  );
   const [loaded, setLoaded] = useState(false);
 
   const [mp2rss, setMp2Rss] = useState<Mp2RssConfig>(DEFAULT_MP2RSS);
@@ -133,36 +134,72 @@ export function SettingsView() {
   }>({});
 
   useEffect(() => {
+    let cancelled = false;
+    setLoaded(false);
+
     if (typeof window !== "undefined") {
       setSiteOrigin(window.location.origin);
       const tabParam = new URLSearchParams(window.location.search).get("tab");
-      if (isSettingsSection(tabParam)) {
-        setActiveSection(tabParam);
+      if (tabParam && allowedSections.includes(tabParam as SettingsSectionId)) {
+        setActiveSection(tabParam as SettingsSectionId);
+      } else {
+        const fallback = allowedSections[0];
+        setActiveSection(fallback);
+        if (tabParam) {
+          window.history.replaceState(null, "", `/settings?tab=${fallback}`);
+        }
       }
     }
-    Promise.all([
-      api<Mp2RssConfig>("/v1/settings/mp2rss"),
-      api<LlmConfig>("/v1/settings/llm"),
-      api<DeliveryConfig>("/v1/settings/delivery"),
-      api<OidcConfig>("/v1/settings/oidc"),
-    ])
-      .then(([m, l, d, o]) => {
-        const nextAdminInput = (o.adminEmployeeNos ?? []).join(", ");
-        setMp2Rss(m);
-        setLlm(l);
-        setDelivery(d);
-        setOidc(o);
-        setAdminEmpInput(nextAdminInput);
-        setSaved({ mp2rss: m, llm: l, delivery: d, oidc: o, adminEmpInput: nextAdminInput });
-        setLoaded(true);
-      })
-      .catch((error: Error) => {
-        toast(error.message, "error");
-        setLoaded(true);
-      });
-  }, [toast]);
+
+    if (isAdmin) {
+      Promise.all([
+        api<Mp2RssConfig>("/v1/settings/mp2rss"),
+        api<LlmConfig>("/v1/settings/llm"),
+        api<DeliveryConfig>("/v1/settings/delivery"),
+        api<OidcConfig>("/v1/settings/oidc"),
+      ])
+        .then(([m, l, d, o]) => {
+          if (cancelled) return;
+          const nextAdminInput = (o.adminEmployeeNos ?? []).join(", ");
+          setMp2Rss(m);
+          setLlm(l);
+          setDelivery(d);
+          setOidc(o);
+          setAdminEmpInput(nextAdminInput);
+          setSaved({ mp2rss: m, llm: l, delivery: d, oidc: o, adminEmpInput: nextAdminInput });
+          setLoaded(true);
+        })
+        .catch((error: Error) => {
+          if (cancelled) return;
+          toast(error.message, "error");
+          setLoaded(true);
+        });
+    } else {
+      api<DeliveryConfig>("/v1/settings/delivery")
+        .then((d) => {
+          if (cancelled) return;
+          setDelivery(d);
+          setSaved((curr) => ({ ...curr, delivery: d }));
+          setLoaded(true);
+        })
+        .catch((error: Error) => {
+          if (cancelled) return;
+          toast(error.message, "error");
+          setLoaded(true);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [allowedSections, isAdmin, toast]);
+
+  const effectiveSection: SettingsSectionId = allowedSections.includes(activeSection)
+    ? activeSection
+    : allowedSections[0];
 
   function selectSection(next: SettingsSectionId) {
+    if (!allowedSections.includes(next)) return;
     setActiveSection(next);
     if (typeof window !== "undefined") {
       window.history.replaceState(null, "", `/settings?tab=${next}`);
@@ -178,6 +215,7 @@ export function SettingsView() {
     onSaved: (next: T) => void,
   ) {
     event.preventDefault();
+    if (!allowedSections.includes(key)) return;
     setBusy(key);
     try {
       const next = await api<T>(`/v1/settings/${key}`, {
@@ -217,6 +255,7 @@ export function SettingsView() {
   }
 
   async function testConnection(key: "mp2rss" | "llm" | "oidc", path: string, label: string) {
+    if (!isAdmin) return;
     setBusy(`test-${key}`);
     const started = performance.now();
     try {
@@ -253,14 +292,15 @@ export function SettingsView() {
     }
     return {
       mp2rss:
-        mp2rss.baseUrl !== saved.mp2rss.baseUrl ||
-        mp2rss.feedKey !== saved.mp2rss.feedKey,
+        isAdmin &&
+        (mp2rss.baseUrl !== saved.mp2rss.baseUrl || mp2rss.feedKey !== saved.mp2rss.feedKey),
       llm:
-        llm.baseUrl !== saved.llm.baseUrl ||
-        llm.apiKey !== saved.llm.apiKey ||
-        llm.model !== saved.llm.model ||
-        llm.temperature !== saved.llm.temperature ||
-        llm.maxDocuments !== saved.llm.maxDocuments,
+        isAdmin &&
+        (llm.baseUrl !== saved.llm.baseUrl ||
+          llm.apiKey !== saved.llm.apiKey ||
+          llm.model !== saved.llm.model ||
+          llm.temperature !== saved.llm.temperature ||
+          llm.maxDocuments !== saved.llm.maxDocuments),
       delivery:
         delivery.smtpHost !== saved.delivery.smtpHost ||
         delivery.smtpPort !== saved.delivery.smtpPort ||
@@ -271,10 +311,11 @@ export function SettingsView() {
         delivery.webhookUrl !== saved.delivery.webhookUrl ||
         delivery.webhookBearerToken !== saved.delivery.webhookBearerToken,
       oidc:
-        JSON.stringify(normalizeOidcCompare(oidc)) !== JSON.stringify(normalizeOidcCompare(saved.oidc)) ||
-        adminEmpInput !== saved.adminEmpInput,
+        isAdmin &&
+        (JSON.stringify(normalizeOidcCompare(oidc)) !== JSON.stringify(normalizeOidcCompare(saved.oidc)) ||
+          adminEmpInput !== saved.adminEmpInput),
     };
-  }, [adminEmpInput, delivery, llm, loaded, mp2rss, oidc, saved]);
+  }, [adminEmpInput, delivery, isAdmin, llm, loaded, mp2rss, oidc, saved]);
 
   const deliveryReady = Boolean(delivery.smtpHost || delivery.webhookUrl);
   const oidcReady = Boolean(
@@ -285,14 +326,14 @@ export function SettingsView() {
       (oidc.isPublic || oidc.hasClientSecret || oidc.clientSecret),
   );
 
-  const navItems: Array<{
+  const allNavItems: Array<{
     id: SettingsSectionId;
     label: string;
     summary: string;
     icon: React.ComponentType<{ width?: number; height?: number }>;
     statusText: string;
     tone: "emerald" | "amber" | "crimson" | "neutral";
-    dirty: boolean;
+    adminOnly?: boolean;
   }> = [
     {
       id: "mp2rss",
@@ -323,7 +364,7 @@ export function SettingsView() {
             : mp2rss.hasFeedKey
               ? "emerald"
               : "amber",
-      dirty: dirtyMap.mp2rss,
+      adminOnly: true,
     },
     {
       id: "llm",
@@ -354,7 +395,7 @@ export function SettingsView() {
             : llm.hasApiKey
               ? "emerald"
               : "amber",
-      dirty: dirtyMap.llm,
+      adminOnly: true,
     },
     {
       id: "delivery",
@@ -377,7 +418,6 @@ export function SettingsView() {
           : deliveryReady
             ? "emerald"
             : "neutral",
-      dirty: dirtyMap.delivery,
     },
     {
       id: "oidc",
@@ -408,9 +448,112 @@ export function SettingsView() {
             : oidcReady
               ? "emerald"
               : "neutral",
-      dirty: dirtyMap.oidc,
+      adminOnly: true,
     },
   ];
+
+  const visibleNavItems = allNavItems.filter((item) => !item.adminOnly || isAdmin);
+  const showModuleNav = visibleNavItems.length > 1;
+
+  const activePanel = (
+    <>
+      {effectiveSection === "mp2rss" && isAdmin && (
+        <Mp2RssSettingsSection
+          value={mp2rss}
+          onChange={setMp2Rss}
+          onSubmit={(event) =>
+            void save(event, "mp2rss", "Mp2RSS", mp2rss, (next) => {
+              setMp2Rss(next);
+              setSaved((curr) => ({ ...curr, mp2rss: next }));
+            })
+          }
+          onReset={() => {
+            setMp2Rss(saved.mp2rss);
+            toast("已还原 Mp2RSS 未保存修改");
+          }}
+          onTest={() => void testConnection("mp2rss", "/v1/settings/mp2rss/test", "Mp2RSS 测试")}
+          dirty={dirtyMap.mp2rss}
+          busy={busy}
+          showSecret={showSecrets.feedKey}
+          onToggleSecret={() => setShowSecrets((s) => ({ ...s, feedKey: !s.feedKey }))}
+          testResult={testResults.mp2rss}
+        />
+      )}
+
+      {effectiveSection === "llm" && isAdmin && (
+        <LlmSettingsSection
+          value={llm}
+          onChange={setLlm}
+          onApplyPreset={(preset) => {
+            setLlm((curr) => ({ ...curr, baseUrl: preset.baseUrl, model: preset.model }));
+            toast(`已填充 ${preset.label} 推荐地址与模型`);
+          }}
+          onSubmit={(event) =>
+            void save(event, "llm", "大语言模型", llm, (next) => {
+              setLlm(next);
+              setSaved((curr) => ({ ...curr, llm: next }));
+            })
+          }
+          onReset={() => {
+            setLlm(saved.llm);
+            toast("已还原模型未保存修改");
+          }}
+          onTest={() => void testConnection("llm", "/v1/settings/llm/test", "LLM 测试")}
+          dirty={dirtyMap.llm}
+          busy={busy}
+          showSecret={showSecrets.apiKey}
+          onToggleSecret={() => setShowSecrets((s) => ({ ...s, apiKey: !s.apiKey }))}
+          testResult={testResults.llm}
+        />
+      )}
+
+      {effectiveSection === "delivery" && (
+        <DeliverySettingsSection
+          value={delivery}
+          onChange={setDelivery}
+          onSubmit={(event) =>
+            void save(event, "delivery", "投递通道", delivery, (next) => {
+              setDelivery(next);
+              setSaved((curr) => ({ ...curr, delivery: next }));
+            })
+          }
+          onReset={() => {
+            setDelivery(saved.delivery);
+            toast("已还原投递通道未保存修改");
+          }}
+          dirty={dirtyMap.delivery}
+          busy={busy}
+          showSmtpPassword={showSecrets.smtpPassword}
+          showWebhookToken={showSecrets.webhookToken}
+          onToggleSmtpPassword={() => setShowSecrets((s) => ({ ...s, smtpPassword: !s.smtpPassword }))}
+          onToggleWebhookToken={() => setShowSecrets((s) => ({ ...s, webhookToken: !s.webhookToken }))}
+        />
+      )}
+
+      {effectiveSection === "oidc" && isAdmin && (
+        <OidcSettingsSection
+          value={oidc}
+          adminEmpInput={adminEmpInput}
+          siteOrigin={siteOrigin}
+          onChange={setOidc}
+          onChangeAdminEmpInput={setAdminEmpInput}
+          onCopy={(text, label) => void copyText(text, label)}
+          onSubmit={(event) => void saveOidc(event)}
+          onReset={() => {
+            setOidc(saved.oidc);
+            setAdminEmpInput(saved.adminEmpInput);
+            toast("已还原统一认证未保存修改");
+          }}
+          onTest={() => void testConnection("oidc", "/v1/settings/oidc/test", "wec-work OIDC 测试")}
+          dirty={dirtyMap.oidc}
+          busy={busy}
+          showSecret={showSecrets.oidcSecret}
+          onToggleSecret={() => setShowSecrets((s) => ({ ...s, oidcSecret: !s.oidcSecret }))}
+          testResult={testResults.oidc}
+        />
+      )}
+    </>
+  );
 
   return (
     <div className="container">
@@ -418,152 +561,71 @@ export function SettingsView() {
         <div>
           <h2>系统配置</h2>
           <p>
-            仅管理员可访问。所有敏感密钥在服务端经 <strong>AES-256-GCM</strong> 加密落盘，绝不以明文返回浏览器。
+            {isAdmin ? (
+              <>
+                所有敏感密钥在服务端经 <strong>AES-256-GCM</strong> 加密落盘，绝不以明文返回浏览器。
+              </>
+            ) : (
+              <>
+                当前可配置报告投递通道（SMTP 与 Webhook）；数据源、大模型与统一认证仅系统管理员可配置。所有敏感密钥经{" "}
+                <strong>AES-256-GCM</strong> 加密存储。
+              </>
+            )}
           </p>
         </div>
         <span className="badge badge-emerald" style={{ padding: "5px 12px", fontSize: 12.5 }}>
           <ShieldIcon width={14} height={14} />
-          <span>仅管理员 · AES-256-GCM</span>
+          <span>{isAdmin ? "系统管理员 · AES-256-GCM" : "AES-256-GCM 加密存储"}</span>
         </span>
       </div>
 
-      <div className="settings-workbench">
-        <nav className="settings-nav" role="tablist" aria-label="系统配置模块">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeSection === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                id={`settings-tab-${item.id}`}
-                aria-selected={active}
-                aria-controls={`settings-panel-${item.id}`}
-                className={`settings-nav-item ${active ? "active" : ""}`}
-                onClick={() => selectSection(item.id)}
-              >
-                <span className="settings-nav-icon">
-                  <Icon width={16} height={16} />
-                </span>
-                <span className="settings-nav-body">
-                  <span className="settings-nav-title-row">
-                    <strong>{item.label}</strong>
-                    <span className={`settings-nav-status tone-${item.tone}`}>
-                      <i className="settings-status-dot" />
-                      {item.statusText}
-                    </span>
+      {showModuleNav ? (
+        <div className="settings-workbench">
+          <nav className="settings-nav" role="tablist" aria-label="系统配置模块">
+            {visibleNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = effectiveSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  id={`settings-tab-${item.id}`}
+                  aria-selected={active}
+                  aria-controls={`settings-panel-${item.id}`}
+                  className={`settings-nav-item ${active ? "active" : ""}`}
+                  onClick={() => selectSection(item.id)}
+                >
+                  <span className="settings-nav-icon">
+                    <Icon width={16} height={16} />
                   </span>
-                  <small>{item.summary}</small>
-                </span>
-              </button>
-            );
-          })}
-        </nav>
+                  <span className="settings-nav-body">
+                    <span className="settings-nav-title-row">
+                      <strong>{item.label}</strong>
+                      <span className={`settings-nav-status tone-${item.tone}`}>
+                        <i className="settings-status-dot" />
+                        {item.statusText}
+                      </span>
+                    </span>
+                    <small>{item.summary}</small>
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
 
-        <div
-          className="settings-stage"
-          role="tabpanel"
-          id={`settings-panel-${activeSection}`}
-          aria-labelledby={`settings-tab-${activeSection}`}
-        >
-          {activeSection === "mp2rss" && (
-            <Mp2RssSettingsSection
-              value={mp2rss}
-              onChange={setMp2Rss}
-              onSubmit={(event) =>
-                void save(event, "mp2rss", "Mp2RSS", mp2rss, (next) => {
-                  setMp2Rss(next);
-                  setSaved((curr) => ({ ...curr, mp2rss: next }));
-                })
-              }
-              onReset={() => {
-                setMp2Rss(saved.mp2rss);
-                toast("已还原 Mp2RSS 未保存修改");
-              }}
-              onTest={() => void testConnection("mp2rss", "/v1/settings/mp2rss/test", "Mp2RSS 测试")}
-              dirty={dirtyMap.mp2rss}
-              busy={busy}
-              showSecret={showSecrets.feedKey}
-              onToggleSecret={() => setShowSecrets((s) => ({ ...s, feedKey: !s.feedKey }))}
-              testResult={testResults.mp2rss}
-            />
-          )}
-
-          {activeSection === "llm" && (
-            <LlmSettingsSection
-              value={llm}
-              onChange={setLlm}
-              onApplyPreset={(preset) => {
-                setLlm((curr) => ({ ...curr, baseUrl: preset.baseUrl, model: preset.model }));
-                toast(`已填充 ${preset.label} 推荐地址与模型`);
-              }}
-              onSubmit={(event) =>
-                void save(event, "llm", "大语言模型", llm, (next) => {
-                  setLlm(next);
-                  setSaved((curr) => ({ ...curr, llm: next }));
-                })
-              }
-              onReset={() => {
-                setLlm(saved.llm);
-                toast("已还原模型未保存修改");
-              }}
-              onTest={() => void testConnection("llm", "/v1/settings/llm/test", "LLM 测试")}
-              dirty={dirtyMap.llm}
-              busy={busy}
-              showSecret={showSecrets.apiKey}
-              onToggleSecret={() => setShowSecrets((s) => ({ ...s, apiKey: !s.apiKey }))}
-              testResult={testResults.llm}
-            />
-          )}
-
-          {activeSection === "delivery" && (
-            <DeliverySettingsSection
-              value={delivery}
-              onChange={setDelivery}
-              onSubmit={(event) =>
-                void save(event, "delivery", "投递通道", delivery, (next) => {
-                  setDelivery(next);
-                  setSaved((curr) => ({ ...curr, delivery: next }));
-                })
-              }
-              onReset={() => {
-                setDelivery(saved.delivery);
-                toast("已还原投递通道未保存修改");
-              }}
-              dirty={dirtyMap.delivery}
-              busy={busy}
-              showSmtpPassword={showSecrets.smtpPassword}
-              showWebhookToken={showSecrets.webhookToken}
-              onToggleSmtpPassword={() => setShowSecrets((s) => ({ ...s, smtpPassword: !s.smtpPassword }))}
-              onToggleWebhookToken={() => setShowSecrets((s) => ({ ...s, webhookToken: !s.webhookToken }))}
-            />
-          )}
-
-          {activeSection === "oidc" && (
-            <OidcSettingsSection
-              value={oidc}
-              adminEmpInput={adminEmpInput}
-              siteOrigin={siteOrigin}
-              onChange={setOidc}
-              onChangeAdminEmpInput={setAdminEmpInput}
-              onCopy={(text, label) => void copyText(text, label)}
-              onSubmit={(event) => void saveOidc(event)}
-              onReset={() => {
-                setOidc(saved.oidc);
-                setAdminEmpInput(saved.adminEmpInput);
-                toast("已还原统一认证未保存修改");
-              }}
-              onTest={() => void testConnection("oidc", "/v1/settings/oidc/test", "wec-work OIDC 测试")}
-              dirty={dirtyMap.oidc}
-              busy={busy}
-              showSecret={showSecrets.oidcSecret}
-              onToggleSecret={() => setShowSecrets((s) => ({ ...s, oidcSecret: !s.oidcSecret }))}
-              testResult={testResults.oidc}
-            />
-          )}
+          <div
+            className="settings-stage"
+            role="tabpanel"
+            id={`settings-panel-${effectiveSection}`}
+            aria-labelledby={`settings-tab-${effectiveSection}`}
+          >
+            {activePanel}
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="settings-stage">{activePanel}</div>
+      )}
     </div>
   );
 }

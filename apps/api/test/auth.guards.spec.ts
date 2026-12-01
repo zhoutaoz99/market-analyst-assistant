@@ -5,8 +5,12 @@ import { SESSION_COOKIE_NAME } from "../src/auth/auth.crypto";
 import { IS_PUBLIC_KEY, ROLES_KEY } from "../src/auth/auth.decorators";
 import { RolesGuard, SessionAuthGuard } from "../src/auth/auth.guards";
 import { AuthService } from "../src/auth/auth.service";
+import { OidcSettingsController } from "../src/auth/oidc-settings.controller";
 import { UsersService } from "../src/auth/users.service";
 import { PostgresService } from "../src/data/postgres.service";
+import { ProvidersController } from "../src/providers/providers.controller";
+import { ReportsController } from "../src/reports/reports.controller";
+import { SettingsController } from "../src/settings/settings.controller";
 
 function createHttpContext(req: Record<string, unknown>): ExecutionContext {
   return {
@@ -65,6 +69,52 @@ describe("SessionAuthGuard, RolesGuard & UsersService RBAC", () => {
         createHttpContext({ auth: { user: { id: "usr_member", role: "user" } } }),
       ),
     ).toThrow(ForbiddenException);
+  });
+
+  it("allows regular users to access delivery settings while restricting other settings to admins", () => {
+    const reflector = new Reflector();
+    const rolesGuard = new RolesGuard(reflector);
+
+    const checkAccess = (
+      controllerClass: Function,
+      methodName: string,
+      role: "admin" | "user",
+    ) => {
+      const handler = controllerClass.prototype[methodName];
+      expect(handler).toBeDefined();
+      const ctx = {
+        getHandler: () => handler,
+        getClass: () => controllerClass,
+        switchToHttp: () => ({
+          getRequest: () => ({ auth: { user: { id: `usr_${role}`, role } } }),
+        }),
+      } as unknown as ExecutionContext;
+      return rolesGuard.canActivate(ctx);
+    };
+
+    // Delivery settings: both regular user and admin can read & update
+    expect(checkAccess(SettingsController, "getDelivery", "user")).toBe(true);
+    expect(checkAccess(SettingsController, "updateDelivery", "user")).toBe(true);
+    expect(checkAccess(SettingsController, "getDelivery", "admin")).toBe(true);
+    expect(checkAccess(SettingsController, "updateDelivery", "admin")).toBe(true);
+
+    // Other settings & connectivity tests: admin only
+    const adminOnlyRoutes: Array<[Function, string]> = [
+      [SettingsController, "getMp2Rss"],
+      [SettingsController, "updateMp2Rss"],
+      [SettingsController, "getLlm"],
+      [SettingsController, "updateLlm"],
+      [OidcSettingsController, "getOidc"],
+      [OidcSettingsController, "updateOidc"],
+      [OidcSettingsController, "testOidc"],
+      [ProvidersController, "testSettings"],
+      [ReportsController, "testLlm"],
+    ];
+
+    for (const [cls, method] of adminOnlyRoutes) {
+      expect(checkAccess(cls, method, "admin")).toBe(true);
+      expect(() => checkAccess(cls, method, "user")).toThrow(ForbiddenException);
+    }
   });
 
   it("prevents demoting or disabling the last active admin and revokes sessions on disable", async () => {

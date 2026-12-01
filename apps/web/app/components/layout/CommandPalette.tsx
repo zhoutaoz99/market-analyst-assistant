@@ -87,10 +87,14 @@ export function CommandPalette({
       },
       ...ALL_NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin).map((item) => {
         const Icon = item.icon;
+        const subtitle =
+          item.id === "settings" && !isAdmin
+            ? "配置报告邮件（SMTP）与群机器人 Webhook 投递通道"
+            : item.subtitle;
         return {
           id: `nav-${item.id}`,
           section: "页面跳转",
-          label: `${item.label} — ${item.subtitle}`,
+          label: `${item.label} — ${subtitle}`,
           tag: "页面",
           icon: <Icon />,
           run: () => navigate(item.id),

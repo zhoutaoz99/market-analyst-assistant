@@ -49,13 +49,11 @@ export class SettingsController {
     return this.settings.publicView("mp2rss", next);
   }
 
-  @Roles("admin")
   @Get("settings/delivery")
   async getDelivery() {
     return this.settings.publicView("delivery", await this.settings.get("delivery"));
   }
 
-  @Roles("admin")
   @Put("settings/delivery")
   async updateDelivery(@Body() dto: UpdateDeliverySettingsDto) {
     const current = await this.settings.get("delivery");

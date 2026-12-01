@@ -383,7 +383,7 @@ export default function LoginPage() {
 
         <div className="auth-foot">
           <span>私有化部署 · 受角色权限保护</span>
-          <span>仅管理员可修改系统配置</span>
+          <span>核心系统配置仅管理员可修改</span>
         </div>
       </div>
     </div>

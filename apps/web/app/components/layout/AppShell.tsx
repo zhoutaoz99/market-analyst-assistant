@@ -388,7 +388,7 @@ export function AppShell() {
     );
   }
 
-  const isAdminRestrictedView = (view === "settings" || view === "users") && !isAdmin;
+  const isAdminRestrictedView = view === "users" && !isAdmin;
 
   return (
     <AppContext.Provider value={contextValue}>
@@ -434,7 +434,7 @@ export function AppShell() {
                   </div>
                   <strong>仅管理员可访问此页面</strong>
                   <p>
-                    当前登录账号「{authState.user.displayName}」角色为普通成员，无权查看或修改系统配置与用户权限。如需调整数据源、模型、投递或 wec-work 统一认证配置，请联系系统管理员。
+                    当前登录账号「{authState.user.displayName}」角色为普通成员，无权访问用户与权限管理。如需调整平台成员、管理员角色或认证审计，请联系系统管理员。
                   </p>
                   <div className="empty-actions">
                     <button
