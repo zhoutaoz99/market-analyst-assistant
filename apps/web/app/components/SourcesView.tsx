@@ -540,12 +540,14 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                           <div style={{ minWidth: 0 }}>
                             <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                               <strong style={{ color: "var(--ink)" }}>{source.name}</strong>
-                              <span
-                                className={`badge ${isMp2Rss ? "badge-emerald" : "badge-neutral"}`}
-                                style={{ padding: "0 7px", fontSize: 11.5 }}
-                              >
-                                {isMp2Rss ? "Mp2RSS" : "手动"}
-                              </span>
+                              {!isMp2Rss && (
+                                <span
+                                  className="badge badge-neutral"
+                                  style={{ padding: "0 7px", fontSize: 11.5 }}
+                                >
+                                  手动
+                                </span>
+                              )}
                             </div>
                             {source.last_error && (
                               <small style={{ display: "block", color: "var(--amber)", fontSize: 12, marginTop: 2 }}>
@@ -597,34 +599,30 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                       </td>
 
                       <td>
-                        <button
-                          type="button"
-                          style={{ border: 0, background: "transparent", padding: 0 }}
-                          disabled={!isMp2Rss || !canWriteSources || Boolean(busy)}
-                          title={
-                            !canWriteSources
-                              ? "当前无修改订阅状态权限"
-                              : isMp2Rss
-                                ? source.enabled
-                                  ? "点击暂停自动同步"
-                                  : "点击恢复自动同步"
-                                : "手动导入来源"
-                          }
-                          onClick={() =>
-                            isMp2Rss &&
-                            canWriteSources &&
-                            void patchSource(
-                              source,
-                              { enabled: !source.enabled },
-                              source.enabled ? `已暂停「${source.name}」自动同步` : `已恢复「${source.name}」自动同步`,
-                            )
-                          }
-                        >
+                        {isMp2Rss && !source.enabled && canWriteSources ? (
+                          <button
+                            type="button"
+                            style={{ border: 0, background: "transparent", padding: 0 }}
+                            disabled={Boolean(busy)}
+                            title="点击恢复自动同步"
+                            onClick={() =>
+                              void patchSource(
+                                source,
+                                { enabled: true },
+                                `已恢复「${source.name}」自动同步`,
+                              )
+                            }
+                          >
+                            <span className={`badge badge-${meta.tone}`}>
+                              {meta.label}
+                            </span>
+                          </button>
+                        ) : (
                           <span className={`badge badge-${meta.tone}`}>
                             {meta.tone !== "neutral" && <i className="badge-dot" />}
                             {meta.label}
                           </span>
-                        </button>
+                        )}
                       </td>
 
                       <td>
