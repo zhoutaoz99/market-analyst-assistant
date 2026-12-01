@@ -691,7 +691,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                 placeholder="https://mp.weixin.qq.com/s/..."
               />
               <small className="field-hint">
-                系统将调用 Mp2RSS 识别并登记整号订阅（不抓取该示例文章）。Mp2RSS 首次订阅仅收录后续新文章，通常发文后 2–3 小时内可同步；历史文章可通过右上角「快捷导入」批量补录。
+                系统将调用 Mp2RSS 识别并登记整号订阅（不抓取该示例文章）。Mp2RSS 首次订阅仅收录后续新文章，通常发文后 2–3 小时内可同步；历史文章可前往「文章资料库」点击「批量导入文章」补录。
               </small>
             </div>
 

@@ -578,12 +578,10 @@ export function AppShell() {
           <Topbar
             view={view}
             isAdmin={isPlatformAdmin}
-            canImport={canImport}
             canConfigureSettings={canConfigureSettings}
             health={health}
             onOpenMobileNav={() => setMobileNavOpen(true)}
             onOpenCmd={() => setCmdOpen(true)}
-            onOpenImport={() => setImportOpen(true)}
             onNavigate={(next) => navigate(next)}
             onRefreshHealth={refreshShell}
           />

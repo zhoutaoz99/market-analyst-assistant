@@ -363,7 +363,7 @@ export function TimelineView({
           <strong>{sources.length ? "这个公众号还没有文章" : "还没有已管理的公众号"}</strong>
           <p>
             {sources.length
-              ? "可点击右上角「立即同步」拉取最新文章，或通过右上角「快捷导入」补录历史链接。"
+              ? "可点击右上角「立即同步」拉取最新文章，或前往「文章资料库」批量导入历史链接。"
               : "请先前往「公众号订阅」添加订阅或一键同步远端列表。"}
           </p>
           <div className="empty-actions">

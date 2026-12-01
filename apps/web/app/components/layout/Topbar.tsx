@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ViewName } from "../../lib/types";
-import { MenuIcon, PlusIcon, SearchIcon } from "../ui/Icons";
+import { MenuIcon, SearchIcon } from "../ui/Icons";
 import { ALL_NAV_ITEMS } from "./Sidebar";
 import { SystemHealthPopover } from "./SystemHealthPopover";
 import type { ShellHealthSummary } from "./AppContext";
@@ -10,23 +10,19 @@ import type { ShellHealthSummary } from "./AppContext";
 export function Topbar({
   view,
   isAdmin,
-  canImport,
   canConfigureSettings,
   health,
   onOpenMobileNav,
   onOpenCmd,
-  onOpenImport,
   onNavigate,
   onRefreshHealth,
 }: {
   view: ViewName;
   isAdmin: boolean;
-  canImport: boolean;
   canConfigureSettings: boolean;
   health: ShellHealthSummary;
   onOpenMobileNav: () => void;
   onOpenCmd: () => void;
-  onOpenImport: () => void;
   onNavigate: (view: ViewName) => void;
   onRefreshHealth: () => void;
 }) {
@@ -102,13 +98,6 @@ export function Topbar({
           <span className={hasAttention ? "health-dot-warn" : "health-dot-ok"} />
           <span className="health-pill-text">{pillText}</span>
         </button>
-
-        {canImport && (
-          <button type="button" className="btn btn-primary btn-sm topbar-import-btn" onClick={onOpenImport}>
-            <PlusIcon width={14} height={14} />
-            <span>快捷导入</span>
-          </button>
-        )}
 
         {healthOpen && (
           <SystemHealthPopover

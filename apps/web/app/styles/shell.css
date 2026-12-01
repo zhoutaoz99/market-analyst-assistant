@@ -996,13 +996,8 @@
 
   .topbar-title span,
   .cmd-trigger,
-  .health-pill-text,
-  .topbar-import-btn span {
+  .health-pill-text {
     display: none;
-  }
-
-  .topbar-import-btn {
-    padding: 0 9px;
   }
 
   .health-popover,
