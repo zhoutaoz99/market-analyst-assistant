@@ -37,6 +37,9 @@ export class DashboardService {
            (SELECT count(*)::int FROM tenant_sources ts
              JOIN source_provider_bindings b ON b.source_id = ts.source_id AND b.provider = 'mp2rss'
              WHERE ts.tenant_id = $1 AND ts.enabled) AS mp2rss_enabled_count,
+           (SELECT count(*)::int FROM tenant_sources ts
+             JOIN source_provider_bindings b ON b.source_id = ts.source_id AND b.provider = 'mcp'
+             WHERE ts.tenant_id = $1 AND ts.enabled) AS mcp_enabled_count,
            (SELECT count(*)::int FROM visible_docs) AS document_count,
            (SELECT count(*)::int FROM visible_docs WHERE first_seen_at >= now() - interval '24 hours') AS new_24h,
            (SELECT count(*)::int FROM visible_docs WHERE summary_status = 'ready') AS summary_ready_count,

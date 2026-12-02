@@ -29,6 +29,7 @@ export type TenantPermission =
   | "members:read"
   | "members:manage"
   | "settings:manage"
+  | "tokens:manage"
   | "tenant:manage";
 
 export interface PermissionDefinition {

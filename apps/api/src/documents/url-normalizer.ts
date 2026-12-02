@@ -8,6 +8,7 @@ const removableParams = [
   "sessionid",
   "subscene",
   "chksm",
+  "spm",
 ];
 
 export function canonicalizeUrl(input: string) {
@@ -21,6 +22,11 @@ export function canonicalizeUrl(input: string) {
       return url.toString();
     }
     for (const key of removableParams) url.searchParams.delete(key);
+    for (const key of Array.from(url.searchParams.keys())) {
+      if (key.toLowerCase().startsWith("utm_")) {
+        url.searchParams.delete(key);
+      }
+    }
     url.searchParams.sort();
     return url.toString();
   } catch {

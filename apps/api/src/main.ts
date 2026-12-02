@@ -1,10 +1,13 @@
 import "dotenv/config";
 import { NestFactory } from "@nestjs/core";
 import { ValidationPipe } from "@nestjs/common";
+import { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { cors: false });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { cors: false });
+  app.useBodyParser("json", { limit: "8mb" });
+  app.useBodyParser("urlencoded", { limit: "8mb", extended: true });
   app.enableCors({
     origin: (process.env.CORS_ORIGIN ?? "http://localhost:3000").split(","),
     credentials: true,

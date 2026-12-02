@@ -1,18 +1,16 @@
-import { createHash } from "node:crypto";
 import {
   ConflictException,
   Injectable,
   Logger,
   NotFoundException,
   OnApplicationBootstrap,
+  Optional,
 } from "@nestjs/common";
 import { PoolClient } from "pg";
 import { PostgresService } from "../data/postgres.service";
-import { createId } from "../common/id";
 import { errorMessage } from "../common/errors";
-import { canonicalizeUrl } from "../documents/url-normalizer";
-import { stripMarkdownImages } from "../documents/content-formats";
 import { ArticleSummaryCandidate, ArticleSummaryService } from "../documents/article-summary.service";
+import { DocumentIngestWriter } from "../documents/document-ingest-writer";
 import { Mp2RssProvider } from "../providers/mp2rss.provider";
 import { ContentProvider, ProviderDocument, ProviderError } from "../providers/provider.types";
 import { SettingsService } from "../settings/settings.service";
@@ -46,6 +44,7 @@ export class IngestionService implements OnApplicationBootstrap {
     private readonly articleSummaries: ArticleSummaryService,
     private readonly mp2rss: Mp2RssProvider,
     private readonly settings: SettingsService,
+    @Optional() private readonly ingestWriter: DocumentIngestWriter = new DocumentIngestWriter(),
   ) {}
 
   async onApplicationBootstrap() {
@@ -79,6 +78,30 @@ export class IngestionService implements OnApplicationBootstrap {
     this.syncingSourceIds.add(sourceId);
     try {
       const binding = await this.getBinding(sourceId);
+      if (binding.provider === "mcp") {
+        await this.db.query(
+          `UPDATE sources
+           SET next_poll_at = now(),
+               sync_lease_owner = CASE WHEN sync_lease_until IS NOT NULL AND sync_lease_until < now() THEN NULL ELSE sync_lease_owner END,
+               sync_lease_started_at = CASE WHEN sync_lease_until IS NOT NULL AND sync_lease_until < now() THEN NULL ELSE sync_lease_started_at END,
+               sync_lease_until = CASE WHEN sync_lease_until IS NOT NULL AND sync_lease_until < now() THEN NULL ELSE sync_lease_until END,
+               updated_at = now()
+           WHERE id = $1`,
+          [sourceId],
+        );
+        return {
+          sourceId,
+          status: "queued_for_mcp" as const,
+          message: "已标记为待采集，将在数字员工下次轮询时优先处理",
+          discovered: 0,
+          created: 0,
+          updated: 0,
+          duplicated: 0,
+          ignored: 0,
+          summarized: 0,
+          summary_failed: 0,
+        };
+      }
       const provider = this.providerFor(binding.provider);
       await this.db.query(
         `UPDATE source_provider_bindings SET status='syncing', last_error=NULL,
@@ -212,7 +235,9 @@ export class IngestionService implements OnApplicationBootstrap {
       [sourceId],
     );
     if (!result.rowCount) throw new NotFoundException("公众号或可用 ProviderBinding 不存在");
-    this.providerFor(result.rows[0].provider);
+    if (result.rows[0].provider !== "mcp") {
+      this.providerFor(result.rows[0].provider);
+    }
     return result.rows[0];
   }
 
@@ -221,146 +246,8 @@ export class IngestionService implements OnApplicationBootstrap {
     throw new NotFoundException(`Provider ${name} 尚未实现`);
   }
 
-  private async ingestOne(client: PoolClient, binding: SourceBinding, item: ProviderDocument) {
-    const canonicalUrl = canonicalizeUrl(item.url);
-    const title = item.title.replace(/\s+/g, " ").trim();
-    const contentHtml = item.contentHtml?.trim() || "";
-    const contentMarkdown = stripMarkdownImages(item.contentMarkdown?.trim() || "");
-    const contentHash = `sha256:${createHash("sha256")
-      .update(`${title}\n${contentHtml}\n${contentMarkdown}`).digest("hex")}`;
-    const targetSourceId = binding.source_id;
-    const author = item.author?.trim() || binding.source_name;
-    const metadata = JSON.stringify({
-      original_author: item.author ?? null,
-      ...(item.metadata ?? {}),
-    });
-
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [canonicalUrl]);
-    const tombstone = await client.query(
-      "SELECT 1 FROM document_tombstones WHERE canonical_url=$1",
-      [canonicalUrl],
-    );
-    if (tombstone.rowCount) return { outcome: "ignored" as const };
-    const existing = await client.query<{
-      id: string;
-      content_hash: string | null;
-      content_version: number;
-      summary_status: string;
-      summary_content_version: number | null;
-    }>(
-      `SELECT id, content_hash, content_version, summary_status, summary_content_version
-       FROM documents WHERE canonical_url=$1 AND owner_tenant_id IS NULL FOR UPDATE`,
-      [canonicalUrl],
-    );
-    let documentId: string;
-    let outcome: "created" | "updated" | "duplicated";
-    let contentVersion: number;
-    if (!existing.rowCount) {
-      documentId = createId("doc");
-      contentVersion = 1;
-      await client.query(
-        `INSERT INTO documents(
-           id, source_id, document_type, platform, title, author, canonical_url,
-           published_at, content_html, content_markdown, content_hash, content_version,
-           language, status, metadata
-         ) VALUES($1,$2,'article',$3,$4,$5,$6,$7,$8,$9,$10,1,'zh-CN',$11,$12::jsonb)`,
-        [
-          documentId,
-          targetSourceId,
-          binding.platform,
-          title,
-          author,
-          canonicalUrl,
-          item.publishedAt ?? null,
-          contentHtml,
-          contentMarkdown,
-          contentHash,
-          contentHtml || contentMarkdown ? "ready" : "partial",
-          metadata,
-        ],
-      );
-      outcome = "created";
-    } else {
-      documentId = existing.rows[0].id;
-      contentVersion = existing.rows[0].content_version;
-      if (existing.rows[0].content_hash !== contentHash) {
-        contentVersion += 1;
-        await client.query(
-          `UPDATE documents SET source_id=$2, title=$3, author=$4, published_at=COALESCE($5,published_at),
-             content_html=$6, content_markdown=$7, content_hash=$8, content_version=$9,
-             status=$10, metadata=metadata || $11::jsonb,
-             summary=NULL, summary_status='pending', summary_model=NULL,
-             summary_generated_at=NULL, summary_content_version=NULL, summary_error=NULL,
-             ingested_at=now(), updated_at=now() WHERE id=$1`,
-          [
-            documentId,
-            targetSourceId,
-            title,
-            author,
-            item.publishedAt ?? null,
-            contentHtml,
-            contentMarkdown,
-            contentHash,
-            contentVersion,
-            contentHtml || contentMarkdown ? "ready" : "partial",
-            metadata,
-          ],
-        );
-        outcome = "updated";
-      } else {
-        await client.query(
-          "UPDATE documents SET source_id=$2, updated_at=now() WHERE id=$1 AND source_id<>$2",
-          [documentId, targetSourceId],
-        );
-        outcome = "duplicated";
-      }
-    }
-
-    const rawJson = JSON.stringify(item.raw);
-    const rawHash = `sha256:${createHash("sha256").update(rawJson).digest("hex")}`;
-    await client.query(
-      `INSERT INTO provider_receipts(
-         id, document_id, binding_id, provider, provider_item_id, raw_payload_hash, raw_payload_json
-       ) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)
-       ON CONFLICT(binding_id, provider_item_id) DO UPDATE SET
-         document_id=EXCLUDED.document_id, fetched_at=now(),
-         raw_payload_hash=EXCLUDED.raw_payload_hash, raw_payload_json=EXCLUDED.raw_payload_json`,
-      [createId("rcpt"), documentId, binding.binding_id, binding.provider,
-        item.providerItemId || canonicalUrl, rawHash, rawJson],
-    );
-
-    if (outcome !== "duplicated") {
-      const eventId = createId("evt");
-      const eventType = outcome === "created" ? "document.created" : "document.updated";
-      await client.query(
-        `INSERT INTO outbox_events(id,event_type,aggregate_id,payload)
-         VALUES($1,$2,$3,$4::jsonb)`,
-        [eventId, eventType, documentId, JSON.stringify({
-          event_id: eventId,
-          event_type: eventType,
-          document_id: documentId,
-          source_id: targetSourceId,
-          content_version: contentVersion,
-          occurred_at: new Date().toISOString(),
-        })],
-      );
-    }
-    const needsSummary = Boolean(contentMarkdown) && (
-      outcome !== "duplicated"
-      || existing.rows[0]?.summary_status !== "ready"
-      || existing.rows[0]?.summary_content_version !== contentVersion
-    );
-    return {
-      outcome,
-      ...(needsSummary ? {
-        summaryCandidate: {
-          documentId,
-          contentVersion,
-          title,
-          contentMarkdown,
-        },
-      } : {}),
-    };
+  private ingestOne(client: PoolClient, binding: SourceBinding, item: ProviderDocument) {
+    return this.ingestWriter.ingestOne(client, binding, item, { ownerTenantId: null });
   }
 }
 

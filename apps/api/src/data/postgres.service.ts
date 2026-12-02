@@ -564,6 +564,62 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         WHERE s.active_tenant_id IS NULL;
       END
       $mt_migration$;
+
+      -- ================= MCP SERVICE TOKENS, LEASES & AUDIT =================
+      CREATE TABLE IF NOT EXISTS service_tokens (
+        id VARCHAR(40) PRIMARY KEY,
+        tenant_id VARCHAR(40) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        token_prefix VARCHAR(24) NOT NULL,
+        token_hash VARCHAR(64) NOT NULL UNIQUE,
+        scopes JSONB NOT NULL DEFAULT '[]'::jsonb,
+        expires_at TIMESTAMPTZ,
+        last_used_at TIMESTAMPTZ,
+        revoked_at TIMESTAMPTZ,
+        created_by_user_id VARCHAR(40) REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS ix_service_tokens_tenant
+        ON service_tokens(tenant_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS ix_service_tokens_active
+        ON service_tokens(tenant_id) WHERE revoked_at IS NULL;
+
+      ALTER TABLE sources ADD COLUMN IF NOT EXISTS sync_lease_owner TEXT;
+      ALTER TABLE sources ADD COLUMN IF NOT EXISTS sync_lease_started_at TIMESTAMPTZ;
+      ALTER TABLE sources ADD COLUMN IF NOT EXISTS sync_lease_until TIMESTAMPTZ;
+      CREATE INDEX IF NOT EXISTS ix_sources_sync_lease
+        ON sources(sync_lease_until) WHERE sync_lease_until IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS tenant_document_tombstones (
+        tenant_id VARCHAR(40) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        canonical_url TEXT NOT NULL,
+        source_id VARCHAR(40) NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        deleted_document_id VARCHAR(40) NOT NULL,
+        deleted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (tenant_id, canonical_url)
+      );
+      CREATE INDEX IF NOT EXISTS ix_tenant_document_tombstones_source
+        ON tenant_document_tombstones(source_id);
+
+      CREATE TABLE IF NOT EXISTS mcp_call_logs (
+        id VARCHAR(40) PRIMARY KEY,
+        token_id VARCHAR(40) REFERENCES service_tokens(id) ON DELETE SET NULL,
+        tenant_id VARCHAR(40) NOT NULL,
+        tool_name VARCHAR(64) NOT NULL,
+        source_id VARCHAR(40),
+        status VARCHAR(16) NOT NULL,
+        error_code VARCHAR(64),
+        duration_ms INTEGER NOT NULL,
+        request_id TEXT,
+        detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS ix_mcp_call_logs_tenant
+        ON mcp_call_logs(tenant_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS ix_mcp_call_logs_token
+        ON mcp_call_logs(token_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS ix_mcp_call_logs_created
+        ON mcp_call_logs(created_at);
     `);
     this.logger.log("PostgreSQL schema is ready");
   }

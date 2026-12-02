@@ -11,8 +11,10 @@ import { OidcSettingsController } from "../src/auth/oidc-settings.controller";
 import { UsersController } from "../src/auth/users.controller";
 import { DocumentsController } from "../src/documents/documents.controller";
 import { IngestionController } from "../src/ingestion/ingestion.controller";
+import { McpController } from "../src/mcp/mcp.controller";
 import { ProvidersController } from "../src/providers/providers.controller";
 import { ReportsController } from "../src/reports/reports.controller";
+import { ServiceTokensController } from "../src/service-tokens/service-tokens.controller";
 import { SettingsController } from "../src/settings/settings.controller";
 import { SourcesController } from "../src/sources/sources.controller";
 import { InvitationsController } from "../src/tenants/invitations.controller";
@@ -126,6 +128,8 @@ describe("TenantContextGuard, PermissionsGuard & Controller Permission Matrix", 
     expect(run(ReportsController, "list", viewerCtx)).toBe(true);
 
     expect(() => run(SourcesController, "createMp2RssSource", viewerCtx)).toThrow(ForbiddenException);
+    expect(() => run(SourcesController, "createWebSource", viewerCtx)).toThrow(ForbiddenException);
+    expect(() => run(ServiceTokensController, "create", viewerCtx)).toThrow(ForbiddenException);
     expect(() => run(IngestionController, "sync", viewerCtx)).toThrow(ForbiddenException);
     expect(() => run(DocumentsController, "importWechatArticle", viewerCtx)).toThrow(ForbiddenException);
     expect(() => run(DocumentsController, "delete", viewerCtx)).toThrow(ForbiddenException);
@@ -143,18 +147,22 @@ describe("TenantContextGuard, PermissionsGuard & Controller Permission Matrix", 
     expect(run(ReportsController, "send", customViewerCtx)).toBe(true);
     expect(() => run(ReportsController, "generate", customViewerCtx)).toThrow(ForbiddenException);
 
-    // Editor can write sources/docs/reports/agent, but cannot manage members or delivery settings
+    // Editor can write sources/docs/reports/agent, but cannot manage members, delivery settings, or service tokens
     const editorCtx = makeTenantCtx("editor");
     expect(run(SourcesController, "createMp2RssSource", editorCtx)).toBe(true);
+    expect(run(SourcesController, "createWebSource", editorCtx)).toBe(true);
     expect(run(DocumentsController, "importWechatArticle", editorCtx)).toBe(true);
     expect(run(AgentController, "stream", editorCtx)).toBe(true);
     expect(() => run(TenantsController, "listMembers", editorCtx)).toThrow(ForbiddenException);
     expect(() => run(SettingsController, "updateDelivery", editorCtx)).toThrow(ForbiddenException);
+    expect(() => run(ServiceTokensController, "create", editorCtx)).toThrow(ForbiddenException);
 
-    // Admin can manage members & tenant delivery settings, but CANNOT transfer or delete tenant
+    // Admin can manage members, service tokens & tenant delivery settings, but CANNOT transfer or delete tenant
     const adminCtx = makeTenantCtx("admin");
     expect(run(TenantsController, "addMember", adminCtx)).toBe(true);
     expect(run(SettingsController, "updateDelivery", adminCtx)).toBe(true);
+    expect(run(ServiceTokensController, "create", adminCtx)).toBe(true);
+    expect(run(ServiceTokensController, "revoke", adminCtx)).toBe(true);
     expect(() => run(TenantsController, "transfer", adminCtx)).toThrow(ForbiddenException);
     expect(() => run(TenantsController, "deleteCurrent", adminCtx)).toThrow(ForbiddenException);
 
@@ -209,5 +217,11 @@ describe("TenantContextGuard, PermissionsGuard & Controller Permission Matrix", 
         TenantsController,
       ]),
     ).toBeFalsy();
+    expect(
+      reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+        McpController.prototype.handlePost,
+        McpController,
+      ]),
+    ).toBe(true);
   });
 });

@@ -16,6 +16,7 @@ import { ProviderError } from "../providers/provider.types";
 import {
   CreateGroupDto,
   CreateMp2RssSourceDto,
+  CreateWebSourceDto,
   SyncMp2RssSubscriptionsDto,
   UpdateGroupDto,
   UpdateSourceDto,
@@ -75,6 +76,16 @@ export class SourcesController {
     } catch (error) {
       throw mapProviderHttpError(error);
     }
+  }
+
+  @RequirePermissions("sources:write")
+  @Post("sources/web")
+  createWebSource(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Body() dto: CreateWebSourceDto,
+  ) {
+    return this.sources.createWebSource(tenantId, dto, actor?.id);
   }
 
   @RequirePermissions("sources:write")

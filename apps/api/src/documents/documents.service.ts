@@ -450,8 +450,9 @@ export class DocumentsService {
         title: string;
         canonical_url: string;
         owner_tenant_id: string | null;
+        platform?: string | null;
       }>(
-        `SELECT d.id, d.source_id, d.title, d.canonical_url, d.owner_tenant_id
+        `SELECT d.id, d.source_id, d.title, d.canonical_url, d.owner_tenant_id, d.platform
          FROM documents d
          LEFT JOIN tenant_sources ts ON ts.tenant_id = $1 AND ts.source_id = d.source_id
          WHERE d.id = $2
@@ -467,9 +468,20 @@ export class DocumentsService {
 
       const doc = visible.rows[0];
       if (doc.owner_tenant_id === tenantId) {
-        // Tenant-owned manually imported document: delete physically
+        // Tenant-owned document: delete physically; record tenant tombstone for MCP web_site sources
         await client.query("DELETE FROM outbox_events WHERE aggregate_id = $1", [id]);
         await client.query("DELETE FROM documents WHERE id = $1 AND owner_tenant_id = $2", [id, tenantId]);
+        if (doc.platform === "web_site") {
+          await client.query(
+            `INSERT INTO tenant_document_tombstones(tenant_id, canonical_url, source_id, deleted_document_id)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (tenant_id, canonical_url) DO UPDATE SET
+               source_id = EXCLUDED.source_id,
+               deleted_document_id = EXCLUDED.deleted_document_id,
+               deleted_at = now()`,
+            [tenantId, doc.canonical_url, doc.source_id, id],
+          );
+        }
         return { deleted: true, id, title: doc.title, mode: "deleted" as const };
       }
 

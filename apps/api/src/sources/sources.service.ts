@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import { PoolClient } from "pg";
 import { createId } from "../common/id";
+import { buildWebSourceCanonicalKey, validatePublicWebUrl } from "../common/web-domain";
 import { PostgresService } from "../data/postgres.service";
 import { Mp2RssProvider, Mp2RssSubscription } from "../providers/mp2rss.provider";
 import { DEFAULT_MP2RSS_POLL_INTERVAL_SEC, SettingsService } from "../settings/settings.service";
@@ -8,6 +9,7 @@ import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
 import {
   CreateGroupDto,
   CreateMp2RssSourceDto,
+  CreateWebSourceDto,
   SyncMp2RssSubscriptionsDto,
   UpdateGroupDto,
   UpdateSourceDto,
@@ -87,6 +89,7 @@ export class SourcesService {
               s.poll_interval_sec,
               s.next_poll_at,
               s.last_document_at,
+              s.sync_lease_until,
               ts.created_at,
               ts.updated_at,
               g.name AS group_name,
@@ -95,6 +98,9 @@ export class SourcesService {
               b.provider,
               b.provider_source_id,
               b.provider_config->>'mp_avatar_url' AS avatar_url,
+              b.provider_config->>'site_url' AS site_url,
+              b.provider_config->>'profile_status' AS profile_status,
+              b.provider_config->>'skill' AS skill,
               COALESCE(b.status, 'manual') AS provider_status,
               b.last_success_at,
               b.last_error_at,
@@ -179,6 +185,106 @@ export class SourcesService {
     } catch (error) {
       if ((error as { code?: string }).code === "23505") {
         throw new ConflictException("该公众号已订阅");
+      }
+      throw error;
+    }
+  }
+
+  async createWebSource(
+    tenantId: string,
+    dto: CreateWebSourceDto,
+    actorUserId?: string,
+  ) {
+    if (dto.groupId) {
+      await this.assertGroupBelongsToTenant(tenantId, dto.groupId);
+    }
+    const validated = validatePublicWebUrl(dto.siteUrl);
+    if (!validated) {
+      throw new BadRequestException("请输入有效的公网网站 URL（仅支持 http/https 且禁止私网/IP/localhost）");
+    }
+
+    const canonicalKey = buildWebSourceCanonicalKey(
+      tenantId,
+      validated.hostname,
+      validated.normalizedPath,
+    );
+    const displayName = dto.name?.trim() || validated.hostname;
+    const pollIntervalSec = Math.min(Math.max(Math.trunc(dto.pollIntervalSec ?? 1800), 300), 86_400);
+    const priority = dto.priority ?? 100;
+    const allowedHosts = Array.from(new Set([validated.hostname, validated.registrableDomain]));
+    const initialProfile = {
+      site_url: validated.normalizedEntryUrl,
+      site_name: displayName,
+      allowed_hosts: allowedHosts,
+      encoding: "utf-8",
+      strategy: ["rss", "list", "daily_archive"],
+      channels: [],
+      detail: {},
+      profile_version: 1,
+      profile_status: "pending",
+      skill: null,
+      skill_version: null,
+      skill_origin: null,
+    };
+
+    try {
+      return await this.db.transaction(async (client) => {
+        const existing = await client.query<{ id: string }>(
+          "SELECT id FROM sources WHERE canonical_key = $1 FOR UPDATE",
+          [canonicalKey],
+        );
+        if (existing.rowCount) {
+          throw new ConflictException(`网站来源「${validated.normalizedEntryUrl}」已在当前工作空间登记`);
+        }
+
+        const sourceId = createId("src");
+        const bindingId = createId("bnd");
+        const insertedSource = await client.query<Record<string, unknown>>(
+          `INSERT INTO sources(
+             id, platform, name, canonical_key, enabled, priority, poll_interval_sec, next_poll_at
+           ) VALUES($1, 'web_site', $2, $3, TRUE, $4, $5, now())
+           RETURNING *`,
+          [sourceId, displayName, canonicalKey, priority, pollIntervalSec],
+        );
+        await client.query(
+          `INSERT INTO source_provider_bindings(
+             id, source_id, provider, provider_source_id, priority, enabled, status, provider_config
+           ) VALUES($1, $2, 'mcp', $3, 100, TRUE, 'active', $4::jsonb)`,
+          [bindingId, sourceId, canonicalKey, JSON.stringify(initialProfile)],
+        );
+        await client.query(
+          `INSERT INTO ingestion_cursors(binding_id, cursor_type, cursor_value)
+           VALUES($1, 'published_at', '{}'::jsonb)
+           ON CONFLICT(binding_id) DO NOTHING`,
+          [bindingId],
+        );
+        const linkRes = await client.query<Record<string, unknown>>(
+          `INSERT INTO tenant_sources(id, tenant_id, source_id, group_id, enabled, priority, created_by_user_id)
+           VALUES($1, $2, $3, $4, TRUE, $5, $6)
+           RETURNING *`,
+          [createId("tsrc"), tenantId, sourceId, dto.groupId || null, priority, actorUserId ?? null],
+        );
+        const link = linkRes.rows[0] ?? {};
+
+        return {
+          ...insertedSource.rows[0],
+          group_id: link.group_id ?? null,
+          enabled: link.enabled ?? true,
+          priority: link.priority ?? priority,
+          binding_id: bindingId,
+          provider: "mcp",
+          provider_source_id: canonicalKey,
+          provider_status: "active",
+          site_url: validated.normalizedEntryUrl,
+          profile_status: "pending",
+          skill: null,
+          provider_config: initialProfile,
+          action: "created" as const,
+        };
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") {
+        throw new ConflictException(`网站来源「${validated.normalizedEntryUrl}」已在当前工作空间登记`);
       }
       throw error;
     }

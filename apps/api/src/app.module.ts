@@ -10,8 +10,10 @@ import { DataModule } from "./data/data.module";
 import { DocumentsModule } from "./documents/documents.module";
 import { HealthController } from "./health.controller";
 import { IngestionModule } from "./ingestion/ingestion.module";
+import { McpModule } from "./mcp/mcp.module";
 import { ProvidersModule } from "./providers/providers.module";
 import { ReportsModule } from "./reports/reports.module";
+import { ServiceTokensModule } from "./service-tokens/service-tokens.module";
 import { SettingsModule } from "./settings/settings.module";
 import { SourcesModule } from "./sources/sources.module";
 import { PermissionsGuard, TenantContextGuard } from "./tenants/tenants.guards";
@@ -25,10 +27,12 @@ import { TenantsModule } from "./tenants/tenants.module";
     SettingsModule,
     TenantsModule,
     AuthModule,
+    ServiceTokensModule,
     ProvidersModule,
     SourcesModule,
     DocumentsModule,
     IngestionModule,
+    McpModule,
     DashboardModule,
     ReportsModule,
     AgentModule,

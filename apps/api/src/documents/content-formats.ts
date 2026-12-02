@@ -2,6 +2,36 @@ import * as cheerio from "cheerio";
 import TurndownService = require("turndown");
 import { gfm } from "turndown-plugin-gfm";
 
+export function sanitizeArticleHtml(html: string) {
+  if (!html.trim()) return "";
+  const $ = cheerio.load(`<div id="__sanitize_root">${html}</div>`);
+  const root = $("#__sanitize_root");
+  root.find("script, style, iframe, object, embed, form, noscript").remove();
+  root.find("*").each((_index, element) => {
+    const node = $(element);
+    const attribs = element.attribs ?? {};
+    for (const [attr, rawValue] of Object.entries(attribs)) {
+      const lower = attr.toLowerCase();
+      if (
+        lower.startsWith("on")
+        || lower === "srcdoc"
+        || lower === "formaction"
+        || lower === "contenteditable"
+      ) {
+        node.removeAttr(attr);
+        continue;
+      }
+      if (lower === "href" || lower === "src") {
+        const trimmed = String(rawValue ?? "").trim();
+        if (/^(?:javascript|vbscript|data):/i.test(trimmed)) {
+          node.removeAttr(attr);
+        }
+      }
+    }
+  });
+  return root.html()?.trim() ?? "";
+}
+
 export function htmlToMarkdownWithoutImages(html: string) {
   if (!html.trim()) return "";
   const $ = cheerio.load(`<div id="__markdown_root">${html}</div>`);
