@@ -38,16 +38,14 @@ function formatExpiryDate(value: string | null): string {
 function buildOctopConnectorJson(endpoint: string, bearerToken: string) {
   return JSON.stringify(
     {
-      servers: {
-        "market-analyst": {
-          transport: "streamable_http",
-          url: endpoint,
-          headers: {
-            Authorization: `Bearer ${bearerToken}`,
-          },
-          display_name: "市场情报数据源",
-          enabled: true,
+      "market-analyst": {
+        transport: "streamable_http",
+        url: endpoint,
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
         },
+        display_name: "市场情报数据源",
+        enabled: true,
       },
     },
     null,
@@ -447,7 +445,7 @@ export function ServiceTokensSettingsSection({
           <div>
             <h4>Octop 数字员工接入参考</h4>
             <p>
-              在 Octop 通过 <code>PUT /api/connectors/custom-mcp</code> 登记无状态 Streamable HTTP 连接，并将 9 个核心 MCP 工具设为自动允许。
+              在 Octop / wec-work「连接器 → 自定义 MCP → JSON 模式」直接粘贴下方配置（若直接调用 <code>PUT /api/connectors/custom-mcp</code> 接口，请再外包一层 <code>{"{\"servers\": ...}"}</code>），并将 9 个核心 MCP 工具设为自动允许。
             </p>
           </div>
           <button
