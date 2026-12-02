@@ -13,9 +13,9 @@
 | `market-analyst-collector-template.zip` | 可直接导入 wec-work / Octop 的标准员工模板包（`octop.employee-template` v1） | 控制台「导入员工模板」直接上传（可用 `python3 scripts/pack-employee-template.py` 重新打包） |
 | `manifest.json` | 模板元数据（欢迎语、快捷提示、任务示例、图标与归档目录） | 打包进模板 ZIP 根目录（导入后写入 `.octop/manifest.json`） |
 | `AGENTS.md` | 岗位身份、职责、交付标准、边界 | 员工工作区根目录 |
-| `SOP.md` | 每轮怎么干、异常怎么处理、报告格式 | 员工工作区根目录 |
-| `POLICY.md` | 授权与合规红线 | 员工工作区根目录 |
-| `knowledge/mcp-tools-reference.md` | MCP 9+2 工具与导入后配置速查 | 员工工作区 `knowledge/` |
+| `SOP.md` | 每轮怎么干、向 `site-collector` 派工与验收、异常怎么处理、报告格式 | 员工工作区根目录 |
+| `POLICY.md` | 授权、派工隔离与合规红线 | 员工工作区根目录 |
+| `agents/site-collector.md` | 站点抓取专员角色卡（按来源并行抓取与清洗，隔离网页 HTML 上下文） | 员工工作区 `agents/`（导入后自动编译为可用角色） |
 | `agent.config.json` | Agent 创建参数、MCP 连接、排班、工具审批参考 | 按 §4 逐步应用（不打入模板 ZIP） |
 | `skills/foodmate/SKILL.md` | 食品伙伴网站点技能 | 员工工作区 `skills/foodmate/`（导入后自动注册启用） |
 

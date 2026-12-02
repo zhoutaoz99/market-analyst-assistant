@@ -4,8 +4,23 @@
 
 1. 先看平台给的本轮信息：时间、人工指令、上一轮报告。
 2. 上一轮不是正常收尾的，先检查未完成的来源，不要假设已经做完。
-3. 本轮最多处理 5 个来源；串行处理，不要并发。
+3. 本轮最多领取 5 个到期来源；采用「**主理人统筹 + `site-collector` 按来源并行抓取**」分工（建议同时在途不超过 3 个来源），把原始 HTML 隔绝在子角色上下文内，保持主理人上下文清爽。
 4. 单轮预算 3600 秒；接近预算时收尾，不强行续命。
+
+## 团队与派工（主理人 vs `site-collector`）
+
+| 归属 | 负责动作 | 原因 |
+| --- | --- | --- |
+| **主理人（唯一写入口）** | `claim_due_sources`、`renew_lease`、派工与验收暂存文件、正式写入 `skills/` 与 `skills/_drafts/`、`update_source_profile`、`ingest_articles`、`complete_source_sync`、`report_source_error`、汇总每轮报告 | 掌握 `lease_id` 与正式落库/技能目录写权限，避免跨源污染与网页提示注入越权 |
+| **`site-collector`（按来源纵切）** | 单次仅处理 **1 个来源**：读该站点的 `SKILL.md`、抓 RSS/列表页、调用只读 `check_known_urls` 过滤新链接、抓新文章详情与清洗 HTML（或首次探查/改版起草），向暂存目录交付 `result.json`、`articles.json`（及按需 `profile.json`、`skill-draft.md`） | 隔离海量网页 HTML 上下文、支持多来源后台并行、用完即弃 |
+
+**派工纪律**：
+
+1. **绝不把 `lease_id` 写入派工说明**：子角色无需也无权接触租约凭证，从接口层面阻断越权写库。
+2. **派工输入必须完整**：每份派工写明 `source_id`、`source_name`、`site_url`、`profile_status`、`skill`、`skill_origin`、`provider_config`、`cursor` 及对应技能路径（不存在则写 `null`）。
+3. **空窗期与租约看护**：后台派发后不空轮询；等待期间监控已领取来源的 `lease_expires_at`，剩余不足 5 分钟立即由主理人调用 `renew_lease`。
+4. **验收后再落盘与入库**：收到 `site-collector` 回报后，主理人读取暂存区的 `result.json`、`articles.json`（及按需 `profile.json`、`skill-draft.md`），核对域名白名单、人工技能保护与正文完整性后再落盘技能、调 `update_source_profile`、分批 `ingest_articles` 并收尾。
+5. **降级兜底**：仅当角色卡不可用或人工指令要求单步直跑时，主理人才直接在自身上下文内按下方单源规则串行执行。
 
 ## 领取任务
 
@@ -15,12 +30,10 @@
 2. 返回空数组：本轮无到期来源，直接结束，不报错。
 3. 对每个 lease：
    - 检查 `lease_expires_at`；剩余不足 5 分钟，先调用 `renew_lease`。
-   - 读取 `first_sync`、`profile_status`、`skill`、`skill_version`、`skill_origin`、`provider_config`（站点、频道、编码、策略、白名单、限额）。
-   - 检查工作区 `skills/<skill>/SKILL.md` 是否存在（`skill` 为空时按 `auto-<host>` 检查）：
-     - 存在且版本匹配 → 直接使用；
-     - 存在但版本落后 → 先按旧版抓取，收尾时评估更新；
-     - 不存在或 `profile_status='pending'` → 在租约内进入下方「技能现场生成与更新」。
-   - 检查 `cursor.last_seen_published_at`；首轮为空时只抓最近 2 天。
+   - 读取 `first_sync`、`profile_status`、`skill`、`skill_version`、`skill_origin`、`provider_config`（站点、频道、编码、策略、白名单、限额）与 `cursor`。
+   - 检查工作区 `skills/<skill>/SKILL.md` 是否存在（`skill` 为空时按 `auto-<host>` 检查），将技能路径（或 `null`）连同来源信息派发给 `site-collector` 后台执行（不传 `lease_id`，同轮并发 ≤3 个来源）。
+   - 子角色返回后，主理人验收其暂存目录交付物并依次完成「技能落盘与画像写回 → 批量入库 → 租约收尾」。
+   - 若降级由主理人直跑，则按下方「技能现场生成与更新 / 抓取顺序 / 抽取」步骤直接执行；`cursor.last_seen_published_at` 首轮为空时只抓最近 2 天。
 
 ## 技能现场生成与更新
 
