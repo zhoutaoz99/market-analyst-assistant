@@ -572,6 +572,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         name TEXT NOT NULL,
         token_prefix VARCHAR(24) NOT NULL,
         token_hash VARCHAR(64) NOT NULL UNIQUE,
+        token_ciphertext TEXT,
         scopes JSONB NOT NULL DEFAULT '[]'::jsonb,
         expires_at TIMESTAMPTZ,
         last_used_at TIMESTAMPTZ,
@@ -579,6 +580,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         created_by_user_id VARCHAR(40) REFERENCES users(id) ON DELETE SET NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
+      ALTER TABLE service_tokens ADD COLUMN IF NOT EXISTS token_ciphertext TEXT;
       CREATE INDEX IF NOT EXISTS ix_service_tokens_tenant
         ON service_tokens(tenant_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS ix_service_tokens_active

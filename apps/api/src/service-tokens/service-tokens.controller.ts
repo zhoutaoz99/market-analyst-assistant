@@ -53,6 +53,16 @@ export class ServiceTokensController {
     return this.tokens.rotate(tenantId, id, actor?.id, extractRequestMeta(req));
   }
 
+  @Post(":id/reveal")
+  reveal(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Req() req: RequestWithAuth,
+    @Param("id") id: string,
+  ) {
+    return this.tokens.reveal(tenantId, id, actor?.id, extractRequestMeta(req));
+  }
+
   @Get(":id/usage")
   usage(
     @CurrentTenantId() tenantId: string,

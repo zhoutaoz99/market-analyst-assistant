@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, NotFoundException } from "@nestjs/common";
 import { AuthAuditService } from "../src/auth/auth.audit.service";
+import { sealAuthSecret, unsealAuthSecret } from "../src/auth/auth.crypto";
 import { PostgresService } from "../src/data/postgres.service";
 import {
   hashServiceToken,
@@ -14,7 +15,7 @@ function makeAudit() {
 }
 
 describe("ServiceTokensService", () => {
-  it("creates a token with mcp_ prefix, stores only SHA-256 hash, and audits creation", async () => {
+  it("creates a token with mcp_ prefix, stores SHA-256 hash + AES-256-GCM ciphertext, and audits creation", async () => {
     const clientQuery = jest.fn(async (sql: string, params?: unknown[]) => {
       if (sql.includes("SELECT count(*)::int")) return { rowCount: 1, rows: [{ count: 2 }] };
       if (sql.includes("INSERT INTO service_tokens")) {
@@ -26,10 +27,10 @@ describe("ServiceTokensService", () => {
             name: params?.[2],
             token_prefix: params?.[3],
             scopes: ["sources:read", "sync:claim"],
-            expires_at: params?.[6],
+            expires_at: params?.[7],
             last_used_at: null,
             revoked_at: null,
-            created_by_user_id: params?.[7],
+            created_by_user_id: params?.[8],
             created_at: new Date("2026-12-02T10:00:00Z"),
           }],
         };
@@ -57,9 +58,13 @@ describe("ServiceTokensService", () => {
 
     const insertCall = clientQuery.mock.calls.find(([sql]) => String(sql).includes("INSERT INTO service_tokens"));
     const storedHash = String(insertCall?.[1]?.[4] ?? "");
+    const storedCiphertext = String(insertCall?.[1]?.[5] ?? "");
     expect(storedHash).toMatch(/^[a-f0-9]{64}$/);
     expect(storedHash).toBe(hashServiceToken(created.token));
     expect(storedHash).not.toBe(created.token);
+    expect(storedCiphertext).toBeTruthy();
+    expect(storedCiphertext).not.toBe(created.token);
+    expect(unsealAuthSecret(storedCiphertext)).toBe(created.token);
 
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
       eventType: "service_token.created",
@@ -167,7 +172,7 @@ describe("ServiceTokensService", () => {
     });
   });
 
-  it("revokes token idempotently and rejects cross-tenant revoke with 404", async () => {
+  it("hard-deletes token cleanly and rejects cross-tenant delete with 404", async () => {
     const db = {
       query: jest.fn()
         .mockResolvedValueOnce({ rowCount: 0, rows: [] })
@@ -175,17 +180,124 @@ describe("ServiceTokensService", () => {
           rowCount: 1,
           rows: [{ id: "stk_1", name: "t1", token_prefix: "mcp_12345678", revoked_at: null }],
         })
-        .mockResolvedValueOnce({ rowCount: 1, rows: [{ revoked_at: new Date("2026-12-02T10:00:00Z") }] }),
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] }),
     } as unknown as PostgresService;
     const audit = makeAudit();
     const service = new ServiceTokensService(db, audit);
 
     await expect(service.revoke("tnt_other", "stk_1")).rejects.toBeInstanceOf(NotFoundException);
     const revoked = await service.revoke(TENANT_A, "stk_1", "usr_1");
+    expect(revoked.deleted).toBe(true);
     expect(revoked.revoked).toBe(true);
+    expect(db.query).toHaveBeenCalledWith(
+      expect.stringContaining("DELETE FROM service_tokens"),
+      ["stk_1", TENANT_A],
+    );
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
       eventType: "service_token.revoked",
       tenantId: TENANT_A,
     }));
+  });
+
+  it("reveals active encrypted token with audit, computes can_copy in list, and blocks revoked/expired/legacy/cross-tenant", async () => {
+    const rawToken = `mcp_${"B".repeat(43)}`;
+    const sealed = sealAuthSecret(rawToken);
+    const db = {
+      query: jest.fn()
+        .mockResolvedValueOnce({
+          rowCount: 2,
+          rows: [
+            {
+              id: "stk_copyable",
+              tenant_id: TENANT_A,
+              name: "active-token",
+              token_prefix: rawToken.slice(0, 12),
+              has_ciphertext: true,
+              scopes: ["sources:read"],
+              expires_at: new Date(Date.now() + 86_400_000),
+              last_used_at: null,
+              revoked_at: null,
+              created_by_user_id: "usr_1",
+              created_at: new Date("2026-12-02T10:00:00Z"),
+            },
+            {
+              id: "stk_legacy",
+              tenant_id: TENANT_A,
+              name: "legacy-token",
+              token_prefix: "mcp_legacy12",
+              has_ciphertext: false,
+              scopes: ["sources:read"],
+              expires_at: new Date(Date.now() + 86_400_000),
+              last_used_at: null,
+              revoked_at: null,
+              created_by_user_id: "usr_1",
+              created_at: new Date("2026-12-01T10:00:00Z"),
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{
+            id: "stk_copyable",
+            name: "active-token",
+            token_prefix: rawToken.slice(0, 12),
+            token_ciphertext: sealed,
+            expires_at: new Date(Date.now() + 86_400_000),
+            revoked_at: null,
+          }],
+        })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] })
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{
+            id: "stk_revoked",
+            name: "revoked-token",
+            token_prefix: "mcp_revoked1",
+            token_ciphertext: null,
+            expires_at: null,
+            revoked_at: new Date("2026-12-02T00:00:00Z"),
+          }],
+        })
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{
+            id: "stk_expired",
+            name: "expired-token",
+            token_prefix: "mcp_expired1",
+            token_ciphertext: sealed,
+            expires_at: new Date(Date.now() - 1000),
+            revoked_at: null,
+          }],
+        })
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{
+            id: "stk_legacy",
+            name: "legacy-token",
+            token_prefix: "mcp_legacy12",
+            token_ciphertext: null,
+            expires_at: new Date(Date.now() + 86_400_000),
+            revoked_at: null,
+          }],
+        }),
+    } as unknown as PostgresService;
+    const audit = makeAudit();
+    const service = new ServiceTokensService(db, audit);
+
+    const listed = await service.list(TENANT_A);
+    expect(listed.items[0].can_copy).toBe(true);
+    expect(listed.items[1].can_copy).toBe(false);
+
+    const revealed = await service.reveal(TENANT_A, "stk_copyable", "usr_1");
+    expect(revealed.token).toBe(rawToken);
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: "service_token.revealed",
+      tenantId: TENANT_A,
+    }));
+
+    await expect(service.reveal("tnt_other", "stk_copyable")).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.reveal(TENANT_A, "stk_revoked")).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.reveal(TENANT_A, "stk_expired")).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.reveal(TENANT_A, "stk_legacy")).rejects.toBeInstanceOf(ConflictException);
   });
 });

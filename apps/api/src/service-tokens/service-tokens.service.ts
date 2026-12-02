@@ -7,6 +7,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { AuthAuditService } from "../auth/auth.audit.service";
+import { sealAuthSecret, unsealAuthSecret } from "../auth/auth.crypto";
 import { RequestMeta } from "../auth/auth.types";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
@@ -15,6 +16,7 @@ import {
   AuthenticateServiceTokenResult,
   CreateServiceTokenResponse,
   isValidServiceTokenScope,
+  RevealServiceTokenResponse,
   ServiceTokenPublicView,
   ServiceTokenScope,
 } from "./service-tokens.types";
@@ -30,6 +32,7 @@ interface ServiceTokenRow {
   tenant_id: string;
   name: string;
   token_prefix: string;
+  has_ciphertext?: boolean;
   scopes: unknown;
   expires_at: Date | string | null;
   last_used_at: Date | string | null;
@@ -90,6 +93,7 @@ function toPublicView(row: ServiceTokenRow): ServiceTokenPublicView {
     last_used_at: toIso(row.last_used_at),
     revoked_at: revokedAt,
     status,
+    can_copy: status === "active" && Boolean(row.has_ciphertext),
     created_by_user_id: row.created_by_user_id,
     created_at: toIso(row.created_at) ?? new Date().toISOString(),
   };
@@ -106,7 +110,9 @@ export class ServiceTokensService {
 
   async list(tenantId: string): Promise<{ items: ServiceTokenPublicView[] }> {
     const result = await this.db.query<ServiceTokenRow>(
-      `SELECT id, tenant_id, name, token_prefix, scopes, expires_at, last_used_at,
+      `SELECT id, tenant_id, name, token_prefix,
+              (token_ciphertext IS NOT NULL) AS has_ciphertext,
+              scopes, expires_at, last_used_at,
               revoked_at, created_by_user_id, created_at
        FROM service_tokens
        WHERE tenant_id = $1
@@ -147,8 +153,8 @@ export class ServiceTokensService {
 
       const inserted = await client.query<ServiceTokenRow>(
         `INSERT INTO service_tokens(
-           id, tenant_id, name, token_prefix, token_hash, scopes, expires_at, created_by_user_id
-         ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+           id, tenant_id, name, token_prefix, token_hash, token_ciphertext, scopes, expires_at, created_by_user_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)
          RETURNING id, tenant_id, name, token_prefix, scopes, expires_at, last_used_at,
                    revoked_at, created_by_user_id, created_at`,
         [
@@ -157,6 +163,7 @@ export class ServiceTokensService {
           name,
           material.prefix,
           material.hash,
+          sealAuthSecret(material.raw),
           JSON.stringify(scopes),
           expiresAt,
           actorUserId ?? null,
@@ -215,31 +222,31 @@ export class ServiceTokensService {
       });
     }
     const prev = existing.rows[0];
-    const updated = await this.db.query<{ revoked_at: Date | string }>(
-      `UPDATE service_tokens
-       SET revoked_at = COALESCE(revoked_at, now())
-       WHERE id = $1 AND tenant_id = $2
-       RETURNING revoked_at`,
+    await this.db.query(
+      `DELETE FROM service_tokens
+       WHERE id = $1 AND tenant_id = $2`,
       [id, tenantId],
     );
-    if (!prev.revoked_at) {
-      await this.audit.record({
-        eventType: "service_token.revoked",
-        tenantId,
-        actorUserId: actorUserId ?? null,
-        meta,
-        detail: {
-          id,
-          name: prev.name,
-          prefix: prev.token_prefix,
-          reason,
-        },
-      });
-    }
+    const deletedAt = new Date().toISOString();
+    await this.audit.record({
+      eventType: "service_token.revoked",
+      tenantId,
+      actorUserId: actorUserId ?? null,
+      meta,
+      detail: {
+        id,
+        name: prev.name,
+        prefix: prev.token_prefix,
+        reason,
+        hard_deleted: true,
+      },
+    });
     return {
+      deleted: true,
       revoked: true,
       id,
-      revoked_at: toIso(updated.rows[0]?.revoked_at),
+      deleted_at: deletedAt,
+      revoked_at: deletedAt,
     };
   }
 
@@ -277,13 +284,14 @@ export class ServiceTokensService {
       }
       const scopes = normalizeStoredScopes(oldRow.scopes);
       await client.query(
-        `UPDATE service_tokens SET revoked_at = now() WHERE id = $1 AND tenant_id = $2`,
+        `DELETE FROM service_tokens
+         WHERE id = $1 AND tenant_id = $2`,
         [id, tenantId],
       );
       const inserted = await client.query<ServiceTokenRow>(
         `INSERT INTO service_tokens(
-           id, tenant_id, name, token_prefix, token_hash, scopes, expires_at, created_by_user_id
-         ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+           id, tenant_id, name, token_prefix, token_hash, token_ciphertext, scopes, expires_at, created_by_user_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)
          RETURNING id, tenant_id, name, token_prefix, scopes, expires_at, last_used_at,
                    revoked_at, created_by_user_id, created_at`,
         [
@@ -292,6 +300,7 @@ export class ServiceTokensService {
           oldRow.name,
           material.prefix,
           material.hash,
+          sealAuthSecret(material.raw),
           JSON.stringify(scopes),
           expiresAt,
           actorUserId ?? null,
@@ -333,6 +342,83 @@ export class ServiceTokensService {
       expires_at: toIso(created.expires_at),
       created_at: toIso(created.created_at) ?? new Date().toISOString(),
       rotated_from_id: prev.id,
+    };
+  }
+
+  async reveal(
+    tenantId: string,
+    id: string,
+    actorUserId?: string,
+    meta?: RequestMeta,
+  ): Promise<RevealServiceTokenResponse> {
+    const existing = await this.db.query<{
+      id: string;
+      name: string;
+      token_prefix: string;
+      token_ciphertext: string | null;
+      expires_at: Date | string | null;
+      revoked_at: Date | string | null;
+    }>(
+      `SELECT id, name, token_prefix, token_ciphertext, expires_at, revoked_at
+       FROM service_tokens
+       WHERE id = $1 AND tenant_id = $2`,
+      [id, tenantId],
+    );
+    if (!existing.rowCount) {
+      throw new NotFoundException({
+        code: "TOKEN_NOT_FOUND",
+        message: "服务令牌不存在或不属于当前工作空间",
+      });
+    }
+    const row = existing.rows[0];
+    if (row.revoked_at) {
+      throw new BadRequestException({
+        code: "TOKEN_REVOKED",
+        message: "已吊销的服务令牌无法复制",
+      });
+    }
+    const expiresAt = toIso(row.expires_at);
+    if (expiresAt && Date.parse(expiresAt) <= Date.now()) {
+      throw new BadRequestException({
+        code: "TOKEN_EXPIRED",
+        message: "已过期的服务令牌无法复制，请重新创建或轮换",
+      });
+    }
+    if (!row.token_ciphertext) {
+      throw new ConflictException({
+        code: "TOKEN_SECRET_UNAVAILABLE",
+        message: "该令牌未保存可复制的加密副本，请使用「轮换」生成新令牌",
+      });
+    }
+
+    let rawToken: string;
+    try {
+      rawToken = unsealAuthSecret(row.token_ciphertext);
+    } catch {
+      throw new ConflictException({
+        code: "TOKEN_DECRYPT_FAILED",
+        message: "服务令牌加密副本无法解密（可能因加密密钥变更），请使用「轮换」重新生成",
+      });
+    }
+
+    await this.audit.record({
+      eventType: "service_token.revealed",
+      tenantId,
+      actorUserId: actorUserId ?? null,
+      meta,
+      detail: {
+        id: row.id,
+        name: row.name,
+        prefix: row.token_prefix,
+      },
+    });
+
+    return {
+      id: row.id,
+      name: row.name,
+      token: rawToken,
+      token_prefix: row.token_prefix,
+      expires_at: expiresAt,
     };
   }
 

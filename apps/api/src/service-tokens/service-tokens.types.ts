@@ -32,6 +32,7 @@ export interface ServiceTokenPublicView {
   last_used_at: string | null;
   revoked_at: string | null;
   status: "active" | "expired" | "revoked";
+  can_copy: boolean;
   created_by_user_id: string | null;
   created_at: string;
 }
@@ -45,6 +46,14 @@ export interface CreateServiceTokenResponse {
   expires_at: string | null;
   created_at: string;
   rotated_from_id?: string;
+}
+
+export interface RevealServiceTokenResponse {
+  id: string;
+  name: string;
+  token: string;
+  token_prefix: string;
+  expires_at: string | null;
 }
 
 export type TokenAuthFailureReason =
