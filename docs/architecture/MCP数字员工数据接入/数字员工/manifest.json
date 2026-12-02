@@ -1,0 +1,105 @@
+{
+  "format": "octop.employee-template",
+  "version": 1,
+  "archive_root": "archive",
+  "include_artifacts": false,
+  "id": "market-analyst-collector",
+  "label": {
+    "zh": "站点采集员",
+    "en": "Web Source Collector"
+  },
+  "description": {
+    "zh": "持续采集市场情报系统已登记网站的最新资讯，自动探查并沉淀站点技能，经前置查重后通过 MCP 幂等入库。",
+    "en": "Continuously collects latest articles from registered websites, synthesizes declarative site skills, deduplicates candidate URLs, and ingests idempotently via MCP."
+  },
+  "welcome_message": {
+    "zh": "你好，我是市场情报系统的「站点采集员」。为我绑定 market-analyst MCP 连接并开启 9 个核心工具自动审批后，即可按排班自动采集到期网站来源，或随时让我试跑与排查站点。",
+    "en": "Hi, I'm the Web Source Collector for Market Analyst. Connect me to the market-analyst MCP server and auto-approve the 9 core tools to collect due website sources on schedule or run targeted diagnostics."
+  },
+  "icon_name": "globe",
+  "color": "#0f6e5d",
+  "icon_url": "/experts/avatars/news-trend.svg",
+  "prompt_files": [
+    "AGENTS.md",
+    "SOP.md",
+    "POLICY.md"
+  ],
+  "quick_prompts": [
+    {
+      "title": {
+        "zh": "立即采集到期网站",
+        "en": "Collect due websites now"
+      },
+      "description": {
+        "zh": "领取最多 5 个到期来源，按 SOP 执行增量采集与入库",
+        "en": "Claim up to 5 due sources and run incremental collection per SOP"
+      },
+      "prompt": {
+        "zh": "请按 SOP.md 立即执行一轮网站采集：先调用 claim_due_sources(limit=5, lease_seconds=900) 领取到期来源，先查重再抓新文章详情，通过 ingest_articles 批量入库并完成收尾报告。",
+        "en": "Run one collection round per SOP.md: call claim_due_sources(limit=5, lease_seconds=900), deduplicate candidate URLs with check_known_urls before fetching details, ingest via ingest_articles, and output the round report."
+      },
+      "color": "#e7f4f0",
+      "icon_name": "globe"
+    },
+    {
+      "title": {
+        "zh": "单源试跑验收",
+        "en": "Single-source dry run"
+      },
+      "description": {
+        "zh": "仅领取 1 个到期来源，验证 MCP 连通与站点技能",
+        "en": "Claim 1 due source to verify MCP connectivity and site skill"
+      },
+      "prompt": {
+        "zh": "请执行单源试跑：调用 claim_due_sources(limit=1, lease_seconds=900)，若该来源尚无站点画像或技能则先现场探查并写回 update_source_profile，再完成查重、详情抽取、入库与收尾汇报。",
+        "en": "Run a single-source verification with claim_due_sources(limit=1, lease_seconds=900). If profile/skill is pending, probe and save via update_source_profile first, then deduplicate, fetch, ingest, and report."
+      },
+      "color": "#eef3fa",
+      "icon_name": "activity"
+    },
+    {
+      "title": {
+        "zh": "盘点已登记来源",
+        "en": "Audit registered sources"
+      },
+      "description": {
+        "zh": "查看本工作空间全部网站来源的画像状态、技能与报错",
+        "en": "Inspect profile status, skills, and recent errors of all workspace web sources"
+      },
+      "prompt": {
+        "zh": "请调用 list_sources({ \"enabled\": true, \"limit\": 100 }) 盘点当前工作空间所有已登记的网站来源，按「正常 / 待探查 / 最近报错」分类汇总，并指出需要人工关注的站点。",
+        "en": "Call list_sources({ \"enabled\": true, \"limit\": 100 }) to inventory all registered web sources in this workspace, grouped by healthy / pending / errored, and highlight any needing attention."
+      },
+      "color": "#fef5e5",
+      "icon_name": "search"
+    },
+    {
+      "title": {
+        "zh": "排查站点改版与异常",
+        "en": "Diagnose failures & redesigns"
+      },
+      "description": {
+        "zh": "检查最近失败来源，必要时在草稿区生成新版技能",
+        "en": "Inspect errored sources and draft updated selectors when layouts changed"
+      },
+      "prompt": {
+        "zh": "请检查最近报错或解析失败的网站来源：读取其来源配置与现有技能，判断属于站点改版、限流还是反爬拦截；若确认改版，请按 POLICY.md 在 skills/_drafts/ 生成验证后的新版本草稿并说明变更点。",
+        "en": "Inspect recently failed web sources using their config and current skills to diagnose redesign vs rate-limiting vs blocking. If redesigned, draft updated selectors under skills/_drafts/ per POLICY.md."
+      },
+      "color": "#f3effa",
+      "icon_name": "wrench"
+    }
+  ],
+  "task_examples": {
+    "zh": [
+      "每 30 分钟按 SOP.md 领取最多 5 个到期网站来源执行增量采集入库，活跃时段 07:00–23:00",
+      "每天「08:30」盘点当前工作空间网站来源健康状态，汇总待探查站点与连续报错来源",
+      "每 1 小时优先检查食品伙伴网（foodmate）预警与国内资讯频道的新增文章并入库"
+    ],
+    "en": [
+      "Every 30 minutes (07:00–23:00), claim up to 5 due web sources per SOP.md and ingest new articles",
+      "Every day at 08:30, audit workspace web source health and summarize pending or failing sites",
+      "Every hour, prioritize checking Foodmate warning and domestic news channels for new articles"
+    ]
+  }
+}
