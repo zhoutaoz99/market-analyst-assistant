@@ -52,7 +52,7 @@ Octop 的数字员工会把 `AGENTS.md`、`SOP.md`、`POLICY.md` 作为常驻岗
 
 | 触发 | 说明 | 注意 |
 | --- | --- | --- |
-| `scheduled`（排班） | 建议每 20 分钟一次 | 员工已有活跃 run 时，Octop 会静默跳过本轮 |
+| `scheduled`（排班） | 建议每 30 分钟一次 | 员工已有活跃 run 时，Octop 会静默跳过本轮；与默认 `poll_interval_sec=1800` 对齐以减少空转 |
 | `manual` | 人工点「运行」 | 活跃 run 存在时返回 `409 EMPLOYEE_RUN_ACTIVE` |
 | `instruction` | 人工补充指令 | 指令会注入后续每个 run 的 brief |
 
@@ -178,7 +178,7 @@ curl -X PUT http://<octop>/api/agents/<agent_id>/employee/settings \
     "schedule": {
       "enabled": true,
       "mode": "fixed_interval",
-      "every_seconds": 1200,
+      "every_seconds": 1800,
       "jitter_seconds": 120,
       "active_hours": { "start": "07:00", "end": "23:00" },
       "pending_backoff_seconds": 7200
@@ -196,14 +196,14 @@ curl -X PUT http://<octop>/api/agents/<agent_id>/employee/runtime \
 
 ### 步骤 6：设置工具审批
 
-Octop 的 MCP 工具审批按 Agent 配置。定时 run 必须在无人值守下完成，因此把 `agent.config.json` 的 `tool_approvals.auto_approve` 中的工具设为自动允许：
+Octop 的 MCP 工具审批按 Agent 配置。定时 run 必须在无人值守下完成，因此把 `agent.config.json` 的 `tool_approvals.auto_approve` 中的 **9 个核心工具**全部设为自动允许：
 
 ```text
-list_sources, get_source, claim_due_sources, renew_lease,
-ingest_articles, complete_source_sync, report_source_error
+list_sources, get_source, update_source_profile, claim_due_sources, renew_lease,
+check_known_urls, ingest_articles, complete_source_sync, report_source_error
 ```
 
-保留人工审批会导致 `ingest_articles` 暂停，cron 自动化失效。
+保留人工审批会导致 `update_source_profile` / `ingest_articles` 暂停，cron 自动化失效。
 
 ### 步骤 7：试跑
 
@@ -216,8 +216,9 @@ curl -X POST http://<octop>/api/agents/<agent_id>/employee/runs \
 
 检查：
 
-- [ ] MCP 工具列表出现 7 个工具。
+- [ ] MCP 工具列表出现 9 个核心工具（若启用可选读工具则为 11 个）。
 - [ ] `claim_due_sources` 返回来源。
+- [ ] `check_known_urls` 过滤候选 URL 后仅抓新文章详情。
 - [ ] `ingest_articles` 返回 `created > 0`。
 - [ ] `complete_source_sync` 后 `next_poll_at` 正确。
 - [ ] 当前项目 Dashboard 能看到新文章。
@@ -229,15 +230,16 @@ curl -X POST http://<octop>/api/agents/<agent_id>/employee/runs \
 
 | 场景 | 工具 | 规则 |
 | --- | --- | --- |
-| 调研来源 | `list_sources` | 每轮领取前先调研 `sync_state`、`profile_status`、`skill` 与 lease；调研不替代租约 |
-| 读站点配置 | `get_source` | claim 返回值已含配置；仅当配置缺失或需要刷新时调用 |
+| 领任务（首步） | `claim_due_sources` | 定时 run 第一步直接调用，每轮最多一次；`limit` 不超过 5；返回空数组直接结束 |
+| 调研来源（按需） | `list_sources` | 仅用于人工排障、收到明确全量盘点指令时调用；正常定时 run 不必每轮先查，减少空转 |
+| 读站点配置 | `get_source` | claim 返回值已含配置；仅当配置缺失或遇到 `PROFILE_VERSION_CONFLICT` 刷新时调用 |
 | 写回站点画像 | `update_source_profile` | 首次同步或改版时用；必须持有 lease；带 `expected_version`；只写派生字段 |
-| 领任务 | `claim_due_sources` | 每轮最多一次；`limit` 不超过 5 |
 | 续租 | `renew_lease` | 长任务每 8 分钟一次；不要频繁调用 |
-| 入库 | `ingest_articles` | 每批 ≤20；按频道/时间分批；失败条目单独重试一次 |
+| 批量增量查重 | `check_known_urls` | 抓完 RSS/列表页后、抓详情页前必调；单批 ≤100 个 URL；只对 `new_urls` 抓详情 |
+| 入库 | `ingest_articles` | 每批 ≤20；按频道/时间分批；推荐只传 `content_html` 或 `content_markdown` 之一；失败条目单独重试一次 |
 | 完成 | `complete_source_sync` | 每个 lease 必须且只能调用一次 |
 | 报错 | `report_source_error` | 与 complete 二选一；带上准确 `kind` 与 `retry_after_sec` |
-| 查重（可选） | `search_documents` | 只在不确定是否已入库时用 |
+| 查重（可选） | `search_documents` | 只在需要按关键词人工核查时用（URL 查重一律用 `check_known_urls`） |
 
 禁止：
 
@@ -261,15 +263,20 @@ curl -X POST http://<octop>/api/agents/<agent_id>/employee/runs \
 
 ### 6.2 技能包结构
 
+每个站点使用独立目录 `skills/<skill>/`（与步骤 3、`SOP.md` 及 `agent.config.json` 保持一致）：
+
 ```text
-skills/source-collector/
-├── SKILL.md
-└── references/
-    ├── sites/foodmate.md
-    └── fixtures/
-        ├── foodmate-list.html
-        ├── foodmate-detail.html
-        └── foodmate-expected.json
+skills/
+├── foodmate/
+│   ├── SKILL.md
+│   └── references/
+│       └── fixtures/
+│           ├── list.html
+│           ├── detail.html
+│           └── expected.json
+└── _drafts/
+    └── <skill>/
+        └── SKILL.md
 ```
 
 ### 6.3 Frontmatter
@@ -503,4 +510,5 @@ metadata:
 
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
+| v0.2 | 2026-12-02 | 租户私有化来源与文档（模式 A）；新增 `check_known_urls` 前置去重；定时首步直调 `claim_due_sources` 减少空转；对齐 9 个核心工具审批与 `skills/<skill>/` 目录；补充 `foodmate` 去内链规则 |
 | v0.1 | 2026-12-02 | 初稿：AGENTS/SOP/POLICY、配置、foodmate 技能 |

@@ -35,17 +35,13 @@
         "schedule": {
           "enabled": true,
           "mode": "fixed_interval",
-          "every_seconds": 1200,
+          "every_seconds": 1800,
           "jitter_seconds": 120,
           "active_hours": {
             "start": "07:00",
             "end": "23:00"
           },
-          "pending_backoff_seconds": 7200,
-          "times": [
-            "08:00",
-            "14:00"
-          ]
+          "pending_backoff_seconds": 7200
         },
         "delegation": {
           "mode": "background",
@@ -85,6 +81,7 @@
       "update_source_profile",
       "claim_due_sources",
       "renew_lease",
+      "check_known_urls",
       "ingest_articles",
       "complete_source_sync",
       "report_source_error"

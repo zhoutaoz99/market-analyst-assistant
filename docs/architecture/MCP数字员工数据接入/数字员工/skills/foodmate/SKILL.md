@@ -30,10 +30,11 @@ metadata:
 
 ## 抓取顺序
 
-1. RSS：取 `pubDate` 晚于游标的条目；`<item>` 可能带属性，解析时用 `<item[^>]*>`。
-2. 频道列表页：第 1–2 页；条目 `li.catlist_li`。
-3. 日期归档：仅当 RSS 与列表都没有新内容时，补当天页面。
-4. 详情页：只抓列表/归档中出现的链接。
+1. RSS：解析 `https://news.foodmate.net/feed/rss.php?mid=21` 收集候选链接；`<item>` 可能带 `id` 属性，解析时用 `<item[^>]*>`。
+2. 频道列表页：按配置抓目标频道第 1–2 页；条目 `li.catlist_li`，收集候选链接。
+3. 日期归档：仅当 RSS 与列表都没有新内容时，抓当天页面 `https://news.foodmate.net/YYYY-MM-DD.html` 补充候选链接。
+4. 前置查重：调用 `check_known_urls` 过滤出未入库且非墓碑的 `new_urls`。
+5. 详情页：仅抓取 `new_urls`，避免对已入库文章重复请求。
 
 ## 列表页
 
@@ -58,7 +59,8 @@ metadata:
 
 ## 清洗规则
 
-- 移除脚本、样式、iframe、广告、推荐位、隐藏节点
+- 移除脚本、样式、iframe、广告、推荐位、隐藏节点（`.gg_adko`、`[style*='display:none']`、`.recommend`、`.related`）
+- **去标签保留文本**：正文内的自动关键词标签内链 `a.zdbq`（指向 `news.foodmate.net/tag_*.html`）须剥离 `<a>` 标签但保留链接文字，避免 Markdown 充斥无用标签链接
 - 表格保留；合并单元格不展开
 - 相对链接转绝对；图片保留在 HTML 中，Markdown 由服务端移除
 - 正文少于 80 字的页面跳过
@@ -73,8 +75,9 @@ metadata:
 
 - 列表页含阿里云 WAF 脚本 `AWSC.use("ic", ...)`；正常 GET 可解析，不要执行脚本。
 - `<item>` 标签可能带 `id` 属性，正则解析需兼容。
-- `www.foodmate.net` 是 GB2312；只抓 `news.foodmate.net` 时用 UTF-8。
-- 文章可能同时出现在多个频道；以 URL 去重。
+- `news.foodmate.net` 为 UTF-8，`www.foodmate.net` / `db.foodmate.net` 多为 GB2312；若详情页落到 `www.foodmate.net`，须按页面声明编码（GB18030）解码，勿硬按 UTF-8 解析。
+- 正文含大量 `a.zdbq` 站内自动关键词链接，需剥离链接保留纯文本，避免污染 Markdown 与 AI 摘要。
+- 文章可能同时出现在多个频道；统一通过 `check_known_urls` 与服务端 URL 去重处理。
 - 详情页可能有表格和图片，不要丢弃表格。
 
 ## 验收
@@ -82,4 +85,4 @@ metadata:
 - 列表页条目数 ≥40
 - 详情页标题非空、正文 ≥200 字
 - 时间带 `+08:00`
-- 无 `.gg_adko` 内容
+- 无 `.gg_adko` 内容，无 `news.foodmate.net/tag_` 自动内链残留

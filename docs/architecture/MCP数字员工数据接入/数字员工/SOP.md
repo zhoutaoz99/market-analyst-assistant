@@ -7,30 +7,19 @@
 3. 本轮最多处理 5 个来源；串行处理，不要并发。
 4. 单轮预算 3600 秒；接近预算时收尾，不强行续命。
 
-## 调研本轮来源
-
-领取前先做一次轻量调研，只用于排计划，不替代租约：
-
-1. 调用 `list_sources({ "enabled": true, "limit": 100 })`。
-2. 逐条看四个字段：
-   - `sync_state`：`never_synced` / `due` / `error` / `synced`。
-   - `profile_status`：`pending`（只录了 URL）或 `ready`（已写回站点画像）。
-   - `skill` / `skill_version` / `skill_origin`：服务端声明的技能名与版本。
-   - `lease`：是否已被其他员工领取。
-3. 只把 `never_synced` 或 `due` 的来源列入本轮候选；`error` 等待退避，`synced` 跳过。
-4. 检查工作区 `skills/<skill>/SKILL.md` 是否存在（`skill` 为空时按 `auto-<host>` 检查）：
-   - 存在且版本匹配 → 直接使用。
-   - 存在但版本落后 → 先按旧版抓取，收尾时评估更新。
-   - 不存在 → 标记 `need_skill`，领取后现场生成。
-5. 调研结果只用于计划；真正开工仍以 `claim_due_sources` 返回的租约为准。
-
 ## 领取任务
+
+正常定时 run **第一步直接调用 `claim_due_sources`**（不必每轮先调 `list_sources`，避免无到期源时白跑一轮思考）；仅在收到人工排查/全量盘点指令时调用 `list_sources({ "enabled": true, "limit": 100 })`：
 
 1. 调用 `claim_due_sources({ "limit": 5, "lease_seconds": 900 })`。
 2. 返回空数组：本轮无到期来源，直接结束，不报错。
 3. 对每个 lease：
    - 检查 `lease_expires_at`；剩余不足 5 分钟，先调用 `renew_lease`。
-   - 读取 `provider_config`：站点、频道、编码、策略、白名单、限额。
+   - 读取 `first_sync`、`profile_status`、`skill`、`skill_version`、`skill_origin`、`provider_config`（站点、频道、编码、策略、白名单、限额）。
+   - 检查工作区 `skills/<skill>/SKILL.md` 是否存在（`skill` 为空时按 `auto-<host>` 检查）：
+     - 存在且版本匹配 → 直接使用；
+     - 存在但版本落后 → 先按旧版抓取，收尾时评估更新；
+     - 不存在或 `profile_status='pending'` → 在租约内进入下方「技能现场生成与更新」。
    - 检查 `cursor.last_seen_published_at`；首轮为空时只抓最近 2 天。
 
 ## 技能现场生成与更新
@@ -100,17 +89,18 @@ metadata:
 
 | 优先级 | 策略 | 做法 |
 | --- | --- | --- |
-| 1 | RSS / Atom | 有 `provider_config.rss.url` 时优先；只取 `pubDate` 晚于游标的条目 |
-| 2 | 列表页 | 按 `channels[]` 抓第 1–2 页；条目选择器见站点技能 |
-| 3 | 日期归档 | RSS 与列表都没有新内容时，抓当天归档页 |
-| 4 | 详情页 | 只抓列表/归档中出现的链接，不做站内搜索 |
-| 5 | `browser_use` | 仅当前四种失败或页面依赖 JS 时使用；用完关闭页面 |
+| 1 | RSS / Atom | 有 `provider_config.rss.url` 时优先；收集候选文章 URL |
+| 2 | 列表页 | 按 `channels[]` 抓第 1–2 页；收集候选文章 URL（条目选择器见站点技能） |
+| 3 | 日期归档 | RSS 与列表都没有新内容时，抓当天归档页补充候选 URL |
+| 4 | **前置查重** | **抓详情页前先调用 `check_known_urls({ source_id, urls })`（每批 ≤100）过滤出 `new_urls`，跳过已入库与命中墓碑的链接** |
+| 5 | 详情页 | **仅抓取 `check_known_urls` 返回的 `new_urls`**，不做站内搜索 |
+| 6 | `browser_use` | 仅当 HTTP 抓取失败或页面依赖 JS 时使用；用完关闭页面 |
 
 降级规则：
 
 - RSS 返回 0 条且列表页有更新 → 以列表页为准。
-- RSS 与列表页都没有新内容 → `complete_source_sync(status="no_updates")`。
-- 列表页没有时间 → 用 URL 中的日期/ID 推断；仍无法判断则取前 20 条，交给服务端去重。
+- 候选链接经 `check_known_urls` 过滤后 `new_urls` 为空 → `complete_source_sync(status="no_updates")`，不再抓详情页。
+- 多频道同时抓取时不要仅用 `pubDate > last_seen_published_at` 截断（避免不同频道发布时间交错导致漏抓），统一取近 1–2 天候选链接交给 `check_known_urls` 去重。
 
 ## 抽取
 
@@ -119,7 +109,7 @@ metadata:
 - `url`：详情页绝对 URL；去除 `utm_*`、`spm`、`from` 等跟踪参数；不带 fragment。
 - `title`：主标题；去站点后缀、压缩空白；≤512 字符。
 - `published_at`：ISO 8601 带时区；只有日期时补 `00:00:00+08:00`。
-- `content_html` 或 `content_markdown`：至少一个非空。
+- `content_html` 或 `content_markdown`：至少一个非空。**推荐优先只提交其中一个字段**（省输出 Token 与请求体积；只传清洗后的 `content_html` 时，服务端会自动转换为 `content_markdown`）。
 
 可选字段：
 
@@ -143,12 +133,12 @@ metadata:
 
 1. 首次同步或配置变更时，先调用 `update_source_profile` 写回探查结果；再入库。
 2. 按频道/时间分批，每批 ≤20 篇。
-2. 调用 `ingest_articles({ "source_id": "...", "lease_id": "...", "articles": [...] })`。
-3. 检查返回的 `results`：
+3. 调用 `ingest_articles({ "source_id": "...", "lease_id": "...", "articles": [...] })`。
+4. 检查返回的 `results`：
    - `created` / `updated` / `duplicated`：成功，不再重试。
-   - `ignored`：命中墓碑或租户排除，不再重试。
+   - `ignored`：命中本租户墓碑，不再重试。
    - `failed`：按 `reason` 决定；`HOST_NOT_ALLOWED`、`PAYLOAD_TOO_LARGE`、`EMPTY_CONTENT` 不重试；`INTERNAL` 可重试一次。
-4. 部分失败时继续处理其他条目，最后用 `complete_source_sync(status="partial")`。
+5. 部分失败时继续处理其他条目，最后用 `complete_source_sync(status="partial")`。
 
 ## 收尾
 
