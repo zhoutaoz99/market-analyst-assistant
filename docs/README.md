@@ -11,6 +11,7 @@
 | [AGENTS.md](../AGENTS.md) | AI 协作规则与仓库级开发约束 |
 | [Mp2RSS 公众号订阅设计](./architecture/Mp2RSS公众号订阅设计.md) | Mp2RSS Open API 契约、订阅 CRUD、数据库存储约定、`mpLastArticleAt` 预检调度、流控退避与 `MP2RSS_*` 配置 |
 | [手动导入公众号文章](./architecture/手动导入公众号文章.md) | 单条/批量 URL 导入接口、`WechatArticleFetcher`（HTTP + Playwright）、HTML/SSR 解析清洗、删除墓碑与 `WECHAT_*` 配置 |
+| [MCP 数字员工数据接入](./architecture/MCP数字员工数据接入/README.md) | 数字员工通过 MCP 抓取站点、当前项目提供 Service Token/租约/幂等入库；新站点首次同步现场生成技能并写回站点画像；含服务端设计、数字员工包（AGENTS.md、SOP.md、POLICY.md、agent.config.json）与 foodmate 站点技能 |
 | [多租户与权限架构设计](./architecture/多租户与权限架构设计.md) | 多工作空间（Tenant）模型、OA 登录自动建租户、跨租户加入与切换、平台/租户两层细粒度权限矩阵与幂等迁移方案 |
 | [智能报告助手 Pi Agent 内核重构方案](./architecture/智能报告助手PiAgent内核重构方案.md) | 基于 `@earendil-works/pi-agent-core` 最小运行 Loop 内核、6 大系统工具、上下文压缩、多租户工作区、`intel` 域桥接与前端折叠过程卡片的架构设计（已实施） |
 | [Agent 容器沙箱架构设计](./architecture/Agent容器沙箱架构设计.md) | 智能报告助手 Docker / Podman 会话级容器沙箱、只读/可写挂载隔离、UDS/HTTP 双模 `intel` 域桥接、生命周期 GC 与生产部署方案 |
@@ -19,16 +20,20 @@
 
 ## 总体数据链路
 
-全系统有两条互补的公众号内容入库链路，统一规范化后沉淀在本地 PostgreSQL `documents` 表，供下游检索、摘要、时间线、报告与 Agent 消费：
+全系统有三条互补的内容入库链路，统一规范化后沉淀在本地 PostgreSQL `documents` 表，供下游检索、摘要、时间线、报告与 Agent 消费：
 
 ```text
 Mp2RSS Open API ──→ contentMarkdown ───────────────────────────────────┐
-  (自动订阅/定时预检)                                                    ▼
+  (自动订阅/定时预检)                                                    │
+                                                                        │
+手动 URL 导入 ────→ WechatArticleFetcher ──→ content_html + Markdown ──┤
+  (历史文章补录)      (HTTP 优先 + Playwright 回退)                     │
+                                                                        ▼
                                                                Normalize / Dedup
-手动 URL 导入 ────→ WechatArticleFetcher ──→ content_html + Markdown ──→ PostgreSQL
-  (历史文章补录)      (HTTP 优先 + Playwright 回退)             (sources / bindings /
-                                                                documents / tombstones /
-                                                                receipts / cursors / outbox)
+数字员工（MCP Client）──→ 站点抓取/抽取 ──→ MCP tools ──→ PostgreSQL
+  (web_fetch / browser_use)   (claim → ingest → complete)   (sources / bindings /
+                                                             documents / tombstones /
+                                                             receipts / cursors / outbox)
                                                                          │
                                                                          ▼
                                                        ArticleSummary / Timeline /
@@ -38,4 +43,5 @@ Mp2RSS Open API ──→ contentMarkdown ────────────�
 ### 核心边界
 
 - **PostgreSQL 是唯一业务记录源**：上层 `DocumentsService`、时间线、日报/周报/月报和分析 Agent 只读本地规范化文档，不直连 Mp2RSS 或微信原文页面。
-- **两条入库链路自动互通**：Mp2RSS 订阅与手动导入共享 `sources` 与 `documents` 表，按 `canonical_url` 全局去重、按公众号名称自动归并来源。
+- **三条入库链路自动互通**：Mp2RSS 订阅、手动导入与 MCP 数字员工采集共享 `sources` 与 `documents` 表，按 `canonical_url` 全局去重、按来源名称自动归并。
+- **数字员工只做执行**：网页抓取与正文抽取在 Octop 数字员工侧完成；当前项目通过 MCP 工具提供来源、租约与幂等入库能力，数字员工不直连数据库、不持有租户判断逻辑。

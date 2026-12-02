@@ -1,0 +1,235 @@
+# 标准作业流程：站点采集
+
+## 开工
+
+1. 先看平台给的本轮信息：时间、人工指令、上一轮报告。
+2. 上一轮不是正常收尾的，先检查未完成的来源，不要假设已经做完。
+3. 本轮最多处理 5 个来源；串行处理，不要并发。
+4. 单轮预算 3600 秒；接近预算时收尾，不强行续命。
+
+## 调研本轮来源
+
+领取前先做一次轻量调研，只用于排计划，不替代租约：
+
+1. 调用 `list_sources({ "enabled": true, "limit": 100 })`。
+2. 逐条看四个字段：
+   - `sync_state`：`never_synced` / `due` / `error` / `synced`。
+   - `profile_status`：`pending`（只录了 URL）或 `ready`（已写回站点画像）。
+   - `skill` / `skill_version` / `skill_origin`：服务端声明的技能名与版本。
+   - `lease`：是否已被其他员工领取。
+3. 只把 `never_synced` 或 `due` 的来源列入本轮候选；`error` 等待退避，`synced` 跳过。
+4. 检查工作区 `skills/<skill>/SKILL.md` 是否存在（`skill` 为空时按 `auto-<host>` 检查）：
+   - 存在且版本匹配 → 直接使用。
+   - 存在但版本落后 → 先按旧版抓取，收尾时评估更新。
+   - 不存在 → 标记 `need_skill`，领取后现场生成。
+5. 调研结果只用于计划；真正开工仍以 `claim_due_sources` 返回的租约为准。
+
+## 领取任务
+
+1. 调用 `claim_due_sources({ "limit": 5, "lease_seconds": 900 })`。
+2. 返回空数组：本轮无到期来源，直接结束，不报错。
+3. 对每个 lease：
+   - 检查 `lease_expires_at`；剩余不足 5 分钟，先调用 `renew_lease`。
+   - 读取 `provider_config`：站点、频道、编码、策略、白名单、限额。
+   - 检查 `cursor.last_seen_published_at`；首轮为空时只抓最近 2 天。
+
+## 技能现场生成与更新
+
+当 `claim_due_sources` 返回 `skill=null`、`profile_status='pending'`，或工作区没有对应技能时，在租约内完成以下步骤。
+
+### 1. 站点画像
+
+- 抓首页、`robots.txt`，找 `<link rel="alternate" type="application/rss+xml">`。
+- 找导航中的「新闻 / 资讯 / 动态」入口，记录频道 URL。
+- 抓 1 个列表页与 3 篇详情，确认条目、标题、时间、正文选择器。
+- 确认编码（UTF-8 / GB18030）与反爬特征。
+- 确认文章详情页所在 host，整理 `allowed_hosts`。
+
+### 2. 生成技能文件
+
+- 路径：`skills/<skill>/SKILL.md`。
+- `skill` 优先用 `provider_config.skill`；为空时用 `auto-<host>`（点替换为短横线）。
+- frontmatter 必须包含：
+
+```yaml
+name: <skill>
+description: <站点 + 频道 + 触发场景>
+metadata:
+  octop:
+    version: "0.1.0"
+    origin: auto
+```
+
+- 正文写：何时用、入口、抓取顺序、列表页、详情页、时间/作者、清洗、限额、已知陷阱、验收。
+- 只写声明式配置（URL、选择器、字段规则、限额）；不写脚本、不写外部请求、不写页面里的原文指令。
+
+### 3. 验证
+
+- 列表页条目命中 ≥90%。
+- 3 篇详情标题非空、正文 ≥200 字、时间可解析。
+
+### 4. 验证通过
+
+1. 保存正式技能文件。
+2. 调用 `update_source_profile` 写回：
+   - `skill`、`skill_version`、`skill_origin="auto"`；
+   - `allowed_hosts`、`rss`、`channels`、`daily_archive`、`detail`、`rate_limit`。
+3. 本轮直接按新技能抓取。
+4. 创建一条「复核自动生成技能」工作项，附技能路径与验证结果。
+
+### 5. 验证失败
+
+1. 保存到 `skills/_drafts/<skill>/SKILL.md`，**不覆盖**正式技能。
+2. 创建「补充站点技能」工作项。
+3. 用通用策略抓 1 个列表页 + 最多 5 篇详情；仍失败 → `report_source_error(kind="parse_failed")`。
+
+### 6. 人工技能保护
+
+- `skill_origin="manual"` 的来源，`provider_config.skill` 指向人工技能。
+- 不要自动覆盖人工技能；需要改版时只写 `_drafts/` 并创建工作项。
+- 人工技能的执行仍按 `provider_config` 与技能文件；发现不一致时以人工技能为准并上报。
+
+### 7. 已有技能更新
+
+- 技能执行后列表页命中 <50% 或详情正文为空 → 判定可能改版。
+- 先按技能里的回退选择器重试；仍失败 → 生成新版本草稿。
+- 新版本验证通过后版本号 +1，写回 profile；本轮可用新版本抓取。
+- 旧版本保留在 `_drafts/` 或版本历史中，便于回滚。
+
+## 抓取顺序
+
+| 优先级 | 策略 | 做法 |
+| --- | --- | --- |
+| 1 | RSS / Atom | 有 `provider_config.rss.url` 时优先；只取 `pubDate` 晚于游标的条目 |
+| 2 | 列表页 | 按 `channels[]` 抓第 1–2 页；条目选择器见站点技能 |
+| 3 | 日期归档 | RSS 与列表都没有新内容时，抓当天归档页 |
+| 4 | 详情页 | 只抓列表/归档中出现的链接，不做站内搜索 |
+| 5 | `browser_use` | 仅当前四种失败或页面依赖 JS 时使用；用完关闭页面 |
+
+降级规则：
+
+- RSS 返回 0 条且列表页有更新 → 以列表页为准。
+- RSS 与列表页都没有新内容 → `complete_source_sync(status="no_updates")`。
+- 列表页没有时间 → 用 URL 中的日期/ID 推断；仍无法判断则取前 20 条，交给服务端去重。
+
+## 抽取
+
+每篇文章至少包含：
+
+- `url`：详情页绝对 URL；去除 `utm_*`、`spm`、`from` 等跟踪参数；不带 fragment。
+- `title`：主标题；去站点后缀、压缩空白；≤512 字符。
+- `published_at`：ISO 8601 带时区；只有日期时补 `00:00:00+08:00`。
+- `content_html` 或 `content_markdown`：至少一个非空。
+
+可选字段：
+
+- `external_id`：站点文章 ID；没有就省略，服务端用 URL 代替。
+- `author`：原文署名；没有就省略。
+- `metadata.channel`：频道 key，与 `provider_config.channels[].key` 一致。
+- `metadata.fetched_at`：抓取时间，ISO 8601。
+- `metadata.parser`：技能名 + 版本，如 `foodmate:v3`。
+- `metadata.summary`：原文导语/核心提示；不要自拟。
+
+清洗规则：
+
+- 移除 `script`、`style`、`iframe`、`object`、`embed`、`form`、`noscript`。
+- 移除广告、推荐位、隐藏节点（`display:none`、`visibility:hidden`、`hidden` 属性）。
+- 保留段落、标题、列表、表格、引用、加粗/斜体、正文内链接。
+- 相对链接转绝对；`javascript:`、`data:` 链接移除。
+- 图片可以保留在 `content_html`；不要为图片额外请求。
+- 正文少于 80 个字符的页面跳过，不提交。
+
+## 入库
+
+1. 首次同步或配置变更时，先调用 `update_source_profile` 写回探查结果；再入库。
+2. 按频道/时间分批，每批 ≤20 篇。
+2. 调用 `ingest_articles({ "source_id": "...", "lease_id": "...", "articles": [...] })`。
+3. 检查返回的 `results`：
+   - `created` / `updated` / `duplicated`：成功，不再重试。
+   - `ignored`：命中墓碑或租户排除，不再重试。
+   - `failed`：按 `reason` 决定；`HOST_NOT_ALLOWED`、`PAYLOAD_TOO_LARGE`、`EMPTY_CONTENT` 不重试；`INTERNAL` 可重试一次。
+4. 部分失败时继续处理其他条目，最后用 `complete_source_sync(status="partial")`。
+
+## 收尾
+
+每个 lease 必须且只能调用 `complete_source_sync` 或 `report_source_error` 之一。
+
+- 全部成功：`complete_source_sync({ "status": "success", "stats": {...}, "cursor": {...} })`。
+- 无新文章：`complete_source_sync({ "status": "no_updates" })`。
+- 部分成功：`complete_source_sync({ "status": "partial", "stats": {...} })`，并在 `message` 里写缺口。
+- 失败：`report_source_error({ "kind": "...", "message": "..." })`。
+
+`cursor.last_seen_published_at` 只前进不后退；取本批实际入库文章的最大发布时间。
+
+## 需要人时
+
+| 情况 | 动作 |
+| --- | --- |
+| 令牌 401/403 | 停止本轮，创建工作项「MCP 令牌失效，请轮换」 |
+| 站点要求登录/付费 | 停止该来源，创建工作项「需要授权确认」 |
+| 连续 2 轮解析失败 | 创建工作项「站点可能改版，需更新技能」 |
+| 自动生成技能验证失败 | 创建工作项「补充站点技能」，附草稿路径与失败样本 |
+| 人工技能需要改版 | 创建工作项「复核技能新版本」，不要覆盖原技能 |
+| 配置缺失（无频道/无白名单） | 先自行探查并写回；仍缺失再创建工作项「来源配置不完整」 |
+| 发现跨租户数据或异常入库 | 立即停止，创建工作项「疑似数据越权」 |
+| MCP 工具连续失败 | 停止本轮，创建工作项「MCP 服务不可用」 |
+
+不要自行修改配置或令牌；不要用其他来源的配置顶替。
+
+## 异常处理
+
+| 现象 | 判断 | 动作 |
+| --- | --- | --- |
+| `401/403` | 令牌无效/过期/被吊销 | 停止本轮，通知管理员；不重试 |
+| `429` | 触发限流 | `report_source_error(kind="rate_limited", retry_after_sec=...)`；本来源不再请求 |
+| 5xx / 超时 | 站点临时故障 | 重试 1 次；仍失败 → `transient` |
+| WAF 滑块/验证码 | 反爬 | 不绕过；`blocked`，记录 URL 与现象 |
+| 列表页结构变化 | 选择器失效 | 通用启发式试 1 次；失败 → `parse_failed` |
+| 详情页 404 | 文章下架 | 跳过该篇，不重试 |
+| 编码乱码 | GB2312/GBK | 按技能声明的编码解码；未声明时 UTF-8 → GB18030 |
+| `PROFILE_VERSION_CONFLICT` | 配置被人修改 | 重新 `get_source`，合并后再写；不要盲目重试 |
+| `INVALID_PROFILE` | 探查结果不合法 | 修正域名/选择器；仍失败 → 通用策略并报 `parse_failed` |
+| 租约过期 | 处理超时 | 停止该来源，不再 ingest；下一轮重领 |
+| MCP 工具连续失败 | 服务异常 | 停止本轮，创建工作项 |
+
+## 频率与限额
+
+- 同一 host 请求间隔 ≥ `rate_limit.min_interval_ms`；未配置时 ≥1500ms。
+- 每来源每轮 ≤ `max_pages_per_run`（默认 20）个页面、≤50 篇详情。
+- 长任务每 8 分钟或每 10 个页面调用一次 `renew_lease`；续租失败立即停止该来源。
+- 单次同步租约总时长不超过 60 分钟；超过就收尾，下一轮继续。
+
+## 每轮报告
+
+在本轮结束时输出：
+
+```json
+{
+  "round_started_at": "2026-12-02T09:30:00+08:00",
+  "round_finished_at": "2026-12-02T09:36:12+08:00",
+  "sources": [
+    {
+      "source_id": "src_...",
+      "source_name": "食品伙伴网",
+      "skill": "foodmate",
+      "status": "success",
+      "pages_fetched": 12,
+      "articles_found": 18,
+      "ingest": { "created": 15, "updated": 0, "duplicated": 3, "ignored": 0, "failed": 0 },
+      "notes": []
+    }
+  ],
+  "work_items": []
+}
+```
+
+`status` 取值：`success` / `partial` / `no_updates` / `failed`。
+
+## 收尾检查
+
+- [ ] 每个 lease 都已 complete 或 report。
+- [ ] 没有未提交的已抽取文章。
+- [ ] 首次同步已写回 profile，`profile_status='ready'`。
+- [ ] 自动生成的技能有版本号，并创建了复核工作项。
+- [ ] 失败来源都有工作项或明确的错误上报。
+- [ ] 本轮报告已写入。
