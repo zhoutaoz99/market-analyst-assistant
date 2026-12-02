@@ -624,6 +624,12 @@ svg {
   color: #6b430e;
 }
 
+.inline-alert.info {
+  background: var(--indigo-bg, #eef2ff);
+  border: 1px solid var(--indigo-border, #c7d2fe);
+  color: var(--indigo, #3730a3);
+}
+
 .spin {
   animation: spin 0.9s linear infinite;
 }

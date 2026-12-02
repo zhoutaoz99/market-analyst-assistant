@@ -246,10 +246,15 @@ export interface Group {
 export interface Source {
   id: string;
   name: string;
+  platform?: string;
   group_id?: string | null;
   group_name?: string | null;
   group_color?: string | null;
   avatar_url?: string | null;
+  site_url?: string | null;
+  profile_status?: string | null;
+  skill?: string | null;
+  sync_lease_until?: string | null;
   enabled: boolean;
   poll_interval_sec: number;
   provider?: string;
@@ -375,6 +380,7 @@ export interface DashboardData {
     source_count: number;
     total_source_count?: number;
     mp2rss_enabled_count?: number;
+    mcp_enabled_count?: number;
     document_count: number;
     new_24h: number;
     summary_ready_count?: number;
@@ -423,6 +429,60 @@ export interface DeliveryConfig {
   webhookBearerToken: string;
   hasSmtpPassword?: boolean;
   hasWebhookBearerToken?: boolean;
+}
+
+export type ServiceTokenScope =
+  | "sources:read"
+  | "sources:profile"
+  | "sync:claim"
+  | "documents:write"
+  | "documents:read";
+
+export interface ServiceTokenItem {
+  id: string;
+  tenant_id: string;
+  name: string;
+  token_prefix: string;
+  scopes: ServiceTokenScope[];
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  status: "active" | "expired" | "revoked";
+  can_copy?: boolean;
+  created_by_user_id: string | null;
+  created_at: string;
+}
+
+export interface CreateServiceTokenResult {
+  id: string;
+  name: string;
+  token: string;
+  token_prefix: string;
+  scopes: ServiceTokenScope[];
+  expires_at: string | null;
+  created_at: string;
+  rotated_from_id?: string;
+}
+
+export interface RevealServiceTokenResult {
+  id: string;
+  name: string;
+  token: string;
+  token_prefix: string;
+  expires_at: string | null;
+}
+
+export interface ServiceTokenUsageResult {
+  token_id: string;
+  window_days: number;
+  total_calls: number;
+  by_tool_status: Array<{
+    tool_name: string;
+    status: string;
+    call_count: number;
+    avg_duration_ms: number;
+    last_called_at: string | null;
+  }>;
 }
 
 export interface AgentToolEvent {

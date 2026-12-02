@@ -1,0 +1,721 @@
+"use client";
+
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { api, relativeTime } from "../../lib/api";
+import { copyTextToClipboard } from "../../lib/markdown";
+import type {
+  CreateServiceTokenResult,
+  RevealServiceTokenResult,
+  ServiceTokenItem,
+  ServiceTokenScope,
+  ServiceTokenUsageResult,
+} from "../../lib/types";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { AlertIcon, CopyIcon, HistoryIcon, KeyIcon, PlusIcon, SyncIcon, TrashIcon } from "../ui/Icons";
+import { Modal } from "../ui/Modal";
+import { useToast } from "../ui/ToastProvider";
+
+interface RevealedTokenState {
+  id: string;
+  name: string;
+  token: string;
+  token_prefix: string;
+  expires_at: string | null;
+  rotated_from_id?: string;
+  fromReveal?: boolean;
+}
+
+function formatExpiryDate(value: string | null): string {
+  if (!value) return "永不过期";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function buildOctopConnectorJson(endpoint: string, bearerToken: string) {
+  return JSON.stringify(
+    {
+      servers: {
+        "market-analyst": {
+          transport: "streamable_http",
+          url: endpoint,
+          headers: {
+            Authorization: `Bearer ${bearerToken}`,
+          },
+          display_name: "市场情报数据源",
+          enabled: true,
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+const SCOPE_META: Array<{
+  code: ServiceTokenScope;
+  label: string;
+  desc: string;
+}> = [
+  { code: "sources:read", label: "读取来源与查重", desc: "list_sources、get_source、check_known_urls" },
+  { code: "sources:profile", label: "写回站点画像", desc: "update_source_profile（首次探查/改版写回）" },
+  { code: "sync:claim", label: "领取租约与回报", desc: "claim_due_sources、renew_lease、complete、report_error" },
+  { code: "documents:write", label: "文章批量入库", desc: "ingest_articles（写入本空间私有文档库）" },
+  { code: "documents:read", label: "检索与读正文", desc: "search_documents、get_document（可选只读）" },
+];
+
+const SCOPE_PRESETS: Array<{ label: string; scopes: ServiceTokenScope[] }> = [
+  {
+    label: "数字员工采集（推荐）",
+    scopes: ["sources:read", "sources:profile", "sync:claim", "documents:write"],
+  },
+  {
+    label: "只读巡检",
+    scopes: ["sources:read", "documents:read"],
+  },
+  {
+    label: "人工补录",
+    scopes: ["documents:write"],
+  },
+];
+
+const EXPIRY_OPTIONS = [
+  { value: 30, label: "30 天" },
+  { value: 90, label: "90 天（推荐）" },
+  { value: 180, label: "180 天" },
+  { value: 365, label: "365 天" },
+];
+
+const SCOPE_LABEL_MAP = new Map<ServiceTokenScope, string>(
+  SCOPE_META.map((item) => [item.code, item.label]),
+);
+
+const AUTO_APPROVE_TOOLS =
+  "list_sources, get_source, update_source_profile, claim_due_sources, renew_lease, check_known_urls, ingest_articles, complete_source_sync, report_source_error";
+
+export function ServiceTokensSettingsSection({
+  workspaceLabel,
+  siteOrigin,
+  onCopy,
+  onActiveCountChange,
+}: {
+  workspaceLabel: string;
+  siteOrigin: string;
+  onCopy: (text: string, label: string) => void;
+  onActiveCountChange?: (activeCount: number) => void;
+}) {
+  const { toast } = useToast();
+  const { confirm } = useConfirm();
+
+  const [tokens, setTokens] = useState<ServiceTokenItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState("");
+
+  // Create modal
+  const [createOpen, setCreateOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [scopes, setScopes] = useState<ServiceTokenScope[]>([...SCOPE_PRESETS[0].scopes]);
+  const [expiresInDays, setExpiresInDays] = useState(90);
+
+  // Secret reveal modal
+  const [revealedToken, setRevealedToken] = useState<RevealedTokenState | null>(null);
+
+  // Usage modal
+  const [usageTarget, setUsageTarget] = useState<ServiceTokenItem | null>(null);
+  const [usageData, setUsageData] = useState<ServiceTokenUsageResult | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api<{ items: ServiceTokenItem[] }>("/v1/service-tokens");
+      const items = res.items ?? [];
+      setTokens(items);
+      onActiveCountChange?.(items.filter((item) => item.status === "active").length);
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [onActiveCountChange, toast]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const activeCount = useMemo(
+    () => tokens.filter((item) => item.status === "active").length,
+    [tokens],
+  );
+
+  const mcpEndpointHint = useMemo(() => {
+    if (!siteOrigin || siteOrigin.includes("localhost:3000") || siteOrigin.includes("127.0.0.1:3000")) {
+      return "http://127.0.0.1:3001/v1/mcp";
+    }
+    return `${siteOrigin.replace(/\/$/, "")}/backend/v1/mcp`;
+  }, [siteOrigin]);
+
+  const octopConnectorJson = useMemo(
+    () => buildOctopConnectorJson(mcpEndpointHint, "mcp_请替换为刚创建的服务令牌"),
+    [mcpEndpointHint],
+  );
+
+  function toggleScope(code: ServiceTokenScope) {
+    setScopes((curr) =>
+      curr.includes(code) ? curr.filter((item) => item !== code) : [...curr, code],
+    );
+  }
+
+  async function handleCreate(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) {
+      toast("请输入服务令牌名称", "error");
+      return;
+    }
+    if (scopes.length === 0) {
+      toast("请至少勾选一个 scope 权限", "error");
+      return;
+    }
+    setBusy("create");
+    try {
+      const created = await api<CreateServiceTokenResult>("/v1/service-tokens", {
+        method: "POST",
+        body: JSON.stringify({
+          name: trimmed,
+          scopes,
+          expiresInDays,
+        }),
+      });
+      setCreateOpen(false);
+      setName("");
+      setScopes([...SCOPE_PRESETS[0].scopes]);
+      setExpiresInDays(90);
+      setRevealedToken(created);
+      toast("服务令牌已创建，可直接复制使用");
+      await load();
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleRotate(item: ServiceTokenItem) {
+    const ok = await confirm({
+      title: `轮换服务令牌「${item.name}」`,
+      description: `将生成一把具备相同权限（90 天有效期）的新令牌，并立即移除旧令牌 ${item.token_prefix}…。请确认可立即同步更新 Octop 连接配置。`,
+      confirmLabel: "确认轮换",
+    });
+    if (!ok) return;
+
+    setBusy(`rotate:${item.id}`);
+    try {
+      const rotated = await api<CreateServiceTokenResult>(`/v1/service-tokens/${item.id}/rotate`, {
+        method: "POST",
+      });
+      setRevealedToken(rotated);
+      toast("令牌已轮换，旧令牌已移除，请同步更新 Octop 连接配置");
+      await load();
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleDelete(item: ServiceTokenItem) {
+    const ok = await confirm({
+      title: `删除服务令牌「${item.name}」`,
+      description: `删除后令牌 ${item.token_prefix}… 将立即失效并从列表中永久移除，使用该令牌的数字员工将停止认证。`,
+      danger: true,
+      confirmLabel: "确认删除",
+    });
+    if (!ok) return;
+
+    setBusy(`delete:${item.id}`);
+    try {
+      await api(`/v1/service-tokens/${item.id}`, { method: "DELETE" });
+      toast(`已删除令牌「${item.name}」`, "warn");
+      await load();
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function handleCopyExisting(item: ServiceTokenItem) {
+    setBusy(`copy:${item.id}`);
+    try {
+      const revealed = await api<RevealServiceTokenResult>(`/v1/service-tokens/${item.id}/reveal`, {
+        method: "POST",
+      });
+      try {
+        await copyTextToClipboard(revealed.token);
+        toast(`已复制服务令牌「${item.name}」`);
+      } catch {
+        setRevealedToken({ ...revealed, fromReveal: true });
+        toast("浏览器拦截了自动复制，请在弹窗中点击「复制令牌」", "warn");
+      }
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function openUsage(item: ServiceTokenItem) {
+    setUsageTarget(item);
+    setUsageData(null);
+    setUsageLoading(true);
+    try {
+      const stats = await api<ServiceTokenUsageResult>(`/v1/service-tokens/${item.id}/usage`);
+      setUsageData(stats);
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setUsageLoading(false);
+    }
+  }
+
+  return (
+    <div className="card settings-panel">
+      <div className="card-head">
+        <div>
+          <h3>MCP 服务令牌</h3>
+          <p>
+            为工作空间 <strong>{workspaceLabel}</strong> 的 Octop 数字员工签发租户级 Bearer 令牌。鉴权使用 SHA-256 哈希，有效令牌同时以 AES-256-GCM 加密保存以便创建后随时复制（每次复制均写入审计日志）。
+          </p>
+        </div>
+        <div className="settings-foot-actions">
+          <span className="badge badge-neutral num">{activeCount} / 20 有效</span>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={Boolean(busy) || activeCount >= 20}
+            onClick={() => setCreateOpen(true)}
+          >
+            <PlusIcon width={14} height={14} />
+            <span>创建服务令牌</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="settings-section">
+        <div className="data-table-wrap">
+          {loading ? (
+            <div style={{ padding: "8px 0" }}>
+              <div className="skeleton-box" style={{ height: 140 }} />
+            </div>
+          ) : tokens.length > 0 ? (
+            <table className="modern-table">
+              <thead>
+                <tr>
+                  <th>名称与前缀</th>
+                  <th>权限范围（Scopes）</th>
+                  <th>最近使用</th>
+                  <th>过期时间</th>
+                  <th>状态</th>
+                  <th style={{ textAlign: "right" }}>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tokens.map((item) => {
+                  const statusTone =
+                    item.status === "active"
+                      ? "emerald"
+                      : item.status === "expired"
+                        ? "amber"
+                        : "neutral";
+                  const statusLabel =
+                    item.status === "active"
+                      ? "有效"
+                      : item.status === "expired"
+                        ? "已过期"
+                        : "已吊销";
+                  return (
+                    <tr key={item.id}>
+                      <td>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <KeyIcon width={15} height={15} style={{ color: "var(--primary)", flexShrink: 0 }} />
+                          <div style={{ minWidth: 0 }}>
+                            <strong style={{ color: "var(--ink)", display: "block" }}>{item.name}</strong>
+                            <code className="token-prefix-code">{item.token_prefix}…</code>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <div className="token-scope-tags">
+                          {item.scopes.map((scope) => (
+                            <span
+                              key={scope}
+                              className="badge badge-neutral"
+                              title={SCOPE_LABEL_MAP.get(scope) ?? scope}
+                              style={{ fontSize: 11.5, padding: "1px 7px" }}
+                            >
+                              {scope}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                      <td style={{ color: "var(--ink-2)", whiteSpace: "nowrap" }}>
+                        {item.last_used_at ? relativeTime(item.last_used_at) : "尚未使用"}
+                      </td>
+                      <td className="num" style={{ color: "var(--ink-2)", whiteSpace: "nowrap" }}>
+                        {formatExpiryDate(item.expires_at)}
+                      </td>
+                      <td>
+                        <span className={`badge badge-${statusTone}`}>
+                          {statusTone !== "neutral" && <i className="badge-dot" />}
+                          {statusLabel}
+                        </span>
+                      </td>
+                      <td>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 4, whiteSpace: "nowrap" }}>
+                          {item.status === "active" && (
+                            <button
+                              type="button"
+                              className="btn btn-soft btn-sm"
+                              disabled={Boolean(busy) || item.can_copy === false}
+                              title={
+                                item.can_copy === false
+                                  ? "该令牌创建于旧版本且未保存加密副本，请使用「轮换」生成可复制的新令牌"
+                                  : "复制完整服务令牌（将写入审计日志）"
+                              }
+                              onClick={() => void handleCopyExisting(item)}
+                            >
+                              <CopyIcon width={13} height={13} />
+                              <span>{busy === `copy:${item.id}` ? "复制中…" : "复制"}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={Boolean(busy)}
+                            onClick={() => void openUsage(item)}
+                          >
+                            <HistoryIcon width={13} height={13} />
+                            <span>统计</span>
+                          </button>
+                          {item.status === "active" && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={Boolean(busy)}
+                              onClick={() => void handleRotate(item)}
+                            >
+                              <SyncIcon width={13} height={13} className={busy === `rotate:${item.id}` ? "spin" : ""} />
+                              <span>轮换</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="icon-btn danger"
+                            disabled={Boolean(busy)}
+                            title="删除令牌"
+                            aria-label={`删除 ${item.name}`}
+                            onClick={() => void handleDelete(item)}
+                          >
+                            <TrashIcon />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ) : (
+            <div style={{ padding: "32px 16px", textAlign: "center", color: "var(--ink-3)" }}>
+              <strong style={{ display: "block", fontSize: 14.5, color: "var(--ink)", marginBottom: 6 }}>
+                当前工作空间尚未创建 MCP 服务令牌
+              </strong>
+              <span>
+                点击右上角「创建服务令牌」，将明文配置到 Octop 数字员工的自定义 MCP 连接中即可接入网站数据源。
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="settings-section">
+        <div className="settings-section-head">
+          <div>
+            <h4>Octop 数字员工接入参考</h4>
+            <p>
+              在 Octop 通过 <code>PUT /api/connectors/custom-mcp</code> 登记无状态 Streamable HTTP 连接，并将 9 个核心 MCP 工具设为自动允许。
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => onCopy(octopConnectorJson, " Octop MCP 连接示例")}
+          >
+            <CopyIcon width={14} height={14} />
+            <span>复制连接 JSON</span>
+          </button>
+        </div>
+
+        <pre className="token-code-block">{octopConnectorJson}</pre>
+
+        <div className="token-hint-row">
+          <span>
+            <strong>MCP 端点：</strong>
+            <code>{mcpEndpointHint}</code>
+          </span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => onCopy(mcpEndpointHint, " MCP 端点地址")}
+          >
+            <CopyIcon width={13} height={13} />
+            <span>复制端点</span>
+          </button>
+        </div>
+        <small className="field-hint" style={{ display: "block", marginTop: 6 }}>
+          自动审批工具清单（9 个核心工具）：<code style={{ overflowWrap: "anywhere" }}>{AUTO_APPROVE_TOOLS}</code>
+        </small>
+      </div>
+
+      {/* Create Service Token Modal */}
+      {createOpen && (
+        <Modal
+          title="创建 MCP 服务令牌"
+          onClose={() => setCreateOpen(false)}
+          footer={(
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setCreateOpen(false)}>
+                取消
+              </button>
+              <button
+                type="submit"
+                form="create-service-token-form"
+                className="btn btn-primary"
+                disabled={busy === "create"}
+              >
+                {busy === "create" ? "创建中…" : "生成服务令牌"}
+              </button>
+            </>
+          )}
+        >
+          <form
+            id="create-service-token-form"
+            onSubmit={(event) => void handleCreate(event)}
+            style={{ display: "flex", flexDirection: "column", gap: 14 }}
+          >
+            <div>
+              <label className="field-label" htmlFor="st-name">令牌名称</label>
+              <input
+                id="st-name"
+                className="input"
+                maxLength={64}
+                required
+                autoFocus
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="例如：octop-source-collector"
+              />
+              <small className="field-hint">用于区分不同数字员工或用途（最多 64 字符）。</small>
+            </div>
+
+            <div>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+                <label className="field-label" style={{ margin: 0 }}>权限范围（Scopes）</label>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {SCOPE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className="btn btn-soft btn-sm"
+                      style={{ height: 26, padding: "0 9px", fontSize: 12 }}
+                      onClick={() => setScopes([...preset.scopes])}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="token-scope-grid">
+                {SCOPE_META.map((item) => {
+                  const checked = scopes.includes(item.code);
+                  return (
+                    <label key={item.code} className={`token-scope-option ${checked ? "selected" : ""}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleScope(item.code)}
+                      />
+                      <div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <strong>{item.label}</strong>
+                          <code>{item.code}</code>
+                        </div>
+                        <small>{item.desc}</small>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="field-label" htmlFor="st-expiry">有效期</label>
+              <select
+                id="st-expiry"
+                className="select"
+                value={expiresInDays}
+                onChange={(event) => setExpiresInDays(Number(event.target.value))}
+              >
+                {EXPIRY_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <small className="field-hint">过期后不可续期，到期前可通过「轮换」平滑切换。</small>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Secret Reveal Modal */}
+      {revealedToken && (
+        <Modal
+          title={
+            revealedToken.rotated_from_id
+              ? "新服务令牌已生成（旧令牌已移除）"
+              : revealedToken.fromReveal
+                ? `服务令牌明文 · ${revealedToken.name}`
+                : "服务令牌已创建"
+          }
+          onClose={() => setRevealedToken(null)}
+          footer={(
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() =>
+                  onCopy(
+                    buildOctopConnectorJson(mcpEndpointHint, revealedToken.token),
+                    "含令牌的 Octop MCP 连接 JSON",
+                  )
+                }
+              >
+                <CopyIcon width={14} height={14} />
+                <span>复制 Octop 连接 JSON</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setRevealedToken(null)}
+              >
+                完成
+              </button>
+            </>
+          )}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div className="inline-alert info" style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+              <AlertIcon width={16} height={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>
+                请妥善保管该令牌，勿提交至代码仓库或公开渠道；后续也可在令牌列表中点击「复制」随时重新获取当前有效令牌。
+              </span>
+            </div>
+
+            <div>
+              <label className="field-label">令牌明文（{revealedToken.name}）</label>
+              <div className="token-secret-box">
+                <code>{revealedToken.token}</code>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => onCopy(revealedToken.token, "服务令牌明文")}
+                >
+                  <CopyIcon width={14} height={14} />
+                  <span>复制令牌</span>
+                </button>
+              </div>
+              <small className="field-hint">
+                前缀：<code>{revealedToken.token_prefix}</code> · 有效期至{" "}
+                {formatExpiryDate(revealedToken.expires_at)}
+              </small>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Usage Stats Modal */}
+      {usageTarget && (
+        <Modal
+          title={`调用统计 · ${usageTarget.name}`}
+          wide
+          onClose={() => setUsageTarget(null)}
+          footer={(
+            <button type="button" className="btn btn-secondary" onClick={() => setUsageTarget(null)}>
+              关闭
+            </button>
+          )}
+        >
+          {usageLoading ? (
+            <div className="skeleton-box" style={{ height: 120 }} />
+          ) : usageData ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, fontSize: 13.5, color: "var(--ink-2)" }}>
+                <span>
+                  统计周期：最近 <strong className="num">{usageData.window_days}</strong> 天
+                </span>
+                <span>
+                  累计调用：<strong className="num" style={{ color: "var(--ink)" }}>{usageData.total_calls}</strong> 次
+                </span>
+              </div>
+              {usageData.by_tool_status.length > 0 ? (
+                <div className="data-table-wrap">
+                  <table className="modern-table">
+                    <thead>
+                      <tr>
+                        <th>工具</th>
+                        <th>状态</th>
+                        <th>次数</th>
+                        <th>平均耗时</th>
+                        <th>最近调用</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {usageData.by_tool_status.map((row) => (
+                        <tr key={`${row.tool_name}:${row.status}`}>
+                          <td><code>{row.tool_name}</code></td>
+                          <td>
+                            <span className={`badge badge-${row.status === "success" ? "emerald" : row.status === "rate_limited" ? "amber" : "crimson"}`}>
+                              {row.status}
+                            </span>
+                          </td>
+                          <td className="num">{row.call_count}</td>
+                          <td className="num">{row.avg_duration_ms} ms</td>
+                          <td style={{ whiteSpace: "nowrap", color: "var(--ink-3)" }}>
+                            {row.last_called_at ? relativeTime(row.last_called_at) : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div style={{ padding: "24px 0", textAlign: "center", color: "var(--ink-3)", fontSize: 13.5 }}>
+                  最近 30 天暂无 MCP 调用记录。
+                </div>
+              )}
+            </div>
+          ) : (
+            <div style={{ padding: "24px 0", textAlign: "center", color: "var(--ink-3)", fontSize: 13.5 }}>
+              暂无统计数据
+            </div>
+          )}
+        </Modal>
+      )}
+    </div>
+  );
+}

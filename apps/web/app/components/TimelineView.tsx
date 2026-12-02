@@ -145,17 +145,22 @@ export function TimelineView({
   }
 
   async function handleSyncCurrent() {
-    if (!currentSource || currentSource.provider !== "mp2rss" || syncing) return;
+    if (!currentSource || (currentSource.provider !== "mp2rss" && currentSource.provider !== "mcp") || syncing) return;
     setSyncing(true);
     try {
-      const res = await api<{ discovered: number; created: number; updated: number }>(`/v1/sources/${currentSource.id}/sync`, {
-        method: "POST",
-      });
-      toast(
-        res.discovered > 0
-          ? `「${currentSource.name}」同步完成：新增 ${res.created}，更新 ${res.updated}`
-          : `「${currentSource.name}」已是最新，暂未发现新文章`,
+      const res = await api<{ status?: string; message?: string; discovered: number; created: number; updated: number }>(
+        `/v1/sources/${currentSource.id}/sync`,
+        { method: "POST" },
       );
+      if (res.status === "queued_for_mcp") {
+        toast(res.message || `已将「${currentSource.name}」标记为待采集，将在数字员工下次轮询时优先处理`);
+      } else {
+        toast(
+          res.discovered > 0
+            ? `「${currentSource.name}」同步完成：新增 ${res.created}，更新 ${res.updated}`
+            : `「${currentSource.name}」已是最新，暂未发现新文章`,
+        );
+      }
       await load();
       refreshShell();
     } catch (err) {
@@ -166,16 +171,19 @@ export function TimelineView({
   }
 
   const groupColor = timeline?.source.group_color || "#0f6e5d";
+  const isMcpCurrent = currentSource?.provider === "mcp";
+  const canTriggerSync = currentSource?.provider === "mp2rss" || isMcpCurrent;
+  const sourceNoun = timeline?.source.platform === "web_site" ? "网站来源" : "公众号";
 
   return (
     <div className="container">
       <div className="page-header">
         <div>
-          <h2>{timeline?.source.name ? `${timeline.source.name} · 观点时间线` : "公众号观点时间线"}</h2>
-          <p>按发布时间脉络回顾单号历史观点演变，点击卡片即可在当前页直接展开全文阅读。</p>
+          <h2>{timeline?.source.name ? `${timeline.source.name} · 观点时间线` : "来源观点时间线"}</h2>
+          <p>按发布时间脉络回顾单个来源的历史文章演变，点击卡片即可在当前页直接展开全文阅读。</p>
         </div>
         <div className="page-actions">
-          {currentSource?.provider === "mp2rss" && (
+          {canTriggerSync && (
             <button
               type="button"
               className="btn btn-secondary"
@@ -183,7 +191,15 @@ export function TimelineView({
               onClick={() => void handleSyncCurrent()}
             >
               <SyncIcon className={syncing ? "spin" : ""} />
-              <span>{syncing ? "同步中…" : "立即同步"}</span>
+              <span>
+                {syncing
+                  ? isMcpCurrent
+                    ? "标记中…"
+                    : "同步中…"
+                  : isMcpCurrent
+                    ? "标记立即采集"
+                    : "立即同步"}
+              </span>
             </button>
           )}
           {timeline?.source.name && (
@@ -192,7 +208,7 @@ export function TimelineView({
               className="btn btn-primary"
               onClick={() =>
                 sendPromptToAgent(
-                  `请梳理公众号「${timeline.source.name}」最近 14 天入库文章的核心观点演变，并提炼 3 个值得持续跟踪的市场信号。`,
+                  `请梳理${sourceNoun}「${timeline.source.name}」最近 14 天入库文章的核心观点演变，并提炼 3 个值得持续跟踪的市场信号。`,
                 )
               }
             >
@@ -220,10 +236,10 @@ export function TimelineView({
             ))}
             {sources.length > 6 && (
               <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--ink-3)" }}>
-                <span>全部 {sources.length} 个号：</span>
+                <span>全部 {sources.length} 个来源：</span>
                 <select
                   className="inline-select"
-                  aria-label="切换更多公众号"
+                  aria-label="切换更多来源"
                   value={sourceId}
                   onChange={(event) => selectSource(event.target.value)}
                 >

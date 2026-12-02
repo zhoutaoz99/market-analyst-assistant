@@ -14,6 +14,8 @@ import { useAppShell } from "./layout/AppContext";
 import { useConfirm } from "./ui/ConfirmDialog";
 import {
   EditIcon,
+  ExternalIcon,
+  GlobeIcon,
   PlusIcon,
   SearchIcon,
   SyncIcon,
@@ -23,7 +25,7 @@ import { Modal } from "./ui/Modal";
 import { useToast } from "./ui/ToastProvider";
 
 interface SyncResult {
-  status: "success" | "rate_limited";
+  status: "success" | "rate_limited" | "queued_for_mcp";
   discovered: number;
   created: number;
   updated: number;
@@ -33,6 +35,16 @@ interface SyncResult {
   summary_failed?: number;
   message?: string;
 }
+
+const WEB_POLL_INTERVAL_OPTIONS = [
+  { value: 900, label: "每 15 分钟" },
+  { value: 1800, label: "每 30 分钟（推荐）" },
+  { value: 3600, label: "每 1 小时" },
+  { value: 7200, label: "每 2 小时" },
+  { value: 21600, label: "每 6 小时" },
+  { value: 43200, label: "每 12 小时" },
+  { value: 86400, label: "每 24 小时" },
+];
 
 interface SyncSubscriptionsResult {
   total: number;
@@ -64,6 +76,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   const { toast } = useToast();
   const { confirm } = useConfirm();
   const canWriteSources = hasPermission("sources:write");
+  const canManageTokens = hasPermission("tokens:manage");
 
   const [groups, setGroups] = useState<Group[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
@@ -78,11 +91,15 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
 
   // Modals
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [addTab, setAddTab] = useState<"mp2rss" | "web">("mp2rss");
   const [groupModalOpen, setGroupModalOpen] = useState(false);
 
   // Add subscription form
   const [articleUrl, setArticleUrl] = useState("");
   const [newSourceGroup, setNewSourceGroup] = useState("");
+  const [webSiteUrl, setWebSiteUrl] = useState("");
+  const [webSiteName, setWebSiteName] = useState("");
+  const [webPollIntervalSec, setWebPollIntervalSec] = useState(1800);
 
   // Group manager form
   const [newGroupName, setNewGroupName] = useState("");
@@ -132,7 +149,12 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     return sources.filter((source) => {
       if (groupFilter === "ungrouped" && source.group_id) return false;
       if (groupFilter !== "all" && groupFilter !== "ungrouped" && source.group_id !== groupFilter) return false;
-      if (q && !source.name.toLowerCase().includes(q)) return false;
+      if (q) {
+        const nameHit = source.name.toLowerCase().includes(q);
+        const urlHit = (source.site_url ?? "").toLowerCase().includes(q);
+        const skillHit = (source.skill ?? "").toLowerCase().includes(q);
+        if (!nameHit && !urlHit && !skillHit) return false;
+      }
       return true;
     });
   }, [groupFilter, search, sources]);
@@ -158,6 +180,34 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
           ? `已将现有来源「${created.name}」绑定至 Mp2RSS 订阅`
           : `已登记订阅「${created.name}」，后续新文将自动同步`;
       toast(note);
+      await load();
+      refreshShell();
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function addWebSource(event: FormEvent) {
+    event.preventDefault();
+    if (!webSiteUrl.trim()) return;
+    setBusy("add-web");
+    try {
+      const created = await api<Source>("/v1/sources/web", {
+        method: "POST",
+        body: JSON.stringify({
+          siteUrl: webSiteUrl.trim(),
+          name: webSiteName.trim() || undefined,
+          groupId: newSourceGroup || undefined,
+          pollIntervalSec: webPollIntervalSec,
+        }),
+      });
+      setWebSiteUrl("");
+      setWebSiteName("");
+      setWebPollIntervalSec(1800);
+      setAddModalOpen(false);
+      toast(`已登记网站来源「${created.name}」，等待数字员工首次探查与同步`);
       await load();
       refreshShell();
     } catch (error) {
@@ -226,12 +276,17 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
 
   async function deleteSource(source: Source) {
     const isMp2Rss = source.provider === "mp2rss";
-    const remoteNote = isMp2Rss ? "将同时在 Mp2RSS 取消订阅" : "";
+    const isMcp = source.provider === "mcp";
+    const remoteNote = isMp2Rss
+      ? "若无其他空间订阅，将同时在 Mp2RSS 取消订阅"
+      : isMcp
+        ? "仅删除当前工作空间的该网站来源配置，不影响其他工作空间"
+        : "";
     const articleWarning = source.document_count ? `永久删除其下 ${source.document_count} 篇本地文章` : "";
     const detail = [remoteNote, articleWarning].filter(Boolean).join("，并");
 
     const ok = await confirm({
-      title: `删除${isMp2Rss ? "公众号" : "来源"}「${source.name}」`,
+      title: `删除${isMp2Rss ? "公众号" : isMcp ? "网站来源" : "来源"}「${source.name}」`,
       description: `确定删除「${source.name}」吗？${detail ? `${detail}，此操作无法撤销。` : "此操作无法撤销。"}`,
       danger: true,
     });
@@ -257,15 +312,20 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   }
 
   async function syncSource(source: Source) {
+    const isMcp = source.provider === "mcp";
     setBusy(`${source.id}:latest`);
-    setSources((current) =>
-      current.map((item) =>
-        item.id === source.id ? { ...item, provider_status: "syncing", last_error: undefined } : item,
-      ),
-    );
+    if (!isMcp) {
+      setSources((current) =>
+        current.map((item) =>
+          item.id === source.id ? { ...item, provider_status: "syncing", last_error: undefined } : item,
+        ),
+      );
+    }
     try {
       const result = await api<SyncResult>(`/v1/sources/${source.id}/sync`, { method: "POST" });
-      if (!result.discovered) {
+      if (result.status === "queued_for_mcp") {
+        toast(result.message || `已将「${source.name}」标记为待采集，将在数字员工下次轮询时优先处理`);
+      } else if (!result.discovered) {
         toast(`「${source.name}」已是最新，暂未发现新文章`);
       } else {
         const counts = syncCounts(result);
@@ -327,7 +387,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   async function handleDeleteGroup(group: Group) {
     const ok = await confirm({
       title: `删除分组「${group.name}」`,
-      description: `删除分组不会删除其下的公众号与文章，归属该分组的 ${group.source_count} 个公众号将转为「未分组」。`,
+      description: `删除分组不会删除其下的订阅源与文章，归属该分组的 ${group.source_count} 个来源将转为「未分组」。`,
       danger: true,
       confirmLabel: "确认删除分组",
     });
@@ -348,6 +408,8 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   }
 
   const enabledMp2RssCount = sources.filter((item) => item.provider === "mp2rss" && item.enabled).length;
+  const enabledMcpCount = sources.filter((item) => item.provider === "mcp" && item.enabled).length;
+  const enabledAutoSyncCount = enabledMp2RssCount + enabledMcpCount;
   const hasCustomGlobalInterval = !MP2RSS_POLL_INTERVAL_OPTIONS.some(
     (option) => option.value === globalPollIntervalSec,
   );
@@ -356,8 +418,8 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     <div className="container">
       <div className="page-header">
         <div>
-          <h2>公众号订阅管理</h2>
-          <p>通过 Mp2RSS 自动同步结构化正文，支持按研究主题分组过滤与改色治理。</p>
+          <h2>订阅源管理</h2>
+          <p>统一管理微信公众号（Mp2RSS）与行业网站（MCP 数字员工）来源，支持按研究主题分组治理。</p>
         </div>
         {canWriteSources && (
           <div className="page-actions">
@@ -368,11 +430,29 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               onClick={() => void syncRemoteSubscriptions()}
             >
               <SyncIcon className={busy === "sync-subscriptions" ? "spin" : ""} />
-              <span>{busy === "sync-subscriptions" ? "同步中…" : "同步远端订阅"}</span>
+              <span>{busy === "sync-subscriptions" ? "同步中…" : "同步 Mp2RSS"}</span>
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => setAddModalOpen(true)}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setAddTab("web");
+                setAddModalOpen(true);
+              }}
+            >
+              <GlobeIcon width={15} height={15} />
+              <span>添加网站来源</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setAddTab("mp2rss");
+                setAddModalOpen(true);
+              }}
+            >
               <PlusIcon />
-              <span>添加公众号订阅</span>
+              <span>添加公众号</span>
             </button>
           </div>
         )}
@@ -429,17 +509,17 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               className="input"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="搜索公众号名称…"
+              placeholder="搜索来源名称、网址或技能…"
             />
           </div>
           <div className="sources-toolbar-meta">
             <div className="sources-global-sync">
-              <label htmlFor="global-sync-interval">全局同步频率</label>
+              <label htmlFor="global-sync-interval">公众号同步频率</label>
               {isPlatformAdmin ? (
                 <select
                   id="global-sync-interval"
                   className="inline-select"
-                  aria-label="全局同步频率"
+                  aria-label="公众号同步频率"
                   disabled={busy === "poll-interval"}
                   value={globalPollIntervalSec}
                   onChange={(event) => void updateGlobalPollInterval(Number(event.target.value))}
@@ -464,7 +544,8 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
             <span className="sources-toolbar-divider" aria-hidden="true" />
             <span className="sources-toolbar-count">
               共 <strong className="num" style={{ color: "var(--ink)" }}>{filteredSources.length}</strong> 个来源 ·{" "}
-              <span className="num">{enabledMp2RssCount}</span> 个自动同步启用
+              <span className="num">{enabledAutoSyncCount}</span> 个自动采集启用
+              {enabledMcpCount > 0 ? `（含 ${enabledMcpCount} 个网站）` : ""}
             </span>
           </div>
         </div>
@@ -478,7 +559,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
             <table className="modern-table">
               <thead>
                 <tr>
-                  <th>公众号</th>
+                  <th>来源</th>
                   <th>研究分组</th>
                   <th>收录文章</th>
                   <th>最近同步</th>
@@ -489,29 +570,61 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               <tbody>
                 {filteredSources.map((source) => {
                   const isMp2Rss = source.provider === "mp2rss";
+                  const isMcp = source.provider === "mcp";
+                  const isAutoSync = isMp2Rss || isMcp;
                   const syncingHere = busy.startsWith(`${source.id}:`);
-                  const isSyncing = syncingHere || source.provider_status === "syncing";
+                  const leaseActive =
+                    isMcp && Boolean(source.sync_lease_until && new Date(source.sync_lease_until).getTime() > now);
+                  const isSyncing = syncingHere || source.provider_status === "syncing" || leaseActive;
                   const nextPollAt = source.next_poll_at ? new Date(source.next_poll_at).getTime() : 0;
                   const coolingDown = source.provider_status === "rate_limited" && nextPollAt > now;
                   const meta = !source.enabled
                     ? { label: "已暂停", tone: "neutral" as const }
-                    : SOURCE_STATUS_META[source.provider_status] ?? {
-                        label: source.provider_status,
-                        tone: "amber" as const,
-                      };
-                  const avatarColor = source.group_color || (isMp2Rss ? "#0f6e5d" : "#879691");
+                    : leaseActive
+                      ? { label: "采集中", tone: "indigo" as const }
+                      : SOURCE_STATUS_META[source.provider_status] ?? {
+                          label: source.provider_status,
+                          tone: "amber" as const,
+                        };
+                  const avatarColor = source.group_color || (isMcp ? "#4f46e5" : isMp2Rss ? "#0f6e5d" : "#879691");
 
                   return (
                     <tr key={source.id}>
                       <td>
                         <div className="source-identity">
                           <span className="source-avatar" style={{ background: avatarColor }}>
-                            {source.name.slice(0, 1)}
+                            {isMcp ? <GlobeIcon width={16} height={16} /> : source.name.slice(0, 1)}
                           </span>
                           <div style={{ minWidth: 0 }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                               <strong style={{ color: "var(--ink)" }}>{source.name}</strong>
-                              {!isMp2Rss && (
+                              {isMcp && (
+                                <span
+                                  className="badge badge-indigo"
+                                  style={{ padding: "0 7px", fontSize: 11.5 }}
+                                >
+                                  网站 · MCP
+                                </span>
+                              )}
+                              {isMcp && source.profile_status === "pending" && (
+                                <span
+                                  className="badge badge-amber"
+                                  style={{ padding: "0 7px", fontSize: 11.5 }}
+                                  title="等待数字员工首次同步探查并生成站点技能"
+                                >
+                                  待探查
+                                </span>
+                              )}
+                              {isMcp && source.profile_status === "ready" && source.skill && (
+                                <span
+                                  className="badge badge-neutral"
+                                  style={{ padding: "0 7px", fontSize: 11.5 }}
+                                  title={`已绑定站点技能：${source.skill}`}
+                                >
+                                  {source.skill}
+                                </span>
+                              )}
+                              {!isAutoSync && (
                                 <span
                                   className="badge badge-neutral"
                                   style={{ padding: "0 7px", fontSize: 11.5 }}
@@ -520,6 +633,17 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                                 </span>
                               )}
                             </div>
+                            {isMcp && source.site_url && (
+                              <a
+                                href={source.site_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="source-url-link"
+                              >
+                                <span>{source.site_url.replace(/^https?:\/\//, "")}</span>
+                                <ExternalIcon width={11} height={11} />
+                              </a>
+                            )}
                             {source.last_error && (
                               <small style={{ display: "block", color: "var(--amber)", fontSize: 12, marginTop: 2 }}>
                                 {source.last_error}
@@ -566,21 +690,21 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                       </td>
 
                       <td style={{ color: "var(--ink-2)", whiteSpace: "nowrap" }}>
-                        {isMp2Rss ? relativeTime(source.last_success_at) : "手动导入"}
+                        {isAutoSync ? relativeTime(source.last_success_at) : "手动导入"}
                       </td>
 
                       <td>
-                        {isMp2Rss && !source.enabled && canWriteSources ? (
+                        {isAutoSync && !source.enabled && canWriteSources ? (
                           <button
                             type="button"
                             style={{ border: 0, background: "transparent", padding: 0 }}
                             disabled={Boolean(busy)}
-                            title="点击恢复自动同步"
+                            title="点击恢复自动采集"
                             onClick={() =>
                               void patchSource(
                                 source,
                                 { enabled: true },
-                                `已恢复「${source.name}」自动同步`,
+                                `已恢复「${source.name}」自动采集`,
                               )
                             }
                           >
@@ -597,15 +721,24 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                       </td>
 
                       <td>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 4 }}>
-                          {isMp2Rss && canWriteSources && (
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 4, whiteSpace: "nowrap" }}>
+                          {isAutoSync && canWriteSources && (
                             <button
                               type="button"
                               className="btn btn-soft btn-sm"
                               disabled={Boolean(busy) || coolingDown || isSyncing}
+                              title={isMcp ? "重置到期时间，通知数字员工下次轮询优先采集" : "立即拉取最新文章"}
                               onClick={() => void syncSource(source)}
                             >
-                              {isSyncing ? "同步中" : coolingDown ? "冷却中" : "同步"}
+                              {isSyncing
+                                ? isMcp
+                                  ? "采集中"
+                                  : "同步中"
+                                : coolingDown
+                                  ? "冷却中"
+                                  : isMcp
+                                    ? "立即采集"
+                                    : "同步"}
                             </button>
                           )}
                           <button
@@ -620,7 +753,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                               type="button"
                               className="icon-btn danger"
                               disabled={Boolean(busy)}
-                              title="移除公众号"
+                              title="移除来源"
                               aria-label={`移除 ${source.name}`}
                               onClick={() => void deleteSource(source)}
                             >
@@ -637,22 +770,22 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
           ) : (
             <div style={{ padding: "48px 24px", textAlign: "center", color: "var(--ink-3)" }}>
               <strong style={{ display: "block", fontSize: 15, color: "var(--ink)", marginBottom: 6 }}>
-                {sources.length ? "当前筛选条件下暂无公众号" : "还没有已订阅的公众号"}
+                {sources.length ? "当前筛选条件下暂无来源" : "还没有已登记的订阅源"}
               </strong>
               <span>
                 {sources.length
                   ? "尝试切换顶部分组或清空搜索关键词。"
-                  : "请先在「系统配置」填入 Mp2RSS Feed 密钥，然后点击右上角「添加公众号订阅」或「同步远端订阅」。"}
+                  : "可点击右上角「添加公众号」通过 Mp2RSS 订阅，或点击「添加网站来源」接入由 Octop 数字员工采集的行业网站。"}
               </span>
             </div>
           )}
         </div>
       </section>
 
-      {/* Add Subscription Modal */}
+      {/* Add Source Modal (WeChat MP / MCP Web Site) */}
       {addModalOpen && (
         <Modal
-          title="添加公众号订阅"
+          title={addTab === "web" ? "添加网站来源（MCP 数字员工）" : "添加公众号订阅"}
           onClose={() => setAddModalOpen(false)}
           footer={(
             <>
@@ -661,60 +794,179 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               </button>
               <button
                 type="submit"
-                form="add-mp2rss-form"
+                form={addTab === "web" ? "add-web-source-form" : "add-mp2rss-form"}
                 className="btn btn-primary"
-                disabled={busy === "add-mp2rss"}
+                disabled={busy === "add-mp2rss" || busy === "add-web"}
               >
-                {busy === "add-mp2rss" ? "登记中…" : "确认添加订阅"}
+                {addTab === "web"
+                  ? busy === "add-web"
+                    ? "登记中…"
+                    : "确认添加网站"
+                  : busy === "add-mp2rss"
+                    ? "登记中…"
+                    : "确认添加订阅"}
               </button>
             </>
           )}
         >
-          <form
-            id="add-mp2rss-form"
-            onSubmit={(event) => void addMp2RssSource(event)}
-            style={{ display: "flex", flexDirection: "column", gap: 14 }}
-          >
-            <div>
-              <label className="field-label" htmlFor="add-source-url">
-                任意一篇该公众号的文章链接
-              </label>
-              <input
-                id="add-source-url"
-                className="input"
-                type="url"
-                required
-                autoFocus
-                disabled={busy === "add-mp2rss"}
-                value={articleUrl}
-                onChange={(event) => setArticleUrl(event.target.value)}
-                placeholder="https://mp.weixin.qq.com/s/..."
-              />
-              <small className="field-hint">
-                系统将调用 Mp2RSS 识别并登记整号订阅（不抓取该示例文章）。Mp2RSS 首次订阅仅收录后续新文章，通常发文后 2–3 小时内可同步；历史文章可前往「文章资料库」点击「批量导入文章」补录。
-              </small>
-            </div>
+          <div className="modal-tabs" role="tablist" aria-label="来源类型">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={addTab === "mp2rss"}
+              className={`modal-tab ${addTab === "mp2rss" ? "active" : ""}`}
+              onClick={() => setAddTab("mp2rss")}
+            >
+              微信公众号（Mp2RSS）
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={addTab === "web"}
+              className={`modal-tab ${addTab === "web" ? "active" : ""}`}
+              onClick={() => setAddTab("web")}
+            >
+              行业网站（MCP 数字员工）
+            </button>
+          </div>
 
-            <div>
-              <label className="field-label" htmlFor="add-source-group">归入研究分组</label>
-              <select
-                id="add-source-group"
-                className="select"
-                value={newSourceGroup}
-                onChange={(event) => setNewSourceGroup(event.target.value)}
-              >
-                <option value="">未分组</option>
-                {groups.map((group) => (
-                  <option key={group.id} value={group.id}>
-                    {group.name}
-                  </option>
-                ))}
-              </select>
-              <small className="field-hint">
-                新订阅将按当前全局同步频率（{formatPollIntervalPhrase(globalPollIntervalSec)}）自动检查更新。
-              </small>
-            </div>
-          </form>
+          {addTab === "mp2rss" ? (
+            <form
+              id="add-mp2rss-form"
+              onSubmit={(event) => void addMp2RssSource(event)}
+              style={{ display: "flex", flexDirection: "column", gap: 14 }}
+            >
+              <div>
+                <label className="field-label" htmlFor="add-source-url">
+                  任意一篇该公众号的文章链接
+                </label>
+                <input
+                  id="add-source-url"
+                  className="input"
+                  type="url"
+                  required
+                  autoFocus
+                  disabled={busy === "add-mp2rss"}
+                  value={articleUrl}
+                  onChange={(event) => setArticleUrl(event.target.value)}
+                  placeholder="https://mp.weixin.qq.com/s/..."
+                />
+                <small className="field-hint">
+                  系统将调用 Mp2RSS 识别并登记整号订阅（不抓取该示例文章）。Mp2RSS 首次订阅仅收录后续新文章，通常发文后 2–3 小时内可同步；历史文章可前往「文章资料库」点击「批量导入文章」补录。
+                </small>
+              </div>
+
+              <div>
+                <label className="field-label" htmlFor="add-source-group">归入研究分组</label>
+                <select
+                  id="add-source-group"
+                  className="select"
+                  value={newSourceGroup}
+                  onChange={(event) => setNewSourceGroup(event.target.value)}
+                >
+                  <option value="">未分组</option>
+                  {groups.map((group) => (
+                    <option key={group.id} value={group.id}>
+                      {group.name}
+                    </option>
+                  ))}
+                </select>
+                <small className="field-hint">
+                  新订阅将按当前公众号全局同步频率（{formatPollIntervalPhrase(globalPollIntervalSec)}）自动检查更新。
+                </small>
+              </div>
+            </form>
+          ) : (
+            <form
+              id="add-web-source-form"
+              onSubmit={(event) => void addWebSource(event)}
+              style={{ display: "flex", flexDirection: "column", gap: 14 }}
+            >
+              <div>
+                <label className="field-label" htmlFor="add-web-url">
+                  网站或栏目入口 URL
+                </label>
+                <input
+                  id="add-web-url"
+                  className="input"
+                  type="url"
+                  required
+                  autoFocus
+                  disabled={busy === "add-web"}
+                  value={webSiteUrl}
+                  onChange={(event) => setWebSiteUrl(event.target.value)}
+                  placeholder="https://news.foodmate.net/ 或 https://news.foodmate.net/yujing/"
+                />
+                <small className="field-hint">
+                  支持按整站或细分栏目路径分别登记，归属当前工作空间独占。首次采集时数字员工会自动探查 RSS/列表结构并写回站点画像。
+                </small>
+              </div>
+
+              <div>
+                <label className="field-label" htmlFor="add-web-name">来源显示名称（可选）</label>
+                <input
+                  id="add-web-name"
+                  className="input"
+                  maxLength={64}
+                  disabled={busy === "add-web"}
+                  value={webSiteName}
+                  onChange={(event) => setWebSiteName(event.target.value)}
+                  placeholder="留空则默认使用域名，例如：食品伙伴网 · 国际预警"
+                />
+              </div>
+
+              <div className="form-grid-2">
+                <div>
+                  <label className="field-label" htmlFor="add-web-group">归入研究分组</label>
+                  <select
+                    id="add-web-group"
+                    className="select"
+                    value={newSourceGroup}
+                    onChange={(event) => setNewSourceGroup(event.target.value)}
+                  >
+                    <option value="">未分组</option>
+                    {groups.map((group) => (
+                      <option key={group.id} value={group.id}>
+                        {group.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="field-label" htmlFor="add-web-interval">计划采集频率</label>
+                  <select
+                    id="add-web-interval"
+                    className="select"
+                    value={webPollIntervalSec}
+                    onChange={(event) => setWebPollIntervalSec(Number(event.target.value))}
+                  >
+                    {WEB_POLL_INTERVAL_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {canManageTokens && (
+                <div className="inline-alert info" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  <span>需在「系统配置 → MCP 服务令牌」签发令牌并配置到本空间 Octop 数字员工。</span>
+                  <button
+                    type="button"
+                    className="btn btn-soft btn-sm"
+                    onClick={() => {
+                      setAddModalOpen(false);
+                      navigate("settings", { tab: "tokens" });
+                    }}
+                  >
+                    去管理服务令牌 →
+                  </button>
+                </div>
+              )}
+            </form>
+          )}
         </Modal>
       )}
 
@@ -821,7 +1073,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                       <span style={{ width: 12, height: 12, borderRadius: "50%", background: group.color }} />
                       <strong>{group.name}</strong>
-                      <span className="badge badge-neutral num">{group.source_count} 个号</span>
+                      <span className="badge badge-neutral num">{group.source_count} 个来源</span>
                     </div>
                     <div style={{ display: "flex", gap: 4 }}>
                       <button

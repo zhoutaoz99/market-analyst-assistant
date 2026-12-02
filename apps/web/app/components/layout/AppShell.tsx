@@ -200,7 +200,8 @@ export function AppShell() {
   const canReadDashboard = permissionSet.has("dashboard:read");
   const canReadReports = permissionSet.has("reports:read");
   const canImport = permissionSet.has("documents:import");
-  const canConfigureSettings = isPlatformAdmin || permissionSet.has("settings:manage");
+  const canConfigureSettings =
+    isPlatformAdmin || permissionSet.has("settings:manage") || permissionSet.has("tokens:manage");
 
   const refreshShell = useCallback(() => {
     Promise.all([

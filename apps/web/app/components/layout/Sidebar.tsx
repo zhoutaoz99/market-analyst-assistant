@@ -35,6 +35,7 @@ export interface NavItemConfig {
   badge?: (health: ShellHealthSummary) => string | undefined;
   platformAdminOnly?: boolean;
   requiredPermission?: TenantPermission;
+  requiredAnyPermissions?: TenantPermission[];
   allowIfPlatformAdmin?: boolean;
 }
 
@@ -64,16 +65,16 @@ export const NAV_GROUPS: Array<{ label: string; items: NavItemConfig[] }> = [
     items: [
       {
         id: "sources",
-        label: "公众号订阅",
-        subtitle: "按研究主题管理自动同步与分组",
+        label: "订阅源管理",
+        subtitle: "管理公众号与行业网站自动采集与研究分组",
         icon: SourcesIcon,
         badge: (h) => (h.loaded ? String(h.sourceCount) : undefined),
         requiredPermission: "sources:read",
       },
       {
         id: "timeline",
-        label: "公众号时间线",
-        subtitle: "单号按发布时间脉络追踪核心观点",
+        label: "来源时间线",
+        subtitle: "按发布时间脉络追踪单个来源核心观点",
         icon: TimelineIcon,
         requiredPermission: "documents:read",
       },
@@ -108,9 +109,9 @@ export const NAV_GROUPS: Array<{ label: string; items: NavItemConfig[] }> = [
       {
         id: "settings",
         label: "系统配置",
-        subtitle: "管理空间投递通道与平台基础设施配置",
+        subtitle: "管理空间投递通道、MCP 服务令牌与平台基础设施",
         icon: SettingsIcon,
-        requiredPermission: "settings:manage",
+        requiredAnyPermissions: ["settings:manage", "tokens:manage"],
         allowIfPlatformAdmin: true,
       },
       {
@@ -132,6 +133,10 @@ export function canAccessNavItem(
   hasPermission: (perm: TenantPermission) => boolean,
 ): boolean {
   if (item.platformAdminOnly) return isPlatformAdmin;
+  if (item.requiredAnyPermissions?.length) {
+    if (item.requiredAnyPermissions.some((perm) => hasPermission(perm))) return true;
+    return Boolean(item.allowIfPlatformAdmin && isPlatformAdmin);
+  }
   if (item.requiredPermission) {
     if (hasPermission(item.requiredPermission)) return true;
     return Boolean(item.allowIfPlatformAdmin && isPlatformAdmin);

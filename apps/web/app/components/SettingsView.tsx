@@ -2,15 +2,20 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
-import { DEFAULT_MP2RSS_POLL_INTERVAL_SEC, formatPollIntervalPhrase } from "../lib/markdown";
+import {
+  copyTextToClipboard,
+  DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
+  formatPollIntervalPhrase,
+} from "../lib/markdown";
 import type { DeliveryConfig, LlmConfig, Mp2RssConfig, OidcConfig } from "../lib/types";
 import { useAppShell } from "./layout/AppContext";
 import { DeliverySettingsSection } from "./settings/DeliverySettingsSection";
 import { LlmSettingsSection } from "./settings/LlmSettingsSection";
 import { Mp2RssSettingsSection } from "./settings/Mp2RssSettingsSection";
 import { OidcSettingsSection } from "./settings/OidcSettingsSection";
+import { ServiceTokensSettingsSection } from "./settings/ServiceTokensSettingsSection";
 import type { SettingsSectionId, TestResultState } from "./settings/types";
-import { SendIcon, ShieldIcon, SourcesIcon, SparkleIcon } from "./ui/Icons";
+import { KeyIcon, SendIcon, ShieldIcon, SourcesIcon, SparkleIcon } from "./ui/Icons";
 import { useToast } from "./ui/ToastProvider";
 
 interface OidcTestResponse {
@@ -98,18 +103,21 @@ export function SettingsView() {
   const { toast } = useToast();
 
   const canManageDelivery = hasPermission("settings:manage");
+  const canManageTokens = hasPermission("tokens:manage");
   const allowedSections = useMemo<SettingsSectionId[]>(() => {
     const sections: SettingsSectionId[] = [];
     if (isPlatformAdmin) sections.push("mp2rss", "llm");
     if (canManageDelivery) sections.push("delivery");
+    if (canManageTokens) sections.push("tokens");
     if (isPlatformAdmin) sections.push("oidc");
     return sections;
-  }, [canManageDelivery, isPlatformAdmin]);
+  }, [canManageDelivery, canManageTokens, isPlatformAdmin]);
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
     () => allowedSections[0] ?? "delivery",
   );
   const [loaded, setLoaded] = useState(false);
+  const [activeTokenCount, setActiveTokenCount] = useState<number | null>(null);
 
   const [mp2rss, setMp2Rss] = useState<Mp2RssConfig>(DEFAULT_MP2RSS);
   const [llm, setLlm] = useState<LlmConfig>(DEFAULT_LLM);
@@ -162,6 +170,7 @@ export function SettingsView() {
       Promise<LlmConfig | null>,
       Promise<DeliveryConfig | null>,
       Promise<OidcConfig | null>,
+      Promise<{ items: Array<{ status: string }> } | null>,
     ] = [
       isPlatformAdmin ? api<Mp2RssConfig>("/v1/settings/mp2rss") : Promise.resolve(null),
       isPlatformAdmin ? api<LlmConfig>("/v1/settings/llm") : Promise.resolve(null),
@@ -169,10 +178,13 @@ export function SettingsView() {
         ? api<DeliveryConfig>("/v1/tenants/current/settings/delivery")
         : Promise.resolve(null),
       isPlatformAdmin ? api<OidcConfig>("/v1/settings/oidc") : Promise.resolve(null),
+      canManageTokens
+        ? api<{ items: Array<{ status: string }> }>("/v1/service-tokens").catch(() => null)
+        : Promise.resolve(null),
     ];
 
     Promise.all(requests)
-      .then(([m, l, d, o]) => {
+      .then(([m, l, d, o, tok]) => {
         if (cancelled) return;
         const nextMp2Rss = m
           ? { ...DEFAULT_MP2RSS, ...m, pollIntervalSec: m.pollIntervalSec ?? DEFAULT_MP2RSS_POLL_INTERVAL_SEC }
@@ -186,6 +198,9 @@ export function SettingsView() {
         setDelivery(nextDelivery);
         setOidc(nextOidc);
         setAdminEmpInput(nextAdminInput);
+        setActiveTokenCount(
+          tok ? (tok.items ?? []).filter((item) => item.status === "active").length : null,
+        );
         setSaved({
           mp2rss: nextMp2Rss,
           llm: nextLlm,
@@ -204,7 +219,7 @@ export function SettingsView() {
     return () => {
       cancelled = true;
     };
-  }, [allowedSections, canManageDelivery, currentTenant?.id, isPlatformAdmin, toast]);
+  }, [allowedSections, canManageDelivery, canManageTokens, currentTenant?.id, isPlatformAdmin, toast]);
 
   const effectiveSection: SettingsSectionId = allowedSections.includes(activeSection)
     ? activeSection
@@ -293,7 +308,7 @@ export function SettingsView() {
   async function copyText(text: string, label: string) {
     if (!text) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await copyTextToClipboard(text);
       toast(`已复制${label}`);
     } catch {
       toast("浏览器拒绝访问剪贴板，请手动复制", "error");
@@ -302,7 +317,7 @@ export function SettingsView() {
 
   const dirtyMap = useMemo<Record<SettingsSectionId, boolean>>(() => {
     if (!loaded) {
-      return { mp2rss: false, llm: false, delivery: false, oidc: false };
+      return { mp2rss: false, llm: false, delivery: false, tokens: false, oidc: false };
     }
     return {
       mp2rss:
@@ -327,6 +342,7 @@ export function SettingsView() {
           delivery.mailFrom !== saved.delivery.mailFrom ||
           delivery.webhookUrl !== saved.delivery.webhookUrl ||
           delivery.webhookBearerToken !== saved.delivery.webhookBearerToken),
+      tokens: false,
       oidc:
         isPlatformAdmin &&
         (JSON.stringify(normalizeOidcCompare(oidc)) !== JSON.stringify(normalizeOidcCompare(saved.oidc)) ||
@@ -437,6 +453,25 @@ export function SettingsView() {
             : "neutral",
     },
     {
+      id: "tokens",
+      label: "MCP 服务令牌",
+      summary:
+        activeTokenCount !== null
+          ? `Octop 数字员工接入 · ${activeTokenCount} 个有效`
+          : "Octop 数字员工接入令牌",
+      icon: KeyIcon,
+      statusText: !loaded
+        ? "加载中"
+        : (activeTokenCount ?? 0) > 0
+          ? `${activeTokenCount} 个有效`
+          : "按需创建",
+      tone: !loaded
+        ? "neutral"
+        : (activeTokenCount ?? 0) > 0
+          ? "emerald"
+          : "neutral",
+    },
+    {
       id: "oidc",
       label: "wec-work 认证",
       summary: `${oidc.issuer ? oidc.issuer.replace(/^https?:\/\//, "") : "OIDC / SSO"}${
@@ -469,9 +504,11 @@ export function SettingsView() {
     },
   ];
 
-  const visibleNavItems = allNavItems.filter((item) =>
-    item.adminOnly ? isPlatformAdmin : canManageDelivery,
-  );
+  const visibleNavItems = allNavItems.filter((item) => {
+    if (item.adminOnly) return isPlatformAdmin;
+    if (item.id === "tokens") return canManageTokens;
+    return canManageDelivery;
+  });
   const showModuleNav = visibleNavItems.length > 1;
   const workspaceLabel = currentTenant ? `「${currentTenant.name}」` : "当前工作空间";
 
@@ -550,6 +587,15 @@ export function SettingsView() {
         />
       )}
 
+      {effectiveSection === "tokens" && canManageTokens && (
+        <ServiceTokensSettingsSection
+          workspaceLabel={workspaceLabel}
+          siteOrigin={siteOrigin}
+          onCopy={(text, label) => void copyText(text, label)}
+          onActiveCountChange={setActiveTokenCount}
+        />
+      )}
+
       {effectiveSection === "oidc" && isPlatformAdmin && (
         <OidcSettingsSection
           value={oidc}
@@ -579,17 +625,16 @@ export function SettingsView() {
     <div className="container">
       <div className="page-header">
         <div>
-          <h2>{isPlatformAdmin ? "系统与空间配置" : "空间投递配置"}</h2>
+          <h2>{isPlatformAdmin ? "系统与空间配置" : "空间配置"}</h2>
           <p>
             {isPlatformAdmin ? (
               <>
-                Mp2RSS、大模型与统一认证为<strong>平台级全局配置</strong>；报告投递通道仅作用于当前工作空间{" "}
-                <strong>{workspaceLabel}</strong>。所有敏感密钥经 <strong>AES-256-GCM</strong> 加密落盘。
+                Mp2RSS、大模型与统一认证为<strong>平台级全局配置</strong>；报告投递通道与 MCP 服务令牌仅作用于当前工作空间{" "}
+                <strong>{workspaceLabel}</strong>。所有敏感密钥均经加密/哈希存储。
               </>
             ) : (
               <>
-                当前仅配置工作空间 <strong>{workspaceLabel}</strong> 的报告投递通道（SMTP 与 Webhook）；数据源、大模型与统一认证由平台超级管理员统一维护。所有敏感密钥经{" "}
-                <strong>AES-256-GCM</strong> 加密存储。
+                当前管理工作空间 <strong>{workspaceLabel}</strong> 的报告投递通道与 MCP 服务令牌；平台数据源、大模型与统一认证由平台超级管理员统一维护。
               </>
             )}
           </p>
