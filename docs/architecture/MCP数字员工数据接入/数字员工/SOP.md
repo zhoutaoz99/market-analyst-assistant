@@ -20,7 +20,6 @@
 2. **派工输入必须完整**：每份派工写明 `source_id`、`source_name`、`site_url`、`profile_status`、`skill`、`skill_origin`、`provider_config`、`cursor` 及对应技能路径（不存在则写 `null`）。
 3. **空窗期与租约看护**：后台派发后不空轮询；等待期间监控已领取来源的 `lease_expires_at`，仅在剩余不足 5 分钟时由主理人调用 `renew_lease`（刚领取或剩余 ≥5 分钟无需提前续租）。
 4. **验收后再落盘与入库**：收到 `site-collector` 回报后，主理人读取暂存区的 `result.json`、`articles.json`（及按需 `profile.json`、`skill-draft.md`），核对域名白名单、人工技能保护与正文完整性后再落盘技能、调 `update_source_profile`、分批 `ingest_articles` 并收尾。
-5. **降级兜底**：仅当角色卡不可用或人工指令要求单步直跑时，主理人才直接在自身上下文内按下方单源规则串行执行。
 
 ## 领取任务
 
@@ -31,13 +30,14 @@
 3. 对每个 lease：
    - 检查 `lease_expires_at`；仅在剩余不足 5 分钟时先调用 `renew_lease`（剩余 ≥5 分钟无需提前续租）。
    - 读取 `first_sync`、`profile_status`、`skill`、`skill_version`、`skill_origin`、`provider_config`（站点、频道、编码、策略、白名单、限额）与 `cursor`。
-   - 检查工作区 `.octop/skills/<skill>/SKILL.md` 是否存在（除 `skill_origin="manual"` 外，技能名一律固定按 `auto-<host>` 计算：取 `site_url` 完整小写主机名并保留 `www` 等子域前缀，将 `.` 替换为 `-`，如 `auto-www-example-com`），将技能路径（或 `null`）连同来源信息派发给 `site-collector` 后台执行（不传 `lease_id`，同轮并发 ≤6 个来源）。
-   - 子角色返回后，主理人验收其暂存目录交付物并依次完成「技能落盘与画像写回 → 批量入库 → 租约收尾」。
-   - 若降级由主理人直跑，则按下方「技能现场生成与更新 / 抓取顺序 / 抽取」步骤直接执行；`cursor.last_seen_published_at` 首轮为空时只抓最近 2 天。
+   - 检查工作区 `.octop/skills/<skill>/SKILL.md` 是否存在（除 `skill_origin="manual"` 外，技能名一律固定按 `auto-<host>` 计算：取 `site_url` 完整小写主机名并保留 `www` 等子域前缀，将 `.` 替换为 `-`，如 `auto-www-example-com`）。所有领取到的来源（无论是否已有站点技能）均按来源创建归属 `site-collector` 的工作项，并将技能路径（或 `null`）连同来源信息并行派发给 `site-collector` 后台执行（不传 `lease_id`，同轮并发 ≤6 个来源）。
+   - 等待期间由主理人看护租约；各 `site-collector` 返回后，主理人验收其暂存目录交付物并依次完成「技能落盘与画像写回 → 批量入库 → 租约收尾」。
+
+> 以下「技能现场生成与更新」「抓取顺序」「抽取」为单源采集与验收标准：网页探查、抓取、抽取与技能起草由 `site-collector` 在独立上下文中执行并交付暂存文件，主理人按此标准验收后执行技能落盘、`update_source_profile`、入库与收尾。
 
 ## 技能现场生成与更新
 
-当 `claim_due_sources` 返回 `skill=null`、`profile_status='pending'`，或工作区没有对应技能时，在租约内完成以下步骤。
+当 `claim_due_sources` 返回 `skill=null`、`profile_status='pending'`，或工作区没有对应技能时，由 `site-collector` 在租约内完成探查与技能起草，主理人验收后落盘并写回画像。
 
 ### 1. 站点画像
 
@@ -74,13 +74,12 @@ metadata:
 
 ### 4. 验证通过
 
-1. 保存正式技能文件。
+1. 直接保存为正式技能文件（`.octop/skills/auto-<host>/SKILL.md`）并立即生效，在每轮报告中记录技能名与版本。
 2. 调用 `update_source_profile` 写回：
    - `site_name`（网站实际显示名称，默认中文名，勿填域名）；
    - `skill`、`skill_version`、`skill_origin="auto"`；
    - `allowed_hosts`、`rss`、`channels`、`daily_archive`、`detail`、`rate_limit`。
 3. 本轮直接按新技能抓取。
-4. 创建一条「复核自动生成技能」工作项，附技能路径与验证结果。
    - **存量补齐**：常规同步中若发现来源的 `provider_config.site_name` 缺失或仍等于裸域名，可在收尾前通过 `update_source_profile` 顺手补写正确的中文 `site_name`。
 
 ### 5. 验证失败
@@ -243,6 +242,6 @@ metadata:
 - [ ] 每个 lease 都已 complete 或 report。
 - [ ] 没有未提交的已抽取文章。
 - [ ] 首次同步已写回 profile，`profile_status='ready'`。
-- [ ] 自动生成的技能有版本号，并创建了复核工作项。
+- [ ] 自动生成的技能已带版本号保存启用，并在每轮报告中记录。
 - [ ] 失败来源都有工作项或明确的错误上报。
 - [ ] 本轮报告已写入。

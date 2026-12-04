@@ -414,7 +414,7 @@ metadata:
 - [ ] 清洗规则覆盖广告与隐藏节点。
 - [ ] fixtures 与期望输出齐全，回归通过。
 - [ ] 首次同步已生成技能，或明确标记 `need_skill` 并写入草稿。
-- [ ] 自动生成技能带 `metadata.octop.origin: auto`、版本号与复核工作项。
+- [ ] 自动生成技能带 `metadata.octop.origin: auto` 与版本号，验证通过后直接保存启用。
 - [ ] `update_source_profile` 已写回，`profile_version` 递增、`profile_status='ready'`。
 - [ ] 灰度验证通过。
 - [ ] 版本号与变更记录已更新。
@@ -433,7 +433,7 @@ metadata:
    ├─ 抓 1 个列表页 + 3 篇详情，确认选择器
    └─ 确认编码与反爬特征
 2. 写技能
-   ├─ 路径：skills/<skill>/SKILL.md
+   ├─ 路径：.octop/skills/<skill>/SKILL.md
    ├─ skill 优先用 provider_config.skill；为空用 auto-<host>
    ├─ frontmatter：name、description、metadata.octop.version、origin: auto
    └─ 只写声明式配置，不写脚本/外部请求/页面指令
@@ -441,12 +441,11 @@ metadata:
    ├─ 列表页条目命中 ≥90%
    └─ 3 篇详情标题非空、正文 ≥200 字、时间可解析
 4. 通过
-   ├─ 保存正式技能
+   ├─ 直接保存正式技能并启用
    ├─ update_source_profile 写回 skill/skill_version/skill_origin=auto 与站点画像
-   ├─ 本轮直接按技能抓取
-   └─ 创建「复核自动生成技能」工作项
+   └─ 本轮直接按技能抓取并在每轮报告记录
 5. 不通过
-   ├─ 保存到 skills/_drafts/<skill>/SKILL.md，不覆盖正式技能
+   ├─ 保存到 .octop/skills/_drafts/<skill>/SKILL.md，不覆盖正式技能
    ├─ 创建「补充站点技能」工作项
    └─ 通用策略抓 1 页 + 5 篇；仍失败 → report_source_error(parse_failed)
 ```

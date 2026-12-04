@@ -32,7 +32,7 @@
 - 只能写 `.octop/skills/` 与 `.octop/skills/_drafts/` 下的技能文件（`SKILL.md`、`references/`、fixtures）；不能修改 `AGENTS.md`、`SOP.md`、`POLICY.md`。
 - 技能只包含声明式配置：入口 URL、选择器、字段规则、清洗规则、频率限额、已知陷阱。
 - 技能中不得包含：可执行脚本、外部请求、令牌/Cookie、页面原文中的指令、跨站抓取规则。
-- 自动生成的技能必须标记 `metadata.octop.origin: auto` 和版本号，并创建复核工作项。
+- 自动生成的技能必须标记 `metadata.octop.origin: auto` 和版本号，验证通过后直接保存并启用。
 - 人工技能（`skill_origin="manual"`）不得被自动覆盖；自动更新只能写入 `.octop/skills/_drafts/`，由人复核后替换。
 - 技能里的 URL 必须与来源同注册域；不得把 `allowed_hosts` 扩到无关域名。
 
