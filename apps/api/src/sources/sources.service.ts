@@ -545,6 +545,7 @@ export class SourcesService {
       const current = await client.query<{
         id: string;
         name: string;
+        alias_name: string | null;
         platform: string;
         binding_id: string | null;
         provider: string | null;
@@ -553,6 +554,7 @@ export class SourcesService {
       }>(
         `SELECT s.id,
                 COALESCE(NULLIF(ts.alias_name, ''), s.name) AS name,
+                NULLIF(btrim(ts.alias_name), '') AS alias_name,
                 s.platform,
                 b.id AS binding_id,
                 b.provider,
@@ -611,6 +613,7 @@ export class SourcesService {
       );
 
       let resetProfile = false;
+      let effectiveName = binding.name;
 
       if (sharedWithOtherTenants) {
         // Shared source (ADR-1): hide shared documents for this tenant without affecting other tenants
@@ -674,16 +677,15 @@ export class SourcesService {
                 : {};
             const siteUrl = typeof currentCfg.site_url === "string" ? currentCfg.site_url : "";
             const validated = siteUrl ? validatePublicWebUrl(siteUrl) : null;
+            const manualAlias = binding.alias_name?.trim() || null;
+            const resetDisplayName = manualAlias ?? validated?.hostname ?? null;
             const nextVersion =
               (typeof currentCfg.profile_version === "number" && Number.isFinite(currentCfg.profile_version)
                 ? Math.trunc(currentCfg.profile_version)
                 : 1) + 1;
             const initialProfile = {
               site_url: validated?.normalizedEntryUrl ?? siteUrl,
-              site_name:
-                typeof currentCfg.site_name === "string" && currentCfg.site_name.trim()
-                  ? currentCfg.site_name.trim()
-                  : binding.name,
+              site_name: manualAlias,
               allowed_hosts: validated
                 ? Array.from(new Set([validated.hostname, validated.registrableDomain]))
                 : Array.isArray(currentCfg.allowed_hosts)
@@ -711,6 +713,15 @@ export class SourcesService {
                WHERE id = $1`,
               [binding.binding_id, JSON.stringify(initialProfile)],
             );
+            if (resetDisplayName && binding.platform === "web_site") {
+              await client.query(
+                `UPDATE sources
+                 SET name = $2, updated_at = now()
+                 WHERE id = $1 AND platform = 'web_site'`,
+                [id, resetDisplayName],
+              );
+              effectiveName = resetDisplayName;
+            }
             resetProfile = true;
           } else if (binding.provider === "mp2rss") {
             await client.query(
@@ -744,7 +755,7 @@ export class SourcesService {
       return {
         reset: true as const,
         id,
-        name: binding.name,
+        name: effectiveName,
         cleared_documents: clearedDocuments,
         reset_sync_state: !sharedWithOtherTenants,
         reset_profile: resetProfile,

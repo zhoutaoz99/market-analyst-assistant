@@ -303,14 +303,15 @@ describe("SourcesService", () => {
   });
 
   it("resets an exclusive MCP source's documents, receipts, tombstones, lease, cursor, and optionally its site profile", async () => {
-    const runReset = async (resetProfile: boolean) => {
+    const runReset = async (resetProfile: boolean, aliasName: string | null = null) => {
       const clientQuery = jest.fn(async (sql: string, _params?: unknown[]) => {
         if (sql.includes("FOR UPDATE OF ts, s")) {
           return {
             rowCount: 1,
             rows: [{
               id: "src_mcp_1",
-              name: "食品伙伴网",
+              name: aliasName ?? "食品伙伴网",
+              alias_name: aliasName,
               platform: "web_site",
               binding_id: "bnd_mcp_1",
               provider: "mcp",
@@ -386,10 +387,11 @@ describe("SourcesService", () => {
     expect(String(keepBindingUpdate?.[0])).toContain("last_sync_created = NULL");
     expect(String(keepBindingUpdate?.[0])).not.toContain("provider_config = $2");
 
-    // 2. Reset with resetProfile=true
+    // 2. Reset with resetProfile=true (no manual alias -> resets auto-discovered site_name & sources.name to hostname)
     const wiped = await runReset(true);
     expect(wiped.result).toMatchObject({
       reset: true,
+      name: "news.foodmate.net",
       reset_sync_state: true,
       reset_profile: true,
     });
@@ -399,13 +401,29 @@ describe("SourcesService", () => {
     const savedProfile = JSON.parse(String(wipeBindingUpdate?.[1]?.[1]));
     expect(savedProfile).toMatchObject({
       site_url: "https://news.foodmate.net/",
-      site_name: "食品伙伴网",
+      site_name: null,
       allowed_hosts: ["news.foodmate.net", "foodmate.net"],
       profile_version: 4,
       profile_status: "pending",
       skill: null,
       channels: [],
     });
+    expect(wiped.clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE sources\n                 SET name = $2"),
+      ["src_mcp_1", "news.foodmate.net"],
+    );
+
+    // 3. Reset with resetProfile=true & manual alias -> preserves manual alias
+    const wipedAliased = await runReset(true, "我的食安站");
+    expect(wipedAliased.result).toMatchObject({
+      reset: true,
+      name: "我的食安站",
+      reset_profile: true,
+    });
+    const aliasedBindingUpdate = wipedAliased.clientQuery.mock.calls.find(([sql]) =>
+      String(sql).includes("UPDATE source_provider_bindings"),
+    );
+    expect(JSON.parse(String(aliasedBindingUpdate?.[1]?.[1])).site_name).toBe("我的食安站");
   });
 
   it("strips mp_last_article_at on exclusive Mp2RSS reset and isolates shared Mp2RSS sources (ADR-1)", async () => {

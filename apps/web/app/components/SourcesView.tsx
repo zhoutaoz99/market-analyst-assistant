@@ -1538,9 +1538,9 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                 <div>
                   <strong>同时重置站点画像与技能绑定</strong>
                   <small>
-                    勾选后将清空已探查的频道/选择器配置与技能绑定
+                    勾选后将清空已探查的频道/选择器配置、技能绑定
                     {resetTarget.skill ? `（${resetTarget.skill}）` : ""}
-                    ，恢复为「待探查」状态。
+                    及自动识别的网站名称，恢复为「待探查」状态。
                   </small>
                 </div>
               </label>
