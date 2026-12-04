@@ -17,7 +17,7 @@
 | `POLICY.md` | 授权、派工隔离与合规红线 | 员工工作区根目录 |
 | `agents/site-collector.md` | 站点抓取专员角色卡（按来源并行抓取与清洗，隔离网页 HTML 上下文） | 员工工作区 `agents/`（导入后自动编译为可用角色） |
 | `agent.config.json` | Agent 创建参数、MCP 连接、排班、工具审批参考 | 按 §4 逐步应用（不打入模板 ZIP） |
-| `skills/foodmate/SKILL.md` | 食品伙伴网站点技能 | 员工工作区 `skills/foodmate/`（导入后自动注册启用） |
+| `skills/auto-news-foodmate-net/SKILL.md` | 食品伙伴网站点技能 | 员工工作区 `skills/auto-news-foodmate-net/`（导入后自动注册启用） |
 
 Octop 的数字员工会把 `AGENTS.md`、`SOP.md`、`POLICY.md` 作为常驻岗位文件加载（`EmployeeSettings.memory_files` 默认包含三者），平台在每轮开始时注入运行契约（工具名、工作区路径、收尾协议），因此这三个文件只写业务，不重复平台机制。
 
@@ -147,10 +147,10 @@ curl -X POST http://<octop>/api/connectors/custom-mcp/test \
 AGENTS.md
 SOP.md
 POLICY.md
-skills/foodmate/SKILL.md
+skills/auto-news-foodmate-net/SKILL.md
 ```
 
-`skills/foodmate/SKILL.md` 是示例技能，不是必需项。新站点在首次同步时由员工现场探查并生成技能，写入 `skills/<skill>/SKILL.md`，同时通过 `update_source_profile` 写回技能名与版本。模板导入要求包内至少包含 `AGENTS.md`。
+`skills/auto-news-foodmate-net/SKILL.md` 是示例技能，不是必需项。新站点在首次同步时由员工现场探查并生成技能，写入 `skills/<skill>/SKILL.md`，同时通过 `update_source_profile` 写回技能名与版本。模板导入要求包内至少包含 `AGENTS.md`。
 
 ### 步骤 4：创建 Agent
 
@@ -270,7 +270,7 @@ curl -X POST http://<octop>/api/agents/<agent_id>/employee/runs \
 
 ```text
 skills/
-├── foodmate/
+├── auto-news-foodmate-net/
 │   ├── SKILL.md
 │   └── references/
 │       └── fixtures/
@@ -286,7 +286,7 @@ skills/
 
 ```yaml
 ---
-name: foodmate
+name: auto-news-foodmate-net
 description: 食品伙伴网资讯抓取：RSS 优先，列表页补齐，详情页抽取标题、时间、来源、正文。Use when collecting food safety news from news.foodmate.net.
 metadata:
   octop:
@@ -332,7 +332,7 @@ metadata:
 {
   "site_url": "https://news.foodmate.net/",
   "site_name": "食品伙伴网",
-  "skill": "foodmate",
+  "skill": "auto-news-foodmate-net",
   "allowed_hosts": ["news.foodmate.net", "www.foodmate.net"],
   "encoding": "utf-8",
   "strategy": ["rss", "list", "daily_archive"],

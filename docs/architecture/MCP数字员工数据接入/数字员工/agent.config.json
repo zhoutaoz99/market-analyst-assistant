@@ -73,7 +73,7 @@
     "SOP.md",
     "POLICY.md",
     "agents/site-collector.md",
-    "skills/foodmate/SKILL.md"
+    "skills/auto-news-foodmate-net/SKILL.md"
   ],
   "tool_approvals": {
     "auto_approve": [
@@ -91,8 +91,8 @@
   },
   "skills": [
     {
-      "name": "foodmate",
-      "path": "skills/foodmate/SKILL.md",
+      "name": "auto-news-foodmate-net",
+      "path": "skills/auto-news-foodmate-net/SKILL.md",
       "enabled": true
     }
   ]
