@@ -83,8 +83,8 @@
         "en": "Inspect errored sources and draft updated selectors when layouts changed"
       },
       "prompt": {
-        "zh": "请检查最近报错或解析失败的网站来源：读取其来源配置与现有技能，判断属于站点改版、限流还是反爬拦截；若确认改版，请按 POLICY.md 在 skills/_drafts/ 生成验证后的新版本草稿并说明变更点。",
-        "en": "Inspect recently failed web sources using their config and current skills to diagnose redesign vs rate-limiting vs blocking. If redesigned, draft updated selectors under skills/_drafts/ per POLICY.md."
+        "zh": "请检查最近报错或解析失败的网站来源：读取其来源配置与现有技能，判断属于站点改版、限流还是反爬拦截；若确认改版，请按 POLICY.md 在 .octop/skills/_drafts/ 生成验证后的新版本草稿并说明变更点。",
+        "en": "Inspect recently failed web sources using their config and current skills to diagnose redesign vs rate-limiting vs blocking. If redesigned, draft updated selectors under .octop/skills/_drafts/ per POLICY.md."
       },
       "color": "#f3effa",
       "icon_name": "wrench"

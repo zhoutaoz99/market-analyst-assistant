@@ -11,7 +11,7 @@
 
 | 归属 | 负责动作 | 原因 |
 | --- | --- | --- |
-| **主理人（唯一写入口）** | `claim_due_sources`、`renew_lease`、派工与验收暂存文件、正式写入 `skills/` 与 `skills/_drafts/`、`update_source_profile`、`ingest_articles`、`complete_source_sync`、`report_source_error`、汇总每轮报告 | 掌握 `lease_id` 与正式落库/技能目录写权限，避免跨源污染与网页提示注入越权 |
+| **主理人（唯一写入口）** | `claim_due_sources`、`renew_lease`、派工与验收暂存文件、正式写入 `.octop/skills/` 与 `.octop/skills/_drafts/`、`update_source_profile`、`ingest_articles`、`complete_source_sync`、`report_source_error`、汇总每轮报告 | 掌握 `lease_id` 与正式落库/技能目录写权限，避免跨源污染与网页提示注入越权 |
 | **`site-collector`（按来源纵切）** | 单次仅处理 **1 个来源**：读该站点的 `SKILL.md`、抓 RSS/列表页、调用只读 `check_known_urls` 过滤新链接、抓新文章详情与清洗 HTML（或首次探查/改版起草），向暂存目录交付 `result.json`、`articles.json`（及按需 `profile.json`、`skill-draft.md`） | 隔离海量网页 HTML 上下文、支持多来源后台并行、用完即弃 |
 
 **派工纪律**：
@@ -31,7 +31,7 @@
 3. 对每个 lease：
    - 检查 `lease_expires_at`；仅在剩余不足 5 分钟时先调用 `renew_lease`（剩余 ≥5 分钟无需提前续租）。
    - 读取 `first_sync`、`profile_status`、`skill`、`skill_version`、`skill_origin`、`provider_config`（站点、频道、编码、策略、白名单、限额）与 `cursor`。
-   - 检查工作区 `skills/<skill>/SKILL.md` 是否存在（除 `skill_origin="manual"` 外，技能名一律固定按 `auto-<host>` 计算：取 `site_url` 完整小写主机名并保留 `www` 等子域前缀，将 `.` 替换为 `-`，如 `auto-www-example-com`），将技能路径（或 `null`）连同来源信息派发给 `site-collector` 后台执行（不传 `lease_id`，同轮并发 ≤6 个来源）。
+   - 检查工作区 `.octop/skills/<skill>/SKILL.md` 是否存在（除 `skill_origin="manual"` 外，技能名一律固定按 `auto-<host>` 计算：取 `site_url` 完整小写主机名并保留 `www` 等子域前缀，将 `.` 替换为 `-`，如 `auto-www-example-com`），将技能路径（或 `null`）连同来源信息派发给 `site-collector` 后台执行（不传 `lease_id`，同轮并发 ≤6 个来源）。
    - 子角色返回后，主理人验收其暂存目录交付物并依次完成「技能落盘与画像写回 → 批量入库 → 租约收尾」。
    - 若降级由主理人直跑，则按下方「技能现场生成与更新 / 抓取顺序 / 抽取」步骤直接执行；`cursor.last_seen_published_at` 首轮为空时只抓最近 2 天。
 
@@ -52,7 +52,7 @@
 ### 2. 生成技能文件
 
 - **技能命名规范（固定）**：除人工维护技能（`skill_origin="manual"`）保留既有名称外，自动生成的 `skill` 名称**一律固定为 `auto-<host>`**：取 `site_url` 的完整小写主机名（**保留 `www` 等完整子域前缀**），将所有 `.` 替换为 `-`，仅包含 `[a-z0-9-]` 且总长 ≤64，不得省略 `www`、自行简写或追加频道后缀（例如 `https://www.example.com/news` → `auto-www-example-com`、`https://news.example.com/` → `auto-news-example-com`）。
-- 路径固定为 `skills/auto-<host>/SKILL.md`（验证失败草稿路径为 `skills/_drafts/auto-<host>/SKILL.md`）；目录名、frontmatter 的 `name` 与 `update_source_profile` 写回的 `skill` 必须完全一致。
+- 路径固定为 `.octop/skills/auto-<host>/SKILL.md`（验证失败草稿路径为 `.octop/skills/_drafts/auto-<host>/SKILL.md`）；目录名、frontmatter 的 `name` 与 `update_source_profile` 写回的 `skill` 必须完全一致。
 - frontmatter 必须包含：
 
 ```yaml
@@ -85,14 +85,14 @@ metadata:
 
 ### 5. 验证失败
 
-1. 保存到 `skills/_drafts/<skill>/SKILL.md`，**不覆盖**正式技能。
+1. 保存到 `.octop/skills/_drafts/<skill>/SKILL.md`，**不覆盖**正式技能。
 2. 创建「补充站点技能」工作项。
 3. 用通用策略抓 1 个列表页 + 最多 5 篇详情；仍失败 → `report_source_error(kind="parse_failed")`。
 
 ### 6. 人工技能保护
 
 - `skill_origin="manual"` 的来源，`provider_config.skill` 指向人工技能。
-- 不要自动覆盖人工技能；需要改版时只写 `_drafts/` 并创建工作项。
+- 不要自动覆盖人工技能；需要改版时只写 `.octop/skills/_drafts/` 并创建工作项。
 - 人工技能的执行仍按 `provider_config` 与技能文件；发现不一致时以人工技能为准并上报。
 
 ### 7. 已有技能更新
@@ -100,7 +100,7 @@ metadata:
 - 技能执行后列表页命中 <50% 或详情正文为空 → 判定可能改版。
 - 先按技能里的回退选择器重试；仍失败 → 生成新版本草稿。
 - 新版本验证通过后版本号 +1，写回 profile；本轮可用新版本抓取。
-- 旧版本保留在 `_drafts/` 或版本历史中，便于回滚。
+- 旧版本保留在 `.octop/skills/_drafts/` 或版本历史中，便于回滚。
 
 ## 抓取顺序
 
