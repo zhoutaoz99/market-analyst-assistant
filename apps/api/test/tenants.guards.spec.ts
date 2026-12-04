@@ -129,6 +129,8 @@ describe("TenantContextGuard, PermissionsGuard & Controller Permission Matrix", 
 
     expect(() => run(SourcesController, "createMp2RssSource", viewerCtx)).toThrow(ForbiddenException);
     expect(() => run(SourcesController, "createWebSource", viewerCtx)).toThrow(ForbiddenException);
+    expect(() => run(SourcesController, "batchResetSources", viewerCtx)).toThrow(ForbiddenException);
+    expect(() => run(SourcesController, "batchDeleteSources", viewerCtx)).toThrow(ForbiddenException);
     expect(() => run(ServiceTokensController, "create", viewerCtx)).toThrow(ForbiddenException);
     expect(() => run(IngestionController, "sync", viewerCtx)).toThrow(ForbiddenException);
     expect(() => run(DocumentsController, "importWechatArticle", viewerCtx)).toThrow(ForbiddenException);
@@ -151,6 +153,8 @@ describe("TenantContextGuard, PermissionsGuard & Controller Permission Matrix", 
     const editorCtx = makeTenantCtx("editor");
     expect(run(SourcesController, "createMp2RssSource", editorCtx)).toBe(true);
     expect(run(SourcesController, "createWebSource", editorCtx)).toBe(true);
+    expect(run(SourcesController, "batchResetSources", editorCtx)).toBe(true);
+    expect(run(SourcesController, "batchDeleteSources", editorCtx)).toBe(true);
     expect(run(DocumentsController, "importWechatArticle", editorCtx)).toBe(true);
     expect(run(AgentController, "stream", editorCtx)).toBe(true);
     expect(() => run(TenantsController, "listMembers", editorCtx)).toThrow(ForbiddenException);

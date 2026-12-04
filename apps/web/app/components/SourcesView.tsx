@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, formatDate, relativeTime } from "../lib/api";
 import {
   copyTextToClipboard,
@@ -77,6 +77,38 @@ interface ResetSourceResult {
   shared_with_other_tenants: boolean;
 }
 
+interface BatchResetSourcesResult {
+  total: number;
+  succeeded: number;
+  failed: number;
+  cleared_documents: number;
+  reset_profile_count: number;
+  results: Array<
+    | {
+        id: string;
+        ok: true;
+        name: string;
+        cleared_documents: number;
+        reset_sync_state: boolean;
+        reset_profile: boolean;
+        shared_with_other_tenants: boolean;
+      }
+    | { id: string; ok: false; error: string }
+  >;
+}
+
+interface BatchDeleteSourcesResult {
+  total: number;
+  succeeded: number;
+  failed: number;
+  deleted_documents: number;
+  provider_deleted_count: number;
+  results: Array<
+    | { id: string; ok: true; name: string; deleted_documents: number; provider_deleted: boolean | null }
+    | { id: string; ok: false; error: string }
+  >;
+}
+
 function syncCounts(result: SyncResult) {
   const counts = `新增 ${result.created}，更新 ${result.updated}，去重 ${result.duplicated}`;
   const ignored = result.ignored ? `，保留已删除 ${result.ignored}` : "";
@@ -104,13 +136,18 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     () => health.mp2rssPollIntervalSec || DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
   );
 
-  // Modals
+  // Modals & batch selection
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addTab, setAddTab] = useState<"mp2rss" | "web">("mp2rss");
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [detailSourceId, setDetailSourceId] = useState<string | null>(null);
   const [resetSourceId, setResetSourceId] = useState<string | null>(null);
   const [resetProfile, setResetProfile] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchResetModalOpen, setBatchResetModalOpen] = useState(false);
+  const [batchResetProfile, setBatchResetProfile] = useState(false);
+  const [batchDeleteModalOpen, setBatchDeleteModalOpen] = useState(false);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
 
   // Add subscription form
   const [articleUrl, setArticleUrl] = useState("");
@@ -206,6 +243,50 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     () => (resetSourceId ? sources.find((s) => s.id === resetSourceId) ?? null : null),
     [resetSourceId, sources],
   );
+
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const selectedSources = useMemo(
+    () => sources.filter((source) => selectedIdSet.has(source.id)),
+    [selectedIdSet, sources],
+  );
+
+  const visibleSelectedCount = useMemo(
+    () => filteredSources.filter((source) => selectedIdSet.has(source.id)).length,
+    [filteredSources, selectedIdSet],
+  );
+
+  const allVisibleSelected = filteredSources.length > 0 && visibleSelectedCount === filteredSources.length;
+  const someVisibleSelected = visibleSelectedCount > 0 && !allVisibleSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  useEffect(() => {
+    const existingIds = new Set(sources.map((item) => item.id));
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => existingIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [sources]);
+
+  function toggleSelectSource(id: string) {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  }
+
+  function toggleSelectAllVisible() {
+    const visibleIds = filteredSources.map((item) => item.id);
+    if (!visibleIds.length) return;
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleIds);
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  }
 
   async function handleCopySyncDetail(text: string) {
     try {
@@ -398,6 +479,99 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     }
   }
 
+  async function confirmBatchReset() {
+    if (!selectedSources.length) return;
+    const targetIds = selectedSources.map((item) => item.id);
+    const hasMcp = selectedSources.some((item) => item.provider === "mcp");
+    setBusy("batch:reset");
+    try {
+      const res = await api<BatchResetSourcesResult>("/v1/sources/batch/reset", {
+        method: "POST",
+        body: JSON.stringify({
+          ids: targetIds,
+          resetProfile: hasMcp && batchResetProfile,
+        }),
+      });
+      setBatchResetModalOpen(false);
+      setBatchResetProfile(false);
+
+      const succeededIds = new Set(res.results.filter((r) => r.ok).map((r) => r.id));
+      setSelectedIds((prev) => prev.filter((id) => !succeededIds.has(id)));
+      if (detailSourceId && succeededIds.has(detailSourceId)) {
+        setDetailSourceId(null);
+      }
+
+      const firstError = res.results.find((r): r is { id: string; ok: false; error: string } => !r.ok)?.error;
+      if (res.failed === 0) {
+        const docText = res.cleared_documents ? `清空 ${res.cleared_documents} 篇文章` : "";
+        const profileText = res.reset_profile_count ? `重置 ${res.reset_profile_count} 个网站画像` : "";
+        const extra = [docText, profileText].filter(Boolean).join("，");
+        toast(`已批量清空 ${res.succeeded} 个来源${extra ? `（${extra}）` : ""}`);
+      } else if (res.succeeded > 0) {
+        toast(
+          `已清空 ${res.succeeded} 个来源，${res.failed} 个失败${firstError ? `（${firstError}）` : ""}`,
+          "warn",
+        );
+      } else {
+        toast(firstError || "批量清空失败", "error");
+      }
+
+      await load();
+      refreshShell();
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function confirmBatchDelete() {
+    if (!selectedSources.length) return;
+    const targetIds = selectedSources.map((item) => item.id);
+    setBusy("batch:delete");
+    try {
+      const res = await api<BatchDeleteSourcesResult>("/v1/sources/batch/delete", {
+        method: "POST",
+        body: JSON.stringify({ ids: targetIds }),
+      });
+      setBatchDeleteModalOpen(false);
+
+      const succeededIds = new Set(res.results.filter((r) => r.ok).map((r) => r.id));
+      setSelectedIds((prev) => prev.filter((id) => !succeededIds.has(id)));
+      if (detailSourceId && succeededIds.has(detailSourceId)) {
+        setDetailSourceId(null);
+      }
+      if (resetSourceId && succeededIds.has(resetSourceId)) {
+        setResetSourceId(null);
+      }
+
+      const firstError = res.results.find((r): r is { id: string; ok: false; error: string } => !r.ok)?.error;
+      if (res.failed === 0) {
+        const parts = [
+          res.provider_deleted_count ? `已在 Mp2RSS 取消订阅 ${res.provider_deleted_count} 个公众号` : "",
+          res.deleted_documents ? `删除 ${res.deleted_documents} 篇文章` : "",
+        ]
+          .filter(Boolean)
+          .join("，");
+        toast(`已批量删除 ${res.succeeded} 个来源${parts ? `（${parts}）` : ""}`, "warn");
+      } else if (res.succeeded > 0) {
+        toast(
+          `已删除 ${res.succeeded} 个来源，${res.failed} 个失败${firstError ? `（${firstError}）` : ""}`,
+          "warn",
+        );
+      } else {
+        toast(firstError || "批量删除失败", "error");
+      }
+
+      await load();
+      refreshShell();
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function syncSource(source: Source) {
     const isMcp = source.provider === "mcp";
     setBusy(`${source.id}:latest`);
@@ -500,6 +674,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   const hasCustomGlobalInterval = !MP2RSS_POLL_INTERVAL_OPTIONS.some(
     (option) => option.value === globalPollIntervalSec,
   );
+  const hasBulkSelection = canWriteSources && selectedSources.length > 0;
 
   return (
     <div className="container">
@@ -589,8 +764,8 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
       </div>
 
       <section className="card">
-        <div className="toolbar-row">
-          <div className="search-input-wrap">
+        <div className={`toolbar-row ${hasBulkSelection ? "has-bulk-selection" : ""}`}>
+          <div className="search-input-wrap" aria-hidden={hasBulkSelection || undefined}>
             <SearchIcon />
             <input
               className="input"
@@ -599,7 +774,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               placeholder="搜索来源名称、网址或技能…"
             />
           </div>
-          <div className="sources-toolbar-meta">
+          <div className="sources-toolbar-meta" aria-hidden={hasBulkSelection || undefined}>
             <div className="sources-global-sync">
               <label htmlFor="global-sync-interval">公众号同步频率</label>
               {isPlatformAdmin ? (
@@ -653,6 +828,53 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               </button>
             </div>
           </div>
+
+          {hasBulkSelection && (
+            <div className="sources-bulk-bar" role="region" aria-label="批量操作">
+              <div className="sources-bulk-info">
+                <span className="sources-bulk-count">
+                  已选择 <span className="num">{selectedSources.length}</span> 个来源
+                </span>
+                <span className="sources-bulk-sub">
+                  共 <span className="num">{selectedSources.reduce((sum, item) => sum + item.document_count, 0)}</span> 篇文章
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={Boolean(busy)}
+                  onClick={() => setSelectedIds([])}
+                >
+                  取消选择
+                </button>
+              </div>
+              <div className="sources-bulk-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={Boolean(busy)}
+                  onClick={() => {
+                    setBatchResetProfile(false);
+                    setBatchResetModalOpen(true);
+                  }}
+                >
+                  <span>
+                    批量清空（<span className="num">{selectedSources.length}</span>）
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={Boolean(busy)}
+                  onClick={() => setBatchDeleteModalOpen(true)}
+                >
+                  <TrashIcon width={14} height={14} />
+                  <span>
+                    批量删除（<span className="num">{selectedSources.length}</span>）
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="data-table-wrap">
@@ -664,6 +886,19 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
             <table className="modern-table">
               <thead>
                 <tr>
+                  {canWriteSources && (
+                    <th className="source-check-col">
+                      <input
+                        ref={selectAllRef}
+                        type="checkbox"
+                        className="source-check-input"
+                        checked={allVisibleSelected}
+                        disabled={Boolean(busy)}
+                        aria-label="全选当前列表来源"
+                        onChange={toggleSelectAllVisible}
+                      />
+                    </th>
+                  )}
                   <th>来源</th>
                   <th>研究分组</th>
                   <th>收录文章</th>
@@ -703,8 +938,22 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                         ? "danger"
                         : "warn";
 
+                  const isSelected = selectedIdSet.has(source.id);
+
                   return (
-                    <tr key={source.id}>
+                    <tr key={source.id} className={isSelected ? "is-selected" : undefined}>
+                      {canWriteSources && (
+                        <td className="source-check-col">
+                          <input
+                            type="checkbox"
+                            className="source-check-input"
+                            checked={isSelected}
+                            disabled={Boolean(busy)}
+                            aria-label={`选择 ${source.name}`}
+                            onChange={() => toggleSelectSource(source.id)}
+                          />
+                        </td>
+                      )}
                       <td>
                         <div className="source-identity">
                           <span className="source-avatar" style={{ background: avatarColor }}>
@@ -1545,6 +1794,187 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                 </div>
               </label>
             )}
+          </Modal>
+        );
+      })()}
+
+      {/* Batch Reset Sources Confirmation Modal */}
+      {batchResetModalOpen && selectedSources.length > 0 && (() => {
+        const isBatchBusy = busy === "batch:reset";
+        const totalDocs = selectedSources.reduce((sum, item) => sum + item.document_count, 0);
+        const mcpTargets = selectedSources.filter((item) => item.provider === "mcp");
+        const mp2rssTargets = selectedSources.filter((item) => item.provider === "mp2rss");
+        const activeLeaseTargets = mcpTargets.filter((item) =>
+          Boolean(item.sync_lease_until && new Date(item.sync_lease_until).getTime() > now),
+        );
+        const syncingMp2RssTargets = mp2rssTargets.filter((item) => item.provider_status === "syncing");
+
+        return (
+          <Modal
+            title={`批量清空 ${selectedSources.length} 个订阅源`}
+            onClose={() => {
+              if (isBatchBusy) return;
+              setBatchResetModalOpen(false);
+              setBatchResetProfile(false);
+            }}
+            footer={(
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={isBatchBusy}
+                  onClick={() => {
+                    setBatchResetModalOpen(false);
+                    setBatchResetProfile(false);
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={isBatchBusy}
+                  onClick={() => void confirmBatchReset()}
+                >
+                  {isBatchBusy ? "批量清空中…" : `确认清空（${selectedSources.length} 个）`}
+                </button>
+              </>
+            )}
+          >
+            <p className="source-reset-lead">
+              此操作将<strong>保留所选订阅源本身与分组配置</strong>，但会永久清空以下内容且无法撤销：
+            </p>
+            <ul className="source-reset-list">
+              <li>
+                删除所选 <strong className="num">{selectedSources.length}</strong> 个来源下共{" "}
+                <strong className="num">{totalDocs}</strong> 篇已收录文章，以及历史去重回执与删除墓碑记录；
+              </li>
+              <li>
+                重置最近同步时间、最新新增条数、同步游标与异常/限流状态
+                {mcpTargets.length > 0 ? "，并释放活跃采集租约" : ""}
+                ，恢复为初始待采集状态。
+              </li>
+            </ul>
+
+            <div className="source-bulk-target-list" aria-label="将要清空的订阅源">
+              {selectedSources.map((item) => {
+                const isItemMcp = item.provider === "mcp";
+                const isItemSyncing = !isItemMcp && item.provider_status === "syncing";
+                const isItemLease = isItemMcp && Boolean(item.sync_lease_until && new Date(item.sync_lease_until).getTime() > now);
+                return (
+                  <div key={item.id} className="source-bulk-target-item">
+                    <span className="source-bulk-target-name" title={item.name}>{item.name}</span>
+                    <span className="source-bulk-target-meta">
+                      {isItemSyncing && <span className="badge badge-amber" style={{ padding: "0 6px", fontSize: 11 }}>同步中</span>}
+                      {isItemLease && <span className="badge badge-indigo" style={{ padding: "0 6px", fontSize: 11 }}>采集中</span>}
+                      <span className="num">{item.document_count} 篇</span>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {activeLeaseTargets.length > 0 && (
+              <div className="inline-alert warn">
+                <span>
+                  其中 <strong className="num">{activeLeaseTargets.length}</strong> 个网站来源存在活跃采集租约，清空将立即释放租约。
+                </span>
+              </div>
+            )}
+
+            {syncingMp2RssTargets.length > 0 && (
+              <div className="inline-alert warn">
+                <span>
+                  其中 <strong className="num">{syncingMp2RssTargets.length}</strong> 个公众号正在同步中，执行时将被跳过，其余来源不受影响。
+                </span>
+              </div>
+            )}
+
+            {mcpTargets.length > 0 && (
+              <label className="source-reset-checkbox">
+                <input
+                  type="checkbox"
+                  checked={batchResetProfile}
+                  disabled={isBatchBusy}
+                  onChange={(event) => setBatchResetProfile(event.target.checked)}
+                />
+                <div>
+                  <strong>同时重置站点画像与技能绑定</strong>
+                  <small>
+                    仅对所选的 <span className="num">{mcpTargets.length}</span> 个网站来源生效：清空已探查的频道/选择器配置、技能绑定及自动识别的网站名称，恢复为「待探查」状态。
+                  </small>
+                </div>
+              </label>
+            )}
+          </Modal>
+        );
+      })()}
+
+      {/* Batch Delete Sources Confirmation Modal */}
+      {batchDeleteModalOpen && selectedSources.length > 0 && (() => {
+        const isBatchBusy = busy === "batch:delete";
+        const totalDocs = selectedSources.reduce((sum, item) => sum + item.document_count, 0);
+        const mp2rssCount = selectedSources.filter((item) => item.provider === "mp2rss").length;
+        const mcpCount = selectedSources.filter((item) => item.provider === "mcp").length;
+
+        return (
+          <Modal
+            title={`批量删除 ${selectedSources.length} 个订阅源`}
+            onClose={() => {
+              if (isBatchBusy) return;
+              setBatchDeleteModalOpen(false);
+            }}
+            footer={(
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={isBatchBusy}
+                  onClick={() => setBatchDeleteModalOpen(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={isBatchBusy}
+                  onClick={() => void confirmBatchDelete()}
+                >
+                  {isBatchBusy ? "批量删除中…" : `确认删除（${selectedSources.length} 个）`}
+                </button>
+              </>
+            )}
+          >
+            <p className="source-reset-lead">
+              确定永久删除以下 <strong className="num">{selectedSources.length}</strong> 个订阅源吗？此操作无法撤销：
+            </p>
+            <ul className="source-reset-list">
+              <li>
+                永久移除所选来源订阅配置，并删除其下共 <strong className="num">{totalDocs}</strong> 篇本地文章；
+              </li>
+              {mp2rssCount > 0 && (
+                <li>
+                  包含 <strong className="num">{mp2rssCount}</strong> 个公众号：若无其他工作空间订阅，将同时在 Mp2RSS 取消订阅；
+                </li>
+              )}
+              {mcpCount > 0 && (
+                <li>
+                  包含 <strong className="num">{mcpCount}</strong> 个网站来源：仅删除当前工作空间的来源配置，不影响其他空间。
+                </li>
+              )}
+            </ul>
+
+            <div className="source-bulk-target-list" aria-label="将要删除的订阅源">
+              {selectedSources.map((item) => (
+                <div key={item.id} className="source-bulk-target-item">
+                  <span className="source-bulk-target-name" title={item.name}>{item.name}</span>
+                  <span className="source-bulk-target-meta">
+                    <span>{item.provider === "mcp" ? "网站" : item.provider === "mp2rss" ? "公众号" : "手动"}</span>
+                    <span className="num">{item.document_count} 篇</span>
+                  </span>
+                </div>
+              ))}
+            </div>
           </Modal>
         );
       })()}

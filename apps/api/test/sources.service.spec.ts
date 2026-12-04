@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, NotFoundException } from "@nestjs/common";
 import { PostgresService } from "../src/data/postgres.service";
 import { Mp2RssProvider } from "../src/providers/mp2rss.provider";
 import { SettingsService } from "../src/settings/settings.service";
@@ -520,5 +520,117 @@ describe("SourcesService", () => {
     await expect(
       new SourcesService(db, emptyMp2Rss, mockSettings()).resetSource(TENANT_A, "missing"),
     ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it("batchResetSources deduplicates IDs, aggregates cleared documents/profiles, and isolates per-source failures", async () => {
+    const service = new SourcesService({} as PostgresService, emptyMp2Rss, mockSettings());
+    const resetSpy = jest.spyOn(service, "resetSource").mockImplementation(async (_tenantId, id, dto) => {
+      if (id === "src_syncing") {
+        throw new ConflictException("该公众号正在同步中，请等待本次同步完成后再清空");
+      }
+      return {
+        reset: true as const,
+        id,
+        name: id === "src_web" ? "news.foodmate.net" : "行业深读",
+        cleared_documents: id === "src_web" ? 10 : 5,
+        reset_sync_state: true,
+        reset_profile: id === "src_web" && Boolean(dto?.resetProfile),
+        shared_with_other_tenants: false,
+      };
+    });
+
+    const res = await service.batchResetSources(
+      TENANT_A,
+      { ids: ["src_web", "src_syncing", "src_web", "src_mp"], resetProfile: true },
+      "usr_1",
+    );
+
+    expect(resetSpy).toHaveBeenCalledTimes(3);
+    expect(res).toEqual({
+      total: 3,
+      succeeded: 2,
+      failed: 1,
+      cleared_documents: 15,
+      reset_profile_count: 1,
+      results: [
+        {
+          id: "src_web",
+          ok: true,
+          name: "news.foodmate.net",
+          cleared_documents: 10,
+          reset_sync_state: true,
+          reset_profile: true,
+          shared_with_other_tenants: false,
+        },
+        {
+          id: "src_syncing",
+          ok: false,
+          error: "该公众号正在同步中，请等待本次同步完成后再清空",
+        },
+        {
+          id: "src_mp",
+          ok: true,
+          name: "行业深读",
+          cleared_documents: 5,
+          reset_sync_state: true,
+          reset_profile: false,
+          shared_with_other_tenants: false,
+        },
+      ],
+    });
+
+    await expect(service.batchResetSources(TENANT_A, { ids: ["   "] })).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it("batchDeleteSources deduplicates IDs, aggregates deleted counts, and isolates per-source failures", async () => {
+    const service = new SourcesService({} as PostgresService, emptyMp2Rss, mockSettings());
+    const delSpy = jest.spyOn(service, "deleteSource").mockImplementation(async (_tenantId, id) => {
+      if (id === "src_missing") {
+        throw new NotFoundException("公众号不存在");
+      }
+      return {
+        deleted: true,
+        id,
+        name: id === "src_mp" ? "行业深读" : "食品伙伴网",
+        deleted_documents: id === "src_mp" ? 7 : 3,
+        provider_deleted: id === "src_mp" ? true : null,
+      };
+    });
+
+    const res = await service.batchDeleteSources(TENANT_A, {
+      ids: ["src_mp", "src_missing", "src_web", "src_mp"],
+    });
+
+    expect(delSpy).toHaveBeenCalledTimes(3);
+    expect(res).toEqual({
+      total: 3,
+      succeeded: 2,
+      failed: 1,
+      deleted_documents: 10,
+      provider_deleted_count: 1,
+      results: [
+        {
+          id: "src_mp",
+          ok: true,
+          name: "行业深读",
+          deleted_documents: 7,
+          provider_deleted: true,
+        },
+        {
+          id: "src_missing",
+          ok: false,
+          error: "公众号不存在",
+        },
+        {
+          id: "src_web",
+          ok: true,
+          name: "食品伙伴网",
+          deleted_documents: 3,
+          provider_deleted: null,
+        },
+      ],
+    });
+
+    await expect(service.batchDeleteSources(TENANT_A, { ids: [] })).rejects.toBeInstanceOf(BadRequestException);
   });
 });

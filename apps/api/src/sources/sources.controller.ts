@@ -14,6 +14,8 @@ import { CurrentTenantId, CurrentUser, RequirePermissions } from "../auth/auth.d
 import { PublicUser } from "../auth/auth.types";
 import { ProviderError } from "../providers/provider.types";
 import {
+  BatchDeleteSourcesDto,
+  BatchResetSourcesDto,
   CreateGroupDto,
   CreateMp2RssSourceDto,
   CreateWebSourceDto,
@@ -101,6 +103,25 @@ export class SourcesController {
     } catch (error) {
       throw mapProviderHttpError(error);
     }
+  }
+
+  @RequirePermissions("sources:write")
+  @Post("sources/batch/reset")
+  batchResetSources(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Body() dto: BatchResetSourcesDto,
+  ) {
+    return this.sources.batchResetSources(tenantId, dto, actor?.id);
+  }
+
+  @RequirePermissions("sources:write")
+  @Post("sources/batch/delete")
+  batchDeleteSources(
+    @CurrentTenantId() tenantId: string,
+    @Body() dto: BatchDeleteSourcesDto,
+  ) {
+    return this.sources.batchDeleteSources(tenantId, dto);
   }
 
   @RequirePermissions("sources:write")

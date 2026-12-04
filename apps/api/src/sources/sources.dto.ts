@@ -1,5 +1,17 @@
 import { Type } from "class-transformer";
-import { IsBoolean, IsHexColor, IsInt, IsNotEmpty, IsOptional, IsString, Max, Min } from "class-validator";
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsBoolean,
+  IsHexColor,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+} from "class-validator";
 
 export class CreateGroupDto {
   @IsString() name!: string;
@@ -36,4 +48,26 @@ export class UpdateSourceDto {
 
 export class ResetSourceDto {
   @IsOptional() @IsBoolean() resetProfile?: boolean;
+}
+
+export class BatchResetSourcesDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @IsNotEmpty({ each: true })
+  ids!: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  resetProfile?: boolean;
+}
+
+export class BatchDeleteSourcesDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @IsNotEmpty({ each: true })
+  ids!: string[];
 }

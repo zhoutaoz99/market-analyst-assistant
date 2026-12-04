@@ -7,6 +7,8 @@ import { Mp2RssProvider, Mp2RssSubscription } from "../providers/mp2rss.provider
 import { DEFAULT_MP2RSS_POLL_INTERVAL_SEC, SettingsService } from "../settings/settings.service";
 import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
 import {
+  BatchDeleteSourcesDto,
+  BatchResetSourcesDto,
   CreateGroupDto,
   CreateMp2RssSourceDto,
   CreateWebSourceDto,
@@ -762,6 +764,144 @@ export class SourcesService {
         shared_with_other_tenants: sharedWithOtherTenants,
       };
     });
+  }
+
+  async batchResetSources(
+    tenantId: string,
+    dto: BatchResetSourcesDto,
+    actorUserId?: string,
+  ) {
+    const uniqueIds = Array.from(
+      new Set(dto.ids.map((item) => item.trim()).filter(Boolean)),
+    );
+    if (!uniqueIds.length) {
+      throw new BadRequestException("请至少选择一个订阅源");
+    }
+
+    const results: Array<
+      | {
+          id: string;
+          ok: true;
+          name: string;
+          cleared_documents: number;
+          reset_sync_state: boolean;
+          reset_profile: boolean;
+          shared_with_other_tenants: boolean;
+        }
+      | {
+          id: string;
+          ok: false;
+          error: string;
+        }
+    > = [];
+
+    let succeeded = 0;
+    let failed = 0;
+    let clearedDocuments = 0;
+    let resetProfileCount = 0;
+
+    for (const id of uniqueIds) {
+      try {
+        const res = await this.resetSource(
+          tenantId,
+          id,
+          { resetProfile: Boolean(dto.resetProfile) },
+          actorUserId,
+        );
+        succeeded += 1;
+        clearedDocuments += res.cleared_documents;
+        if (res.reset_profile) resetProfileCount += 1;
+        results.push({
+          id,
+          ok: true,
+          name: res.name,
+          cleared_documents: res.cleared_documents,
+          reset_sync_state: res.reset_sync_state,
+          reset_profile: res.reset_profile,
+          shared_with_other_tenants: res.shared_with_other_tenants,
+        });
+      } catch (error) {
+        failed += 1;
+        results.push({
+          id,
+          ok: false,
+          error: error instanceof Error ? error.message : "清空失败",
+        });
+      }
+    }
+
+    return {
+      total: uniqueIds.length,
+      succeeded,
+      failed,
+      cleared_documents: clearedDocuments,
+      reset_profile_count: resetProfileCount,
+      results,
+    };
+  }
+
+  async batchDeleteSources(
+    tenantId: string,
+    dto: BatchDeleteSourcesDto,
+  ) {
+    const uniqueIds = Array.from(
+      new Set(dto.ids.map((item) => item.trim()).filter(Boolean)),
+    );
+    if (!uniqueIds.length) {
+      throw new BadRequestException("请至少选择一个订阅源");
+    }
+
+    const results: Array<
+      | {
+          id: string;
+          ok: true;
+          name: string;
+          deleted_documents: number;
+          provider_deleted: boolean | null;
+        }
+      | {
+          id: string;
+          ok: false;
+          error: string;
+        }
+    > = [];
+
+    let succeeded = 0;
+    let failed = 0;
+    let deletedDocuments = 0;
+    let providerDeletedCount = 0;
+
+    for (const id of uniqueIds) {
+      try {
+        const res = await this.deleteSource(tenantId, id);
+        succeeded += 1;
+        deletedDocuments += res.deleted_documents;
+        if (res.provider_deleted) providerDeletedCount += 1;
+        results.push({
+          id,
+          ok: true,
+          name: res.name,
+          deleted_documents: res.deleted_documents,
+          provider_deleted: res.provider_deleted,
+        });
+      } catch (error) {
+        failed += 1;
+        results.push({
+          id,
+          ok: false,
+          error: error instanceof Error ? error.message : "删除失败",
+        });
+      }
+    }
+
+    return {
+      total: uniqueIds.length,
+      succeeded,
+      failed,
+      deleted_documents: deletedDocuments,
+      provider_deleted_count: providerDeletedCount,
+      results,
+    };
   }
 
   private async assertGroupBelongsToTenant(tenantId: string, groupId: string) {
