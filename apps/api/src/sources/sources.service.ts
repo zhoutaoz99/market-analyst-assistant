@@ -100,6 +100,7 @@ export class SourcesService {
               b.provider_source_id,
               b.provider_config->>'mp_avatar_url' AS avatar_url,
               b.provider_config->>'site_url' AS site_url,
+              NULLIF(btrim(b.provider_config->>'site_name'), '') AS site_name,
               b.provider_config->>'profile_status' AS profile_status,
               b.provider_config->>'skill' AS skill,
               COALESCE(b.status, 'manual') AS provider_status,
@@ -210,13 +211,15 @@ export class SourcesService {
       validated.hostname,
       validated.normalizedPath,
     );
-    const displayName = dto.name?.trim() || validated.hostname;
+    const customName = dto.name?.trim() || null;
+    const displayName = customName || validated.hostname;
+    const aliasName = customName && customName !== validated.hostname ? customName : null;
     const pollIntervalSec = Math.min(Math.max(Math.trunc(dto.pollIntervalSec ?? 1800), 300), 86_400);
     const priority = dto.priority ?? 100;
     const allowedHosts = Array.from(new Set([validated.hostname, validated.registrableDomain]));
     const initialProfile = {
       site_url: validated.normalizedEntryUrl,
-      site_name: displayName,
+      site_name: customName,
       allowed_hosts: allowedHosts,
       encoding: "utf-8",
       strategy: ["rss", "list", "daily_archive"],
@@ -261,10 +264,10 @@ export class SourcesService {
           [bindingId],
         );
         const linkRes = await client.query<Record<string, unknown>>(
-          `INSERT INTO tenant_sources(id, tenant_id, source_id, group_id, enabled, priority, created_by_user_id)
-           VALUES($1, $2, $3, $4, TRUE, $5, $6)
+          `INSERT INTO tenant_sources(id, tenant_id, source_id, group_id, enabled, priority, created_by_user_id, alias_name)
+           VALUES($1, $2, $3, $4, TRUE, $5, $6, $7)
            RETURNING *`,
-          [createId("tsrc"), tenantId, sourceId, dto.groupId || null, priority, actorUserId ?? null],
+          [createId("tsrc"), tenantId, sourceId, dto.groupId || null, priority, actorUserId ?? null, aliasName],
         );
         const link = linkRes.rows[0] ?? {};
 
@@ -278,6 +281,7 @@ export class SourcesService {
           provider_source_id: canonicalKey,
           provider_status: "active",
           site_url: validated.normalizedEntryUrl,
+          site_name: customName,
           profile_status: "pending",
           skill: null,
           provider_config: initialProfile,

@@ -291,6 +291,7 @@ describe("McpService P2 & P3 workflows", () => {
         expected_version: 1,
         profile: {
           site_url: "https://evil.example.com/",
+          site_name: "  食品伙伴网  ",
           skill: "foodmate",
           skill_version: "0.1.0",
           skill_origin: "auto",
@@ -302,13 +303,46 @@ describe("McpService P2 & P3 workflows", () => {
     );
     expect(okRes.isError).toBe(false);
     expect(okRes.structuredContent).toMatchObject({
+      site_name: "食品伙伴网",
       profile_version: 2,
       profile_status: "ready",
     });
     const updateCall = clientQuery.mock.calls.find(([sql]) => String(sql).includes("UPDATE source_provider_bindings"));
     const savedCfg = JSON.parse(String(updateCall?.[1]?.[1]));
     expect(savedCfg.site_url).toBe("https://news.foodmate.net/");
-    expect(authAudit.record).toHaveBeenCalledWith(expect.objectContaining({ eventType: "source_profile.updated" }));
+    expect(savedCfg.site_name).toBe("食品伙伴网");
+    expect(clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE sources\n           SET name = $2"),
+      ["src_1", "食品伙伴网"],
+    );
+    expect(authAudit.record).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: "source_profile.updated",
+      detail: expect.objectContaining({ site_name: "食品伙伴网" }),
+    }));
+
+    // 5. Clearing site_name resets sources.name back to hostname fallback
+    const clearProfile = makeProfileDb({
+      site_url: "https://news.foodmate.net/",
+      site_name: "食品伙伴网",
+      profile_version: 2,
+      profile_status: "ready",
+    });
+    const clearRes = await makeDeps(clearProfile.db).service.callTool(
+      "update_source_profile",
+      {
+        source_id: "src_1",
+        lease_id: "lease_1",
+        expected_version: 2,
+        profile: { site_name: null },
+      },
+      AUTH,
+    );
+    expect(clearRes.isError).toBe(false);
+    expect(clearRes.structuredContent).toMatchObject({ site_name: null, profile_version: 3 });
+    expect(clearProfile.clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE sources\n           SET name = $2"),
+      ["src_1", "news.foodmate.net"],
+    );
   });
 
   it("ingests batch with partial isolation, auto-generates Markdown from sanitized HTML, respects tenant tombstones, and triggers async summary", async () => {

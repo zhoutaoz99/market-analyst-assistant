@@ -186,9 +186,10 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
       if (groupFilter !== "all" && groupFilter !== "ungrouped" && source.group_id !== groupFilter) return false;
       if (q) {
         const nameHit = source.name.toLowerCase().includes(q);
+        const siteNameHit = (source.site_name ?? "").toLowerCase().includes(q);
         const urlHit = (source.site_url ?? "").toLowerCase().includes(q);
         const skillHit = (source.skill ?? "").toLowerCase().includes(q);
-        if (!nameHit && !urlHit && !skillHit) return false;
+        if (!nameHit && !siteNameHit && !urlHit && !skillHit) return false;
       }
       return true;
     });
@@ -1075,8 +1076,11 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                   disabled={busy === "add-web"}
                   value={webSiteName}
                   onChange={(event) => setWebSiteName(event.target.value)}
-                  placeholder="留空则默认使用域名，例如：食品伙伴网 · 国际预警"
+                  placeholder="留空则探查后自动识别，如：食品伙伴网"
                 />
+                <small className="field-hint">
+                  留空时探查前暂以域名占位，数字员工完成站点探查后会自动更新为网站实际显示名称（默认中文名）；若手动填写则优先保留你的自定义名称。
+                </small>
               </div>
 
               <div className="form-grid-2">
@@ -1401,6 +1405,15 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                 </div>
               ) : null}
             </div>
+
+            {isDetailMcp && detailSource.site_name && detailSource.site_name !== detailSource.name && (
+              <div className="source-sync-url-row">
+                <span className="source-sync-meta-label">识别站名</span>
+                <span style={{ fontSize: 13, color: "var(--ink)", fontWeight: 500 }}>
+                  {detailSource.site_name}
+                </span>
+              </div>
+            )}
 
             {isDetailMcp && detailSource.site_url && (
               <div className="source-sync-url-row">

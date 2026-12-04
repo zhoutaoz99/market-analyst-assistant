@@ -88,7 +88,13 @@ export const sourceProfileDetailSchema = z.object({
 });
 
 export const sourceProfileInputSchema = z.object({
-  site_name: z.string().min(1).max(128).nullable().optional().describe("站点显示名称"),
+  site_name: z
+    .string()
+    .min(1)
+    .max(128)
+    .nullable()
+    .optional()
+    .describe("网站实际显示名称（默认填写简洁准确的中文名称，如从首页标题、Logo 或品牌名提取并去除“首页/官网/口号”后缀；外文站点优先填通行中文名，无中文名时保留官方名称，禁止仅填域名；提交后会自动同步为系统来源显示名称，但不会覆盖用户手动设置的别名）"),
   skill: z
     .string()
     .regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
@@ -222,7 +228,7 @@ export const MCP_TOOLS: readonly McpToolSpec[] = [
   ),
   buildToolSpec(
     "update_source_profile",
-    "在租约内写回站点探查得到的 RSS、频道、白名单域名、详情选择器与技能版本（带乐观锁与 PSL 域名校验）",
+    "在租约内写回站点探查得到的网站实际显示名称（默认中文名）、RSS、频道、白名单域名、详情选择器与技能版本（带乐观锁与 PSL 域名校验）",
     "sources:profile",
     updateSourceProfileInputSchema,
   ),

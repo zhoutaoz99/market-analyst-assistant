@@ -252,6 +252,7 @@ export interface Source {
   group_color?: string | null;
   avatar_url?: string | null;
   site_url?: string | null;
+  site_name?: string | null;
   profile_status?: string | null;
   skill?: string | null;
   sync_lease_until?: string | null;

@@ -89,19 +89,26 @@ describe("web-domain PSL helpers & SourcesService.createWebSource", () => {
       provider: "mcp",
       provider_source_id: "web:tnt_a:news.foodmate.net/yujing",
       site_url: "https://news.foodmate.net/yujing",
+      site_name: "食品伙伴网预警",
       profile_status: "pending",
       skill: null,
     });
+    // Custom name at creation is preserved as tenant alias_name so auto-discovered site_name won't overwrite it
+    const firstTenantInsert = clientQuery.mock.calls.find(([sql]) => String(sql).includes("INSERT INTO tenant_sources"));
+    expect(firstTenantInsert?.[1]?.[6]).toBe("食品伙伴网预警");
 
     // Same tenant + same URL -> Conflict
     await expect(service.createWebSource("tnt_a", { siteUrl: "https://news.foodmate.net/yujing" }))
       .rejects.toBeInstanceOf(ConflictException);
 
-    // Same tenant + different channel path -> Succeeds independently
+    // Same tenant + different channel path -> Succeeds independently; blank name leaves alias_name & site_name null
     const createdChannel2 = await service.createWebSource("tnt_a", {
       siteUrl: "https://news.foodmate.net/guonei/",
     });
     expect(createdChannel2.provider_source_id).toBe("web:tnt_a:news.foodmate.net/guonei");
+    expect(createdChannel2.site_name).toBeNull();
+    const tenantInserts = clientQuery.mock.calls.filter(([sql]) => String(sql).includes("INSERT INTO tenant_sources"));
+    expect(tenantInserts[1]?.[1]?.[6]).toBeNull();
 
     // Different tenant + same URL -> Succeeds with tenant isolation
     const createdTenantB = await service.createWebSource("tnt_b", {

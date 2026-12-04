@@ -625,6 +625,18 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         ON mcp_call_logs(token_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS ix_mcp_call_logs_created
         ON mcp_call_logs(created_at);
+
+      -- Backfill web_site display names from discovered provider_config.site_name when still using bare hostname
+      UPDATE sources s
+      SET name = btrim(b.provider_config->>'site_name'),
+          updated_at = now()
+      FROM source_provider_bindings b
+      WHERE b.source_id = s.id
+        AND b.provider = 'mcp'
+        AND s.platform = 'web_site'
+        AND NULLIF(btrim(b.provider_config->>'site_name'), '') IS NOT NULL
+        AND s.name <> btrim(b.provider_config->>'site_name')
+        AND lower(s.name) = lower(split_part(regexp_replace(COALESCE(b.provider_config->>'site_url', ''), '^https?://', ''), '/', 1));
     `);
     this.logger.log("PostgreSQL schema is ready");
   }

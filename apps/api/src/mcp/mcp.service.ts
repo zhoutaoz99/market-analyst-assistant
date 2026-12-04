@@ -893,11 +893,19 @@ export class McpService {
       };
 
       // Note: site_url is intentionally ignored if present
+      let nextSourceName: string | undefined;
       if ("site_name" in incoming) {
         if (incoming.site_name === null) {
           applyField("site_name", null);
-        } else if (typeof incoming.site_name === "string" && incoming.site_name.trim().length > 0 && incoming.site_name.trim().length <= 128) {
-          applyField("site_name", incoming.site_name.trim());
+          nextSourceName = validatedSite.hostname;
+        } else if (typeof incoming.site_name === "string") {
+          const normalizedSiteName = incoming.site_name.trim().replace(/\s+/g, " ");
+          if (normalizedSiteName.length > 0 && normalizedSiteName.length <= 128) {
+            applyField("site_name", normalizedSiteName);
+            nextSourceName = normalizedSiteName;
+          } else {
+            throw new McpToolError("INVALID_PROFILE", "site_name 必须为 1–128 字符的非空字符串", false);
+          }
         } else {
           throw new McpToolError("INVALID_PROFILE", "site_name 必须为 1–128 字符的非空字符串", false);
         }
@@ -1130,11 +1138,21 @@ export class McpService {
         [ctx.binding_id, JSON.stringify(nextCfg)],
       );
 
+      if (nextSourceName !== undefined && ctx.platform === "web_site") {
+        await client.query(
+          `UPDATE sources
+           SET name = $2, updated_at = now()
+           WHERE id = $1 AND platform = 'web_site'`,
+          [ctx.source_id, nextSourceName],
+        );
+      }
+
       return {
         source_id: input.source_id,
         previous_version: currentVersion,
         profile_version: nextVersion,
         profile_status: "ready" as const,
+        site_name: typeof nextCfg.site_name === "string" ? nextCfg.site_name : null,
         skill_origin: typeof nextCfg.skill_origin === "string" ? nextCfg.skill_origin : null,
         updated_fields: updatedFields,
       };
@@ -1147,6 +1165,7 @@ export class McpService {
       detail: {
         source_id: updated.source_id,
         service_token_id: auth.tokenId,
+        site_name: updated.site_name,
         skill_origin: updated.skill_origin,
         updated_fields: updated.updated_fields,
         old_version: updated.previous_version,
@@ -1156,6 +1175,7 @@ export class McpService {
 
     return {
       source_id: updated.source_id,
+      site_name: updated.site_name,
       profile_version: updated.profile_version,
       profile_status: updated.profile_status,
       updated_fields: updated.updated_fields,
