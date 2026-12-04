@@ -242,6 +242,7 @@ export class McpService {
         errorCode: err.errorCode,
         durationMs: Date.now() - startedAt,
         requestId: auth.requestId,
+        detail: { message: err.message.slice(0, 300) },
       });
       return formatMcpToolError(err);
     }
@@ -302,6 +303,7 @@ export class McpService {
         errorCode: err.errorCode,
         durationMs: Date.now() - startedAt,
         requestId: auth.requestId,
+        detail: { message: err.message.slice(0, 300) },
       });
       return formatMcpToolError(err);
     }
@@ -348,7 +350,13 @@ export class McpService {
 
   private summarizeSuccessAudit(toolName: string, data: Record<string, unknown>): Record<string, unknown> {
     if (toolName === "claim_due_sources" && Array.isArray(data.leases)) {
-      return { claimed: data.leases.length };
+      const sourceIds = data.leases
+        .map((item) => (isObject(item) && typeof item.source_id === "string" ? item.source_id : null))
+        .filter((id): id is string => Boolean(id));
+      return {
+        claimed: data.leases.length,
+        ...(sourceIds.length > 0 ? { source_ids: sourceIds } : {}),
+      };
     }
     if (toolName === "check_known_urls" && isObject(data.stats)) {
       return { stats: data.stats };
@@ -859,7 +867,7 @@ export class McpService {
 
       // Manual skill protection
       const currentSkillOrigin = currentCfg.skill_origin;
-      const incoming = input.profile;
+      const incoming: Record<string, unknown> = input.profile as Record<string, unknown>;
       if (currentSkillOrigin === "manual") {
         const triesChangeOrigin = "skill_origin" in incoming && incoming.skill_origin !== "manual";
         const triesChangeSkill = "skill" in incoming && incoming.skill !== currentCfg.skill;
@@ -1676,15 +1684,33 @@ export class McpService {
     if (!leaseId?.trim()) {
       throw new McpToolError("LEASE_REQUIRED", "必须提供有效的 lease_id", false, { source_id: ctx.source_id });
     }
-    if (!ctx.sync_lease_owner || ctx.sync_lease_owner !== leaseId) {
-      throw new McpToolError("LEASE_MISMATCH", "租约归属不匹配，请重新领取来源", true, { source_id: ctx.source_id });
-    }
     const untilMs = ctx.sync_lease_until
       ? (ctx.sync_lease_until instanceof Date
           ? ctx.sync_lease_until.getTime()
           : Date.parse(String(ctx.sync_lease_until)))
       : 0;
-    if (!Number.isFinite(untilMs) || untilMs <= Date.now()) {
+    const nowMs = Date.now();
+    if (!ctx.sync_lease_owner || ctx.sync_lease_owner !== leaseId) {
+      const leaseActive = Boolean(ctx.sync_lease_owner) && Number.isFinite(untilMs) && untilMs > nowMs;
+      throw new McpToolError(
+        "LEASE_MISMATCH",
+        leaseActive
+          ? "租约归属不匹配，当前来源正被其他活跃租约持有，请等待租约到期后再领取"
+          : "租约归属不匹配，当前无有效租约，请重新领取来源",
+        true,
+        {
+          source_id: ctx.source_id,
+          lease_active: leaseActive,
+          ...(leaseActive
+            ? {
+                lease_expires_at: new Date(untilMs).toISOString(),
+                retry_after_sec: Math.max(1, Math.ceil((untilMs - nowMs) / 1000)),
+              }
+            : {}),
+        },
+      );
+    }
+    if (!Number.isFinite(untilMs) || untilMs <= nowMs) {
       throw new McpToolError("LEASE_EXPIRED", "租约已过期，请重新领取来源", true, { source_id: ctx.source_id });
     }
   }

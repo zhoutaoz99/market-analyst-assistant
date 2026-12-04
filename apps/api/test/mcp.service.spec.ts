@@ -6,6 +6,7 @@ import { DocumentsService } from "../src/documents/documents.service";
 import { WechatArticleFetcher } from "../src/fetchers/wechat/wechat-article-fetcher";
 import { IngestionService } from "../src/ingestion/ingestion.service";
 import { McpAuditService } from "../src/mcp/mcp-audit.service";
+import { MCP_TOOL_BY_NAME } from "../src/mcp/mcp-tools";
 import { McpRateLimiter } from "../src/mcp/mcp.rate-limit";
 import {
   computeMcpCompleteNextPoll,
@@ -83,7 +84,7 @@ describe("McpService P2 & P3 workflows", () => {
       transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
         cb({ query: clientQuery })),
     } as unknown as PostgresService;
-    const { service } = makeDeps(db);
+    const { service, mcpAudit } = makeDeps(db);
 
     const res = await service.callTool("claim_due_sources", { limit: 5, lease_seconds: 900 }, AUTH);
     expect(res.isError).toBe(false);
@@ -98,6 +99,11 @@ describe("McpService P2 & P3 workflows", () => {
         profile_status: "pending",
       }],
     });
+    expect(mcpAudit.recordAsync).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: "claim_due_sources",
+      status: "success",
+      detail: { claimed: 1, source_ids: ["src_1"] },
+    }));
   });
 
   it("enforces LEASE_TOTAL_EXCEEDED (60 min) and LEASE_EXPIRED on renew_lease", async () => {
@@ -566,5 +572,102 @@ describe("McpService P2 & P3 workflows", () => {
     );
     const syncResult = await ingestion.syncSource("src_mcp_1");
     expect(syncResult).toMatchObject({ sourceId: "src_mcp_1", status: "queued_for_mcp" });
+  });
+
+  it("exposes structured JSON Schema for update_source_profile, records INVALID_ARGUMENT audit message, and returns lease metadata on LEASE_MISMATCH", async () => {
+    // 1. Structured JSON Schema inspection
+    const spec = MCP_TOOL_BY_NAME.get("update_source_profile");
+    const props = (spec?.jsonSchema.properties as Record<string, Record<string, unknown>>) ?? {};
+    const profileProps = (props.profile?.properties as Record<string, Record<string, unknown>>) ?? {};
+    expect(Object.keys(profileProps)).toEqual(expect.arrayContaining([
+      "skill",
+      "skill_version",
+      "skill_origin",
+      "allowed_hosts",
+      "encoding",
+      "strategy",
+      "rss",
+      "channels",
+      "daily_archive",
+      "detail",
+      "rate_limit",
+    ]));
+
+    // 2. INVALID_ARGUMENT records detail.message in mcpAudit
+    const noopDb = {} as unknown as PostgresService;
+    const { service: argService, mcpAudit } = makeDeps(noopDb);
+    const invalidRes = await argService.callTool(
+      "update_source_profile",
+      {
+        source_id: "src_1",
+        lease_id: "lease_1",
+        expected_version: 1,
+        profile: { strategy: ["web_fetch"] },
+      },
+      AUTH,
+    );
+    expect(invalidRes.isError).toBe(true);
+    expect(JSON.parse(invalidRes.content[0].text)).toMatchObject({ error_code: "INVALID_ARGUMENT" });
+    expect(mcpAudit.recordAsync).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: "update_source_profile",
+      status: "error",
+      errorCode: "INVALID_ARGUMENT",
+      detail: { message: expect.stringContaining("profile.strategy") },
+    }));
+
+    // 3. LEASE_MISMATCH returns lease_expires_at & retry_after_sec when held by another active lease
+    const futureUntil = new Date(Date.now() + 240_000);
+    const makeMismatchDb = (owner: string | null, until: Date | null) => ({
+      transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        cb({
+          query: jest.fn().mockResolvedValue({
+            rowCount: 1,
+            rows: [{
+              source_id: "src_1",
+              source_name: "测试站点",
+              platform: "web_site",
+              source_enabled: true,
+              tenant_enabled: true,
+              poll_interval_sec: 1800,
+              sync_lease_owner: owner,
+              sync_lease_started_at: new Date(),
+              sync_lease_until: until,
+              binding_id: "bnd_1",
+              provider: "mcp",
+              provider_source_id: "web:tnt_alpha:example.com",
+              binding_status: "active",
+              provider_config: {},
+            }],
+          }),
+        })),
+    }) as unknown as PostgresService;
+
+    const activeMismatch = await makeDeps(makeMismatchDb("lease_other", futureUntil)).service.callTool(
+      "renew_lease",
+      { source_id: "src_1", lease_id: "lease_stale", extend_seconds: 300 },
+      AUTH,
+    );
+    expect(activeMismatch.isError).toBe(true);
+    const activePayload = JSON.parse(activeMismatch.content[0].text);
+    expect(activePayload).toMatchObject({
+      error_code: "LEASE_MISMATCH",
+      details: {
+        source_id: "src_1",
+        lease_active: true,
+        lease_expires_at: futureUntil.toISOString(),
+      },
+    });
+    expect(activePayload.details.retry_after_sec).toBeGreaterThan(0);
+
+    const idleMismatch = await makeDeps(makeMismatchDb(null, null)).service.callTool(
+      "renew_lease",
+      { source_id: "src_1", lease_id: "lease_stale", extend_seconds: 300 },
+      AUTH,
+    );
+    expect(idleMismatch.isError).toBe(true);
+    expect(JSON.parse(idleMismatch.content[0].text)).toMatchObject({
+      error_code: "LEASE_MISMATCH",
+      details: { source_id: "src_1", lease_active: false },
+    });
   });
 });
