@@ -8,6 +8,7 @@ write: "staging"
 task_mode: "background"
 tools:
   - "web_fetch"
+  - "browser_use"
 order: 1
 ---
 
@@ -29,7 +30,7 @@ order: 1
 
 ## 作业模式
 
-**网页抓取工具默认规则**：所有网页抓取（探查、RSS、列表页、日期归档、详情页）**默认一律使用 `web_fetch`**；仅当 `web_fetch` 抓取失败或页面依赖 JS/SPA 动态渲染无法获取完整条目或正文时，才降级使用 `browser_use`（用完关闭页面；若当前子角色环境无 `browser_use` 权限，则在 `result.json.notes` 注明回退原因交由主理人处理），并严格遵守：
+**网页抓取工具默认规则**：所有网页抓取（探查、RSS、列表页、日期归档、详情页）**默认一律使用 `web_fetch`**；仅当 `web_fetch` 抓取失败或页面依赖 JS/SPA 动态渲染无法获取完整条目或正文时，才降级使用 `browser_use`（用完尽快调用 `browser_use(action="close_session")` 释放会话，以便同批次任务复用），并严格遵守：
 
 - **按页回退，禁止整站惯性切换**：除非连续 2 页确认整站必须依赖 JS/SPA 渲染或持续被拒绝（此时在 `profile.json` 的 `strategy` 中声明 `"browser"`），否则单页回退使用 `browser_use` 后，**下一篇详情页仍必须优先尝试 `web_fetch`**。
 - **禁止仅为了查 CSS 选择器而启用 `browser_use`**：若 `web_fetch` 已能直接提取完整标题、发布时间与正文，允许 `profile.json` 中 `detail` 留空 `{}`，不得仅为查看 DOM 结构而打开浏览器。
