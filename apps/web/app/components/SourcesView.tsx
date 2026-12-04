@@ -632,18 +632,23 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               <span className="sources-toolbar-count">
                 共 <strong className="num" style={{ color: "var(--ink)" }}>{filteredSources.length}</strong> 个来源 ·{" "}
                 <span className="num">{enabledAutoSyncCount}</span> 个自动采集启用
-                {enabledMcpCount > 0 ? `（含 ${enabledMcpCount} 个网站）` : ""}
+                {enabledMcpCount > 0 ? (
+                  <>
+                    （含 <span className="num">{enabledMcpCount}</span> 个网站）
+                  </>
+                ) : null}
               </span>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm sources-refresh-btn"
                 disabled={loading || refreshing}
                 aria-busy={refreshing}
+                aria-label={refreshing ? "正在刷新订阅源列表" : "刷新订阅源列表"}
                 title="刷新订阅源列表与状态"
                 onClick={() => void handleRefresh()}
               >
                 <SyncIcon className={refreshing ? "spin" : ""} />
-                <span>{refreshing ? "刷新中…" : "刷新"}</span>
+                <span>刷新</span>
               </button>
             </div>
           </div>
@@ -796,7 +801,10 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                       <td style={{ color: "var(--ink-2)", whiteSpace: "nowrap" }}>
                         {isAutoSync ? (
                           <div className="source-last-sync-cell">
-                            <span title={source.last_success_at ? formatDate(source.last_success_at) : undefined}>
+                            <span
+                              className="num"
+                              title={source.last_success_at ? formatDate(source.last_success_at) : undefined}
+                            >
                               {relativeTime(source.last_success_at)}
                             </span>
                             {source.last_success_at && typeof source.last_sync_created === "number" && (
