@@ -79,6 +79,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         status VARCHAR(32) NOT NULL DEFAULT 'active',
         provider_config JSONB NOT NULL DEFAULT '{}'::jsonb,
         last_success_at TIMESTAMPTZ,
+        last_sync_created INTEGER,
         last_error_at TIMESTAMPTZ,
         last_error TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -586,9 +587,11 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       CREATE INDEX IF NOT EXISTS ix_service_tokens_active
         ON service_tokens(tenant_id) WHERE revoked_at IS NULL;
 
+      ALTER TABLE source_provider_bindings ADD COLUMN IF NOT EXISTS last_sync_created INTEGER;
       ALTER TABLE sources ADD COLUMN IF NOT EXISTS sync_lease_owner TEXT;
       ALTER TABLE sources ADD COLUMN IF NOT EXISTS sync_lease_started_at TIMESTAMPTZ;
       ALTER TABLE sources ADD COLUMN IF NOT EXISTS sync_lease_until TIMESTAMPTZ;
+      ALTER TABLE sources ADD COLUMN IF NOT EXISTS sync_lease_created INTEGER NOT NULL DEFAULT 0;
       CREATE INDEX IF NOT EXISTS ix_sources_sync_lease
         ON sources(sync_lease_until) WHERE sync_lease_until IS NOT NULL;
 

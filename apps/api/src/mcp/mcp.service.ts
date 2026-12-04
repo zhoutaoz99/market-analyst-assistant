@@ -187,6 +187,7 @@ interface SourceBindingContextRow {
   sync_lease_owner: string | null;
   sync_lease_started_at: Date | string | null;
   sync_lease_until: Date | string | null;
+  sync_lease_created?: number | null;
   binding_id: string;
   provider: string;
   provider_source_id: string;
@@ -648,6 +649,7 @@ export class McpService {
            SET sync_lease_owner = ($3::text[])[due.rn],
                sync_lease_started_at = now(),
                sync_lease_until = now() + ($4 * interval '1 second'),
+               sync_lease_created = 0,
                updated_at = now()
            FROM due
            WHERE s.id = due.id
@@ -1323,6 +1325,16 @@ export class McpService {
       }
     }
 
+    if (stats.created > 0) {
+      await this.db.query(
+        `UPDATE sources
+         SET sync_lease_created = COALESCE(sync_lease_created, 0) + $2,
+             updated_at = now()
+         WHERE id = $1 AND sync_lease_owner = $3`,
+        [ctx.source_id, stats.created, input.lease_id],
+      );
+    }
+
     if (summaryCandidates.length > 0) {
       void this.articleSummaries
         .generateAndStoreMany(summaryCandidates, 3)
@@ -1356,12 +1368,14 @@ export class McpService {
         input.status,
         input.next_poll_at,
       );
+      const lastSyncCreated = Math.max(0, Number(ctx.sync_lease_created ?? 0));
 
       await client.query(
         `UPDATE sources
          SET sync_lease_owner = NULL,
              sync_lease_started_at = NULL,
              sync_lease_until = NULL,
+             sync_lease_created = 0,
              next_poll_at = $2,
              last_document_at = COALESCE(
                GREATEST(last_document_at, $3::timestamptz), last_document_at, $3::timestamptz
@@ -1393,10 +1407,11 @@ export class McpService {
         `UPDATE source_provider_bindings
          SET status = 'active',
              last_success_at = now(),
+             last_sync_created = $3,
              last_error = $2,
              updated_at = now()
          WHERE id = $1`,
-        [ctx.binding_id, lastError],
+        [ctx.binding_id, lastError, lastSyncCreated],
       );
 
       return {
@@ -1450,6 +1465,7 @@ export class McpService {
          SET sync_lease_owner = NULL,
              sync_lease_started_at = NULL,
              sync_lease_until = NULL,
+             sync_lease_created = 0,
              next_poll_at = $2,
              updated_at = now()
          WHERE id = $1`,
@@ -1604,6 +1620,7 @@ export class McpService {
               s.sync_lease_owner,
               s.sync_lease_started_at,
               s.sync_lease_until,
+              COALESCE(s.sync_lease_created, 0) AS sync_lease_created,
               b.id AS binding_id,
               b.provider,
               b.provider_source_id,
@@ -1636,6 +1653,7 @@ export class McpService {
               s.sync_lease_owner,
               s.sync_lease_started_at,
               s.sync_lease_until,
+              COALESCE(s.sync_lease_created, 0) AS sync_lease_created,
               b.id AS binding_id,
               b.provider,
               b.provider_source_id,

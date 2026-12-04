@@ -17,6 +17,7 @@ import {
   CreateGroupDto,
   CreateMp2RssSourceDto,
   CreateWebSourceDto,
+  ResetSourceDto,
   SyncMp2RssSubscriptionsDto,
   UpdateGroupDto,
   UpdateSourceDto,
@@ -110,6 +111,17 @@ export class SourcesController {
     @Body() dto: UpdateSourceDto,
   ) {
     return this.sources.updateSource(tenantId, id, dto);
+  }
+
+  @RequirePermissions("sources:write")
+  @Post("sources/:id/reset")
+  resetSource(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Param("id") id: string,
+    @Body() dto?: ResetSourceDto,
+  ) {
+    return this.sources.resetSource(tenantId, id, dto ?? {}, actor?.id);
   }
 
   @RequirePermissions("sources:write")

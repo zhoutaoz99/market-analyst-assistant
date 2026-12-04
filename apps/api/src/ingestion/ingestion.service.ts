@@ -85,6 +85,7 @@ export class IngestionService implements OnApplicationBootstrap {
                sync_lease_owner = CASE WHEN sync_lease_until IS NOT NULL AND sync_lease_until < now() THEN NULL ELSE sync_lease_owner END,
                sync_lease_started_at = CASE WHEN sync_lease_until IS NOT NULL AND sync_lease_until < now() THEN NULL ELSE sync_lease_started_at END,
                sync_lease_until = CASE WHEN sync_lease_until IS NOT NULL AND sync_lease_until < now() THEN NULL ELSE sync_lease_until END,
+               sync_lease_created = CASE WHEN sync_lease_until IS NOT NULL AND sync_lease_until < now() THEN 0 ELSE sync_lease_created END,
                updated_at = now()
            WHERE id = $1`,
           [sourceId],
@@ -155,11 +156,11 @@ export class IngestionService implements OnApplicationBootstrap {
         );
         const providerStatus = fetched.refreshStatus === "rate_limited" ? "rate_limited" : "active";
         await client.query(
-          `UPDATE source_provider_bindings SET status=$2, last_success_at=now(),
+          `UPDATE source_provider_bindings SET status=$2, last_success_at=now(), last_sync_created=$4,
              last_error_at=CASE WHEN $2::varchar='rate_limited'::varchar THEN now() ELSE last_error_at END,
              last_error=$3, provider_config=provider_config - 'sync_started_at',
              updated_at=now() WHERE id=$1`,
-          [binding.binding_id, providerStatus, fetched.message ?? null],
+          [binding.binding_id, providerStatus, fetched.message ?? null, created],
         );
         const jitter = Math.floor(Math.random() * Math.min(300, pollIntervalSec * 0.1));
         const nextPollSeconds = fetched.refreshStatus === "rate_limited"

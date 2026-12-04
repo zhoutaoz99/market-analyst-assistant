@@ -120,7 +120,7 @@ export class IngestionScheduler {
     await this.db.transaction(async (client) => {
       await client.query(
         `UPDATE source_provider_bindings
-         SET status='active', last_success_at=now(), last_error=NULL,
+         SET status='active', last_success_at=now(), last_sync_created=0, last_error=NULL,
              provider_config=provider_config || $2::jsonb, updated_at=now()
          WHERE id=$1`,
         [source.binding_id, configPatch],

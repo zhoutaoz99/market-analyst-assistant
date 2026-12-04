@@ -1,8 +1,9 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { api, relativeTime } from "../lib/api";
+import { api, formatDate, relativeTime } from "../lib/api";
 import {
+  copyTextToClipboard,
   DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
   formatPollIntervalPhrase,
   GROUP_COLOR_SWATCHES,
@@ -13,9 +14,12 @@ import type { Group, Mp2RssConfig, Source } from "../lib/types";
 import { useAppShell } from "./layout/AppContext";
 import { useConfirm } from "./ui/ConfirmDialog";
 import {
+  AlertIcon,
+  CopyIcon,
   EditIcon,
   ExternalIcon,
   GlobeIcon,
+  InfoIcon,
   PlusIcon,
   SearchIcon,
   SyncIcon,
@@ -63,6 +67,16 @@ interface DeleteSourceResult {
   provider_deleted: boolean | null;
 }
 
+interface ResetSourceResult {
+  reset: true;
+  id: string;
+  name: string;
+  cleared_documents: number;
+  reset_sync_state: boolean;
+  reset_profile: boolean;
+  shared_with_other_tenants: boolean;
+}
+
 function syncCounts(result: SyncResult) {
   const counts = `新增 ${result.created}，更新 ${result.updated}，去重 ${result.duplicated}`;
   const ignored = result.ignored ? `，保留已删除 ${result.ignored}` : "";
@@ -85,6 +99,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   const [busy, setBusy] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [globalPollIntervalSec, setGlobalPollIntervalSec] = useState(
     () => health.mp2rssPollIntervalSec || DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
   );
@@ -93,6 +108,9 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addTab, setAddTab] = useState<"mp2rss" | "web">("mp2rss");
   const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [detailSourceId, setDetailSourceId] = useState<string | null>(null);
+  const [resetSourceId, setResetSourceId] = useState<string | null>(null);
+  const [resetProfile, setResetProfile] = useState(false);
 
   // Add subscription form
   const [articleUrl, setArticleUrl] = useState("");
@@ -116,12 +134,29 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
       ]);
       setGroups(nextGroups);
       setSources(nextSources);
+      setNow(Date.now());
+      return true;
     } catch (error) {
       toast((error as Error).message, "error");
+      return false;
     } finally {
       setLoading(false);
     }
   }, [toast]);
+
+  async function handleRefresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const ok = await load();
+      if (ok) {
+        refreshShell();
+        toast("已刷新订阅源列表");
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   useEffect(() => {
     void load();
@@ -160,6 +195,25 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   }, [groupFilter, search, sources]);
 
   const ungroupedCount = useMemo(() => sources.filter((s) => !s.group_id).length, [sources]);
+
+  const detailSource = useMemo(
+    () => (detailSourceId ? sources.find((s) => s.id === detailSourceId) ?? null : null),
+    [detailSourceId, sources],
+  );
+
+  const resetTarget = useMemo(
+    () => (resetSourceId ? sources.find((s) => s.id === resetSourceId) ?? null : null),
+    [resetSourceId, sources],
+  );
+
+  async function handleCopySyncDetail(text: string) {
+    try {
+      await copyTextToClipboard(text);
+      toast("已复制同步详情");
+    } catch (error) {
+      toast((error as Error).message, "error");
+    }
+  }
 
   async function addMp2RssSource(event: FormEvent) {
     event.preventDefault();
@@ -302,6 +356,38 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
         .filter(Boolean)
         .join("，");
       toast(`已删除「${source.name}」${deletedParts ? `（${deletedParts}）` : ""}`, "warn");
+      await load();
+      refreshShell();
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function confirmResetSource(source: Source) {
+    const isMcp = source.provider === "mcp";
+    setBusy(`${source.id}:reset`);
+    try {
+      const result = await api<ResetSourceResult>(`/v1/sources/${source.id}/reset`, {
+        method: "POST",
+        body: JSON.stringify({ resetProfile: isMcp && resetProfile }),
+      });
+      setResetSourceId(null);
+      setResetProfile(false);
+      if (detailSourceId === source.id) {
+        setDetailSourceId(null);
+      }
+      if (result.shared_with_other_tenants) {
+        toast(
+          `已清空「${source.name}」在当前空间的 ${result.cleared_documents} 篇文章（该来源与其他空间共享，全局同步状态未重置）`,
+          "warn",
+        );
+      } else {
+        const docText = result.cleared_documents ? `清空 ${result.cleared_documents} 篇文章并` : "";
+        const profileText = result.reset_profile ? "与站点画像" : "";
+        toast(`已${docText}重置「${source.name}」的同步状态${profileText}`);
+      }
       await load();
       refreshShell();
     } catch (error) {
@@ -542,11 +628,24 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               )}
             </div>
             <span className="sources-toolbar-divider" aria-hidden="true" />
-            <span className="sources-toolbar-count">
-              共 <strong className="num" style={{ color: "var(--ink)" }}>{filteredSources.length}</strong> 个来源 ·{" "}
-              <span className="num">{enabledAutoSyncCount}</span> 个自动采集启用
-              {enabledMcpCount > 0 ? `（含 ${enabledMcpCount} 个网站）` : ""}
-            </span>
+            <div className="sources-toolbar-right">
+              <span className="sources-toolbar-count">
+                共 <strong className="num" style={{ color: "var(--ink)" }}>{filteredSources.length}</strong> 个来源 ·{" "}
+                <span className="num">{enabledAutoSyncCount}</span> 个自动采集启用
+                {enabledMcpCount > 0 ? `（含 ${enabledMcpCount} 个网站）` : ""}
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm sources-refresh-btn"
+                disabled={loading || refreshing}
+                aria-busy={refreshing}
+                title="刷新订阅源列表与状态"
+                onClick={() => void handleRefresh()}
+              >
+                <SyncIcon className={refreshing ? "spin" : ""} />
+                <span>{refreshing ? "刷新中…" : "刷新"}</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -587,6 +686,16 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                           tone: "amber" as const,
                         };
                   const avatarColor = source.group_color || (isMcp ? "#4f46e5" : isMp2Rss ? "#0f6e5d" : "#879691");
+                  const syncDetail = source.last_error?.trim() ?? "";
+                  const isErrorStatus =
+                    source.provider_status === "degraded" || source.provider_status === "auth_required";
+                  const isWarningStatus = source.provider_status === "rate_limited";
+                  const detailBtnTone =
+                    !source.enabled || leaseActive || source.provider_status === "syncing"
+                      ? ""
+                      : isErrorStatus
+                        ? "danger"
+                        : "warn";
 
                   return (
                     <tr key={source.id}>
@@ -644,11 +753,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                                 <ExternalIcon width={11} height={11} />
                               </a>
                             )}
-                            {source.last_error && (
-                              <small style={{ display: "block", color: "var(--amber)", fontSize: 12, marginTop: 2 }}>
-                                {source.last_error}
-                              </small>
-                            )}
                           </div>
                         </div>
                       </td>
@@ -690,34 +794,72 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                       </td>
 
                       <td style={{ color: "var(--ink-2)", whiteSpace: "nowrap" }}>
-                        {isAutoSync ? relativeTime(source.last_success_at) : "手动导入"}
+                        {isAutoSync ? (
+                          <div className="source-last-sync-cell">
+                            <span title={source.last_success_at ? formatDate(source.last_success_at) : undefined}>
+                              {relativeTime(source.last_success_at)}
+                            </span>
+                            {source.last_success_at && typeof source.last_sync_created === "number" && (
+                              <span
+                                className={`source-sync-delta num ${
+                                  source.last_sync_created > 0 ? "positive" : "zero"
+                                }`}
+                                title={`最新一次成功同步新增 ${source.last_sync_created} 篇文章`}
+                              >
+                                {source.last_sync_created > 0
+                                  ? `新增 ${source.last_sync_created} 篇`
+                                  : "无新增"}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          "手动导入"
+                        )}
                       </td>
 
                       <td>
-                        {isAutoSync && !source.enabled && canWriteSources ? (
-                          <button
-                            type="button"
-                            style={{ border: 0, background: "transparent", padding: 0 }}
-                            disabled={Boolean(busy)}
-                            title="点击恢复自动采集"
-                            onClick={() =>
-                              void patchSource(
-                                source,
-                                { enabled: true },
-                                `已恢复「${source.name}」自动采集`,
-                              )
-                            }
-                          >
+                        <div className="source-status-cell">
+                          {isAutoSync && !source.enabled && canWriteSources ? (
+                            <button
+                              type="button"
+                              style={{ border: 0, background: "transparent", padding: 0 }}
+                              disabled={Boolean(busy)}
+                              title="点击恢复自动采集"
+                              onClick={() =>
+                                void patchSource(
+                                  source,
+                                  { enabled: true },
+                                  `已恢复「${source.name}」自动采集`,
+                                )
+                              }
+                            >
+                              <span className={`badge badge-${meta.tone}`}>
+                                {meta.label}
+                              </span>
+                            </button>
+                          ) : (
                             <span className={`badge badge-${meta.tone}`}>
+                              {meta.tone !== "neutral" && <i className="badge-dot" />}
                               {meta.label}
                             </span>
-                          </button>
-                        ) : (
-                          <span className={`badge badge-${meta.tone}`}>
-                            {meta.tone !== "neutral" && <i className="badge-dot" />}
-                            {meta.label}
-                          </span>
-                        )}
+                          )}
+                          {syncDetail && (
+                            <button
+                              type="button"
+                              className={`source-detail-btn ${detailBtnTone}`}
+                              title="查看最近同步详情"
+                              aria-label={`查看 ${source.name} 的同步详情`}
+                              onClick={() => setDetailSourceId(source.id)}
+                            >
+                              {source.enabled && (isErrorStatus || isWarningStatus) ? (
+                                <AlertIcon width={12} height={12} />
+                              ) : (
+                                <InfoIcon width={12} height={12} />
+                              )}
+                              <span>详情</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
 
                       <td>
@@ -748,6 +890,20 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                           >
                             时间线
                           </button>
+                          {canWriteSources && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={Boolean(busy) || (!isMcp && source.provider_status === "syncing")}
+                              title="清空该来源已收录的文章并重置同步状态"
+                              onClick={() => {
+                                setResetProfile(false);
+                                setResetSourceId(source.id);
+                              }}
+                            >
+                              清空
+                            </button>
+                          )}
                           {canWriteSources && (
                             <button
                               type="button"
@@ -1108,6 +1264,269 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
           </div>
         </Modal>
       )}
+
+      {/* Sync Details Modal */}
+      {detailSource && (() => {
+        const isDetailMp2Rss = detailSource.provider === "mp2rss";
+        const isDetailMcp = detailSource.provider === "mcp";
+        const isDetailAutoSync = isDetailMp2Rss || isDetailMcp;
+        const detailLeaseActive =
+          isDetailMcp && Boolean(detailSource.sync_lease_until && new Date(detailSource.sync_lease_until).getTime() > now);
+        const detailMeta = !detailSource.enabled
+          ? { label: "已暂停", tone: "neutral" as const }
+          : detailLeaseActive
+            ? { label: "采集中", tone: "indigo" as const }
+            : SOURCE_STATUS_META[detailSource.provider_status] ?? {
+                label: detailSource.provider_status,
+                tone: "amber" as const,
+              };
+        const detailText = detailSource.last_error?.trim() ?? "";
+        const isDetailError =
+          detailSource.enabled &&
+          (detailSource.provider_status === "degraded" || detailSource.provider_status === "auth_required");
+        const isDetailWarn =
+          detailSource.enabled &&
+          !detailLeaseActive &&
+          detailSource.provider_status !== "syncing" &&
+          (detailSource.provider_status === "rate_limited" ||
+            (detailSource.provider_status === "active" && Boolean(detailText)));
+        const showErrorTime =
+          Boolean(detailSource.last_error_at) && detailSource.provider_status !== "active";
+
+        return (
+          <Modal
+            title={`同步详情 · ${detailSource.name}`}
+            wide
+            onClose={() => setDetailSourceId(null)}
+            footer={(
+              <>
+                {detailText && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => void handleCopySyncDetail(detailText)}
+                  >
+                    <CopyIcon width={14} height={14} />
+                    <span>复制详情</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setDetailSourceId(null)}
+                >
+                  关闭
+                </button>
+              </>
+            )}
+          >
+            <div className="source-sync-meta-grid">
+              <div className="source-sync-meta-item">
+                <span className="source-sync-meta-label">运行状态</span>
+                <div className="source-sync-meta-value">
+                  <span className={`badge badge-${detailMeta.tone}`}>
+                    {detailMeta.tone !== "neutral" && <i className="badge-dot" />}
+                    {detailMeta.label}
+                  </span>
+                </div>
+              </div>
+
+              <div className="source-sync-meta-item">
+                <span className="source-sync-meta-label">来源类型</span>
+                <div className="source-sync-meta-value">
+                  <span>{isDetailMcp ? "行业网站 · MCP" : isDetailMp2Rss ? "微信公众号 · Mp2RSS" : "手动来源"}</span>
+                  {isDetailMcp && detailSource.skill && (
+                    <span className="badge badge-neutral" style={{ padding: "0 7px", fontSize: 11.5 }}>
+                      {detailSource.skill}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="source-sync-meta-item">
+                <span className="source-sync-meta-label">最近成功同步</span>
+                <div className="source-sync-meta-value num">
+                  {detailSource.last_success_at ? (
+                    <>
+                      <span>
+                        {formatDate(detailSource.last_success_at)}（{relativeTime(detailSource.last_success_at)}）
+                      </span>
+                      {typeof detailSource.last_sync_created === "number" && (
+                        <span
+                          className={`badge ${
+                            detailSource.last_sync_created > 0 ? "badge-emerald" : "badge-neutral"
+                          }`}
+                          style={{ padding: "0 7px", fontSize: 11.5 }}
+                        >
+                          {detailSource.last_sync_created > 0
+                            ? `新增 ${detailSource.last_sync_created} 篇`
+                            : "无新增"}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    "尚未同步"
+                  )}
+                </div>
+              </div>
+
+              {showErrorTime ? (
+                <div className="source-sync-meta-item">
+                  <span className="source-sync-meta-label">最近异常时间</span>
+                  <div className="source-sync-meta-value num">
+                    {formatDate(detailSource.last_error_at)}（{relativeTime(detailSource.last_error_at)}）
+                  </div>
+                </div>
+              ) : isDetailAutoSync && detailSource.enabled && detailSource.next_poll_at ? (
+                <div className="source-sync-meta-item">
+                  <span className="source-sync-meta-label">下次计划同步</span>
+                  <div className="source-sync-meta-value num">
+                    {formatDate(detailSource.next_poll_at)}
+                  </div>
+                </div>
+              ) : isDetailAutoSync ? (
+                <div className="source-sync-meta-item">
+                  <span className="source-sync-meta-label">同步频率</span>
+                  <div className="source-sync-meta-value">
+                    {formatPollIntervalPhrase(detailSource.poll_interval_sec)}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            {isDetailMcp && detailSource.site_url && (
+              <div className="source-sync-url-row">
+                <span className="source-sync-meta-label">入口地址</span>
+                <a
+                  href={detailSource.site_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="source-sync-url-anchor"
+                >
+                  <span>{detailSource.site_url}</span>
+                  <ExternalIcon width={12} height={12} />
+                </a>
+              </div>
+            )}
+
+            <div className="source-sync-detail-section">
+              <div className="source-sync-detail-head">
+                <label className="field-label" style={{ marginBottom: 0 }}>
+                  {isDetailError || detailSource.provider_status === "rate_limited"
+                    ? "异常诊断详情"
+                    : "最近同步说明"}
+                </label>
+              </div>
+              {detailText ? (
+                <div
+                  className={`source-sync-detail-box ${
+                    isDetailError ? "danger" : isDetailWarn ? "warn" : "neutral"
+                  }`}
+                >
+                  {detailText}
+                </div>
+              ) : (
+                <div className="source-sync-detail-empty">
+                  最近一次同步未附带额外说明或异常信息。
+                </div>
+              )}
+            </div>
+          </Modal>
+        );
+      })()}
+
+      {/* Reset Source Data & State Modal */}
+      {resetTarget && (() => {
+        const isResetMcp = resetTarget.provider === "mcp";
+        const isResetMp2Rss = resetTarget.provider === "mp2rss";
+        const isResetBusy = busy === `${resetTarget.id}:reset`;
+        const resetLeaseActive =
+          isResetMcp && Boolean(resetTarget.sync_lease_until && new Date(resetTarget.sync_lease_until).getTime() > now);
+        const canResetProfile =
+          isResetMcp && (resetTarget.profile_status === "ready" || Boolean(resetTarget.skill));
+
+        return (
+          <Modal
+            title={`清空「${resetTarget.name}」的数据与状态`}
+            dangerTitle
+            onClose={() => {
+              if (isResetBusy) return;
+              setResetSourceId(null);
+              setResetProfile(false);
+            }}
+            footer={(
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={isResetBusy}
+                  onClick={() => {
+                    setResetSourceId(null);
+                    setResetProfile(false);
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={isResetBusy}
+                  onClick={() => void confirmResetSource(resetTarget)}
+                >
+                  {isResetBusy ? "清空中…" : "确认清空"}
+                </button>
+              </>
+            )}
+          >
+            <p className="source-reset-lead">
+              此操作将<strong>保留订阅源本身与分组配置</strong>，但会永久清空以下内容且无法撤销：
+            </p>
+            <ul className="source-reset-list">
+              <li>
+                删除其下 <strong className="num">{resetTarget.document_count}</strong> 篇已收录文章，以及历史去重回执与删除墓碑记录；
+              </li>
+              <li>
+                重置最近同步时间、最新新增条数、同步游标与异常/限流状态
+                {isResetMcp ? "，并释放当前采集租约" : ""}
+                ，恢复为初始待采集状态。
+              </li>
+            </ul>
+
+            {resetLeaseActive && (
+              <div className="inline-alert warn">
+                <span>
+                  该网站来源当前存在活跃采集租约（预计 {formatDate(resetTarget.sync_lease_until)} 到期）。清空将立即释放租约；若数字员工仍在运行，其后续写入将因租约失效被拒绝。
+                </span>
+              </div>
+            )}
+
+            {isResetMp2Rss && (
+              <p className="source-reset-note">
+                若该公众号同时被其他工作空间订阅，为避免影响他人，将仅清空当前空间的文章视图，不重置共享的全局同步状态。
+              </p>
+            )}
+
+            {canResetProfile && (
+              <label className="source-reset-checkbox">
+                <input
+                  type="checkbox"
+                  checked={resetProfile}
+                  disabled={isResetBusy}
+                  onChange={(event) => setResetProfile(event.target.checked)}
+                />
+                <div>
+                  <strong>同时重置站点画像与技能绑定</strong>
+                  <small>
+                    勾选后将清空已探查的频道/选择器配置与技能绑定
+                    {resetTarget.skill ? `（${resetTarget.skill}）` : ""}
+                    ，恢复为「待探查」状态。
+                  </small>
+                </div>
+              </label>
+            )}
+          </Modal>
+        );
+      })()}
     </div>
   );
 }

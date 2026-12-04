@@ -284,4 +284,223 @@ describe("SourcesService", () => {
     const db = { query: jest.fn().mockResolvedValue({ rowCount: 0, rows: [] }) } as unknown as PostgresService;
     await expect(new SourcesService(db, emptyMp2Rss, mockSettings()).deleteSource(TENANT_A, "missing")).rejects.toBeInstanceOf(NotFoundException);
   });
+
+  it("includes last_sync_created when listing tenant sources", async () => {
+    const db = {
+      query: jest.fn().mockResolvedValue({
+        rowCount: 1,
+        rows: [{ id: "src_1", name: "食品伙伴网", last_sync_created: 5 }],
+      }),
+    } as unknown as PostgresService;
+
+    const rows = await new SourcesService(db, emptyMp2Rss, mockSettings()).listSources(TENANT_A);
+
+    expect(db.query).toHaveBeenCalledWith(
+      expect.stringContaining("b.last_sync_created"),
+      [TENANT_A, null],
+    );
+    expect(rows).toEqual([{ id: "src_1", name: "食品伙伴网", last_sync_created: 5 }]);
+  });
+
+  it("resets an exclusive MCP source's documents, receipts, tombstones, lease, cursor, and optionally its site profile", async () => {
+    const runReset = async (resetProfile: boolean) => {
+      const clientQuery = jest.fn(async (sql: string, _params?: unknown[]) => {
+        if (sql.includes("FOR UPDATE OF ts, s")) {
+          return {
+            rowCount: 1,
+            rows: [{
+              id: "src_mcp_1",
+              name: "食品伙伴网",
+              platform: "web_site",
+              binding_id: "bnd_mcp_1",
+              provider: "mcp",
+              binding_status: "degraded",
+              provider_config: {
+                site_url: "https://news.foodmate.net/",
+                site_name: "食品伙伴网",
+                allowed_hosts: ["news.foodmate.net", "foodmate.net", "extra.foodmate.net"],
+                profile_version: 3,
+                profile_status: "ready",
+                skill: "foodmate",
+                skill_version: "0.2.0",
+                skill_origin: "auto",
+                channels: [{ key: "news", list_url: "https://news.foodmate.net/" }],
+              },
+            }],
+          };
+        }
+        if (sql.includes("FROM documents d")) return { rowCount: 1, rows: [{ count: "12" }] };
+        if (sql.includes("FROM tenant_sources WHERE source_id = $1 AND tenant_id <> $2")) {
+          return { rowCount: 1, rows: [{ count: 0 }] };
+        }
+        return { rowCount: 1, rows: [] };
+      });
+      const db = {
+        transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
+          cb({ query: clientQuery })),
+      } as unknown as PostgresService;
+
+      const result = await new SourcesService(db, emptyMp2Rss, mockSettings()).resetSource(
+        TENANT_A,
+        "src_mcp_1",
+        { resetProfile },
+        "usr_1",
+      );
+      return { result, clientQuery };
+    };
+
+    // 1. Default reset (keep site profile)
+    const kept = await runReset(false);
+    expect(kept.result).toEqual({
+      reset: true,
+      id: "src_mcp_1",
+      name: "食品伙伴网",
+      cleared_documents: 12,
+      reset_sync_state: true,
+      reset_profile: false,
+      shared_with_other_tenants: false,
+    });
+    expect(kept.clientQuery).toHaveBeenCalledWith(
+      "DELETE FROM documents WHERE source_id = $2 AND owner_tenant_id = $1",
+      [TENANT_A, "src_mcp_1"],
+    );
+    expect(kept.clientQuery).toHaveBeenCalledWith(
+      "DELETE FROM tenant_document_tombstones WHERE tenant_id = $1 AND source_id = $2",
+      [TENANT_A, "src_mcp_1"],
+    );
+    expect(kept.clientQuery).toHaveBeenCalledWith(
+      "DELETE FROM provider_receipts WHERE binding_id = $1",
+      ["bnd_mcp_1"],
+    );
+    expect(kept.clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("sync_lease_owner = NULL"),
+      ["src_mcp_1"],
+    );
+    expect(kept.clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE ingestion_cursors"),
+      ["bnd_mcp_1"],
+    );
+    const keepBindingUpdate = kept.clientQuery.mock.calls.find(([sql]) =>
+      String(sql).includes("UPDATE source_provider_bindings"),
+    );
+    expect(String(keepBindingUpdate?.[0])).toContain("last_sync_created = NULL");
+    expect(String(keepBindingUpdate?.[0])).not.toContain("provider_config = $2");
+
+    // 2. Reset with resetProfile=true
+    const wiped = await runReset(true);
+    expect(wiped.result).toMatchObject({
+      reset: true,
+      reset_sync_state: true,
+      reset_profile: true,
+    });
+    const wipeBindingUpdate = wiped.clientQuery.mock.calls.find(([sql]) =>
+      String(sql).includes("UPDATE source_provider_bindings"),
+    );
+    const savedProfile = JSON.parse(String(wipeBindingUpdate?.[1]?.[1]));
+    expect(savedProfile).toMatchObject({
+      site_url: "https://news.foodmate.net/",
+      site_name: "食品伙伴网",
+      allowed_hosts: ["news.foodmate.net", "foodmate.net"],
+      profile_version: 4,
+      profile_status: "pending",
+      skill: null,
+      channels: [],
+    });
+  });
+
+  it("strips mp_last_article_at on exclusive Mp2RSS reset and isolates shared Mp2RSS sources (ADR-1)", async () => {
+    const makeDb = (otherTenants: number, bindingStatus = "active") => {
+      const clientQuery = jest.fn(async (sql: string, _params?: unknown[]) => {
+        if (sql.includes("FOR UPDATE OF ts, s")) {
+          return {
+            rowCount: 1,
+            rows: [{
+              id: "src_mp_1",
+              name: "行业深读",
+              platform: "wechat_mp",
+              binding_id: "bnd_mp_1",
+              provider: "mp2rss",
+              binding_status: bindingStatus,
+              provider_config: { mp_id: 123, mp_last_article_at: 1776854096000 },
+            }],
+          };
+        }
+        if (sql.includes("FROM documents d")) return { rowCount: 1, rows: [{ count: "8" }] };
+        if (sql.includes("FROM tenant_sources WHERE source_id = $1 AND tenant_id <> $2")) {
+          return { rowCount: 1, rows: [{ count: otherTenants }] };
+        }
+        return { rowCount: 1, rows: [] };
+      });
+      return {
+        db: {
+          transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
+            cb({ query: clientQuery })),
+        } as unknown as PostgresService,
+        clientQuery,
+      };
+    };
+
+    // 1. Exclusive Mp2RSS
+    const exclusive = makeDb(0);
+    const res1 = await new SourcesService(exclusive.db, emptyMp2Rss, mockSettings()).resetSource(TENANT_A, "src_mp_1");
+    expect(res1).toEqual({
+      reset: true,
+      id: "src_mp_1",
+      name: "行业深读",
+      cleared_documents: 8,
+      reset_sync_state: true,
+      reset_profile: false,
+      shared_with_other_tenants: false,
+    });
+    expect(exclusive.clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("provider_config - 'mp_last_article_at' - 'sync_started_at'"),
+      ["bnd_mp_1"],
+    );
+
+    // 2. Shared Mp2RSS -> tenant exclusions only, global binding/receipts untouched
+    const shared = makeDb(1);
+    const res2 = await new SourcesService(shared.db, emptyMp2Rss, mockSettings()).resetSource(
+      TENANT_A,
+      "src_mp_1",
+      {},
+      "usr_1",
+    );
+    expect(res2).toEqual({
+      reset: true,
+      id: "src_mp_1",
+      name: "行业深读",
+      cleared_documents: 8,
+      reset_sync_state: false,
+      reset_profile: false,
+      shared_with_other_tenants: true,
+    });
+    expect(shared.clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("INSERT INTO tenant_document_exclusions"),
+      [TENANT_A, "src_mp_1", "usr_1"],
+    );
+    expect(shared.clientQuery).not.toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE source_provider_bindings"),
+      expect.anything(),
+    );
+    expect(shared.clientQuery).not.toHaveBeenCalledWith(
+      expect.stringContaining("DELETE FROM provider_receipts"),
+      expect.anything(),
+    );
+
+    // 3. Rejects Mp2RSS currently syncing
+    const syncing = makeDb(0, "syncing");
+    await expect(
+      new SourcesService(syncing.db, emptyMp2Rss, mockSettings()).resetSource(TENANT_A, "src_mp_1"),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it("returns not found when resetting a source not owned by the tenant", async () => {
+    const db = {
+      transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        cb({ query: jest.fn().mockResolvedValue({ rowCount: 0, rows: [] }) })),
+    } as unknown as PostgresService;
+    await expect(
+      new SourcesService(db, emptyMp2Rss, mockSettings()).resetSource(TENANT_A, "missing"),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
 });

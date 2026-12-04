@@ -68,6 +68,10 @@ describe("IngestionScheduler", () => {
 
     expect(ingestion.syncSource).not.toHaveBeenCalled();
     expect(clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("last_sync_created=0"),
+      ["bind-1", expect.any(String)],
+    );
+    expect(clientQuery).toHaveBeenCalledWith(
       expect.stringContaining("UPDATE sources"),
       ["source-1", "公众号 A", 3600, 3600],
     );

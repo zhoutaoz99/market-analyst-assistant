@@ -89,6 +89,7 @@ describe("McpService P2 & P3 workflows", () => {
     expect(res.isError).toBe(false);
     expect(clientQuery.mock.calls[0][0]).toContain("FOR UPDATE OF s SKIP LOCKED");
     expect(clientQuery.mock.calls[0][0]).toContain("sync_lease_started_at = now()");
+    expect(clientQuery.mock.calls[0][0]).toContain("sync_lease_created = 0");
     expect(res.structuredContent).toMatchObject({
       leases: [{
         lease_id: "lease_abc",
@@ -403,6 +404,105 @@ describe("McpService P2 & P3 workflows", () => {
     expect(String(insertedDocs[0][9])).toContain("正文段落"); // auto-generated content_markdown
 
     expect(summaries.generateAndStoreMany).toHaveBeenCalledTimes(1);
+    expect(db.query).toHaveBeenCalledWith(
+      expect.stringContaining("sync_lease_created = COALESCE(sync_lease_created, 0) + $2"),
+      ["src_1", 1, "lease_1"],
+    );
+  });
+
+  it("persists accumulated sync_lease_created into last_sync_created on complete_source_sync and resets on report_source_error", async () => {
+    const completeClientQuery = jest.fn(async (sql: string) => {
+      if (sql.includes("FOR UPDATE OF s")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            source_id: "src_1",
+            source_name: "食品伙伴网",
+            platform: "web_site",
+            source_enabled: true,
+            tenant_enabled: true,
+            poll_interval_sec: 1800,
+            sync_lease_owner: "lease_1",
+            sync_lease_started_at: new Date(),
+            sync_lease_until: new Date(Date.now() + 600_000),
+            sync_lease_created: 7,
+            binding_id: "bnd_1",
+            provider: "mcp",
+            provider_source_id: "web:tnt_alpha:news.foodmate.net",
+            binding_status: "active",
+            provider_config: {},
+          }],
+        };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+    const completeDb = {
+      transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        cb({ query: completeClientQuery })),
+    } as unknown as PostgresService;
+
+    const completeRes = await makeDeps(completeDb).service.callTool(
+      "complete_source_sync",
+      { source_id: "src_1", lease_id: "lease_1", status: "success" },
+      AUTH,
+    );
+    expect(completeRes.isError).toBe(false);
+    expect(completeClientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("sync_lease_created = 0"),
+      expect.arrayContaining(["src_1"]),
+    );
+    expect(completeClientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("last_sync_created = $3"),
+      ["bnd_1", null, 7],
+    );
+
+    const errClientQuery = jest.fn(async (sql: string) => {
+      if (sql.includes("FOR UPDATE OF s")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            source_id: "src_1",
+            source_name: "食品伙伴网",
+            platform: "web_site",
+            source_enabled: true,
+            tenant_enabled: true,
+            poll_interval_sec: 1800,
+            sync_lease_owner: "lease_2",
+            sync_lease_started_at: new Date(),
+            sync_lease_until: new Date(Date.now() + 600_000),
+            sync_lease_created: 3,
+            binding_id: "bnd_1",
+            provider: "mcp",
+            provider_source_id: "web:tnt_alpha:news.foodmate.net",
+            binding_status: "active",
+            provider_config: {},
+          }],
+        };
+      }
+      if (sql.includes("INSERT INTO ingestion_cursors")) {
+        return { rowCount: 1, rows: [{ consecutive_failures: 1 }] };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+    const errDb = {
+      transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        cb({ query: errClientQuery })),
+    } as unknown as PostgresService;
+
+    const errRes = await makeDeps(errDb).service.callTool(
+      "report_source_error",
+      { source_id: "src_1", lease_id: "lease_2", kind: "transient", message: "timeout" },
+      AUTH,
+    );
+    expect(errRes.isError).toBe(false);
+    expect(errClientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("sync_lease_created = 0"),
+      expect.arrayContaining(["src_1"]),
+    );
+    const errBindingUpdate = errClientQuery.mock.calls.find(([sql]) =>
+      String(sql).includes("UPDATE source_provider_bindings"),
+    );
+    expect(String(errBindingUpdate?.[0])).not.toContain("last_sync_created");
   });
 
   it("writes tenant_document_tombstones when deleting a tenant-owned web_site document and queues MCP sources on manual sync", async () => {

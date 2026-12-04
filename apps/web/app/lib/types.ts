@@ -262,6 +262,8 @@ export interface Source {
   provider_status: string;
   next_poll_at?: string;
   last_success_at?: string;
+  last_sync_created?: number | null;
+  last_error_at?: string | null;
   last_error?: string;
   document_count: number;
 }

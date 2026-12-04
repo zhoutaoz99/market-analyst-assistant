@@ -109,6 +109,11 @@ describe("IngestionService", () => {
     const result = await service.syncSource("source-1");
 
     expect(result).toMatchObject({ status: "success", discovered: 1, created: 1, summarized: 1 });
+    const updateBindingCall = clientQuery.mock.calls.find(([sql]) =>
+      (sql as string).includes("UPDATE source_provider_bindings SET status=$2"),
+    );
+    expect(updateBindingCall?.[0]).toContain("last_sync_created=$4");
+    expect(updateBindingCall?.[1]).toEqual(["binding-1", "active", null, 1]);
     const updateSourceCall = clientQuery.mock.calls.find(([sql]) => (sql as string).includes("UPDATE sources SET poll_interval_sec"));
     expect(updateSourceCall?.[1]).toEqual(["source-1", 900, new Date("2026-11-27T08:00:00Z"), 900]);
     const insertDocCall = clientQuery.mock.calls.find(([sql]) => sql.includes("INSERT INTO documents"));

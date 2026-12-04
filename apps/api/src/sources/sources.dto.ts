@@ -33,3 +33,7 @@ export class UpdateSourceDto {
   @IsOptional() @IsBoolean() enabled?: boolean;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1000) priority?: number;
 }
+
+export class ResetSourceDto {
+  @IsOptional() @IsBoolean() resetProfile?: boolean;
+}

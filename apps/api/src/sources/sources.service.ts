@@ -10,6 +10,7 @@ import {
   CreateGroupDto,
   CreateMp2RssSourceDto,
   CreateWebSourceDto,
+  ResetSourceDto,
   SyncMp2RssSubscriptionsDto,
   UpdateGroupDto,
   UpdateSourceDto,
@@ -103,6 +104,7 @@ export class SourcesService {
               b.provider_config->>'skill' AS skill,
               COALESCE(b.status, 'manual') AS provider_status,
               b.last_success_at,
+              b.last_sync_created,
               b.last_error_at,
               b.last_error,
               (SELECT count(*)::int FROM documents d
@@ -527,6 +529,224 @@ export class SourcesService {
       deleted_documents: txResult.deletedDocuments,
       provider_deleted: providerDeleted,
     };
+  }
+
+  async resetSource(
+    tenantId: string,
+    id: string,
+    dto: ResetSourceDto = {},
+    actorUserId?: string,
+  ) {
+    return this.db.transaction(async (client) => {
+      const current = await client.query<{
+        id: string;
+        name: string;
+        platform: string;
+        binding_id: string | null;
+        provider: string | null;
+        binding_status: string | null;
+        provider_config: Record<string, unknown> | null;
+      }>(
+        `SELECT s.id,
+                COALESCE(NULLIF(ts.alias_name, ''), s.name) AS name,
+                s.platform,
+                b.id AS binding_id,
+                b.provider,
+                b.status AS binding_status,
+                b.provider_config
+         FROM tenant_sources ts
+         JOIN sources s ON s.id = ts.source_id
+         LEFT JOIN LATERAL (
+           SELECT id, provider, status, provider_config
+           FROM source_provider_bindings b0
+           WHERE b0.source_id = s.id AND b0.enabled
+           ORDER BY b0.priority LIMIT 1
+         ) b ON true
+         WHERE ts.tenant_id = $1 AND ts.source_id = $2
+         FOR UPDATE OF ts, s`,
+        [tenantId, id],
+      );
+      if (!current.rowCount) throw new NotFoundException("订阅源不存在");
+
+      const binding = current.rows[0];
+      if (binding.provider === "mp2rss" && binding.binding_status === "syncing") {
+        throw new ConflictException("该公众号正在同步中，请等待本次同步完成后再清空");
+      }
+
+      const visibleDocs = await client.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM documents d
+         WHERE d.source_id = $2
+           AND (d.owner_tenant_id = $1 OR d.owner_tenant_id IS NULL)
+           AND NOT EXISTS (
+             SELECT 1 FROM tenant_document_exclusions ex
+             WHERE ex.tenant_id = $1 AND ex.document_id = d.id
+           )`,
+        [tenantId, id],
+      );
+      const clearedDocuments = Number(visibleDocs.rows[0]?.count ?? 0);
+
+      const otherTenantsRes = await client.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM tenant_sources WHERE source_id = $1 AND tenant_id <> $2",
+        [id, tenantId],
+      );
+      const sharedWithOtherTenants = Number(otherTenantsRes.rows[0]?.count ?? 0) > 0;
+
+      // Always clear this tenant's private documents and tombstones for the source
+      await client.query(
+        `DELETE FROM outbox_events
+         WHERE aggregate_id IN (SELECT id FROM documents WHERE source_id = $2 AND owner_tenant_id = $1)`,
+        [tenantId, id],
+      );
+      await client.query(
+        "DELETE FROM documents WHERE source_id = $2 AND owner_tenant_id = $1",
+        [tenantId, id],
+      );
+      await client.query(
+        "DELETE FROM tenant_document_tombstones WHERE tenant_id = $1 AND source_id = $2",
+        [tenantId, id],
+      );
+
+      let resetProfile = false;
+
+      if (sharedWithOtherTenants) {
+        // Shared source (ADR-1): hide shared documents for this tenant without affecting other tenants
+        await client.query(
+          `INSERT INTO tenant_document_exclusions(tenant_id, document_id, excluded_by_user_id)
+           SELECT $1, d.id, $3
+           FROM documents d
+           WHERE d.source_id = $2 AND d.owner_tenant_id IS NULL
+           ON CONFLICT (tenant_id, document_id) DO NOTHING`,
+          [tenantId, id, actorUserId ?? null],
+        );
+      } else {
+        // Exclusive source: physically clear shared documents, tombstones, receipts, cursors, lease, and sync state
+        await client.query(
+          `DELETE FROM outbox_events
+           WHERE aggregate_id IN (SELECT id FROM documents WHERE source_id = $1 AND owner_tenant_id IS NULL)`,
+          [id],
+        );
+        await client.query(
+          "DELETE FROM documents WHERE source_id = $1 AND owner_tenant_id IS NULL",
+          [id],
+        );
+        await client.query(
+          "DELETE FROM document_tombstones WHERE source_id = $1",
+          [id],
+        );
+        await client.query(
+          `UPDATE sources
+           SET last_document_at = NULL,
+               next_poll_at = now(),
+               sync_lease_owner = NULL,
+               sync_lease_started_at = NULL,
+               sync_lease_until = NULL,
+               sync_lease_created = 0,
+               updated_at = now()
+           WHERE id = $1`,
+          [id],
+        );
+
+        if (binding.binding_id) {
+          await client.query(
+            "DELETE FROM provider_receipts WHERE binding_id = $1",
+            [binding.binding_id],
+          );
+          await client.query(
+            `UPDATE ingestion_cursors
+             SET cursor_value = '{}'::jsonb,
+                 last_seen_published_at = NULL,
+                 last_successful_poll_at = NULL,
+                 last_error_at = NULL,
+                 consecutive_failures = 0,
+                 updated_at = now()
+             WHERE binding_id = $1`,
+            [binding.binding_id],
+          );
+
+          if (binding.provider === "mcp" && dto.resetProfile) {
+            const currentCfg =
+              binding.provider_config && typeof binding.provider_config === "object" && !Array.isArray(binding.provider_config)
+                ? binding.provider_config
+                : {};
+            const siteUrl = typeof currentCfg.site_url === "string" ? currentCfg.site_url : "";
+            const validated = siteUrl ? validatePublicWebUrl(siteUrl) : null;
+            const nextVersion =
+              (typeof currentCfg.profile_version === "number" && Number.isFinite(currentCfg.profile_version)
+                ? Math.trunc(currentCfg.profile_version)
+                : 1) + 1;
+            const initialProfile = {
+              site_url: validated?.normalizedEntryUrl ?? siteUrl,
+              site_name:
+                typeof currentCfg.site_name === "string" && currentCfg.site_name.trim()
+                  ? currentCfg.site_name.trim()
+                  : binding.name,
+              allowed_hosts: validated
+                ? Array.from(new Set([validated.hostname, validated.registrableDomain]))
+                : Array.isArray(currentCfg.allowed_hosts)
+                  ? currentCfg.allowed_hosts
+                  : [],
+              encoding: "utf-8",
+              strategy: ["rss", "list", "daily_archive"],
+              channels: [],
+              detail: {},
+              profile_version: nextVersion,
+              profile_status: "pending",
+              skill: null,
+              skill_version: null,
+              skill_origin: null,
+            };
+            await client.query(
+              `UPDATE source_provider_bindings
+               SET status = 'active',
+                   last_success_at = NULL,
+                   last_sync_created = NULL,
+                   last_error_at = NULL,
+                   last_error = NULL,
+                   provider_config = $2::jsonb,
+                   updated_at = now()
+               WHERE id = $1`,
+              [binding.binding_id, JSON.stringify(initialProfile)],
+            );
+            resetProfile = true;
+          } else if (binding.provider === "mp2rss") {
+            await client.query(
+              `UPDATE source_provider_bindings
+               SET status = 'active',
+                   last_success_at = NULL,
+                   last_sync_created = NULL,
+                   last_error_at = NULL,
+                   last_error = NULL,
+                   provider_config = provider_config - 'mp_last_article_at' - 'sync_started_at',
+                   updated_at = now()
+               WHERE id = $1`,
+              [binding.binding_id],
+            );
+          } else {
+            await client.query(
+              `UPDATE source_provider_bindings
+               SET status = 'active',
+                   last_success_at = NULL,
+                   last_sync_created = NULL,
+                   last_error_at = NULL,
+                   last_error = NULL,
+                   updated_at = now()
+               WHERE id = $1`,
+              [binding.binding_id],
+            );
+          }
+        }
+      }
+
+      return {
+        reset: true as const,
+        id,
+        name: binding.name,
+        cleared_documents: clearedDocuments,
+        reset_sync_state: !sharedWithOtherTenants,
+        reset_profile: resetProfile,
+        shared_with_other_tenants: sharedWithOtherTenants,
+      };
+    });
   }
 
   private async assertGroupBelongsToTenant(tenantId: string, groupId: string) {
