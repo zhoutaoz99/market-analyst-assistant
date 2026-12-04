@@ -23,7 +23,7 @@ order: 1
 - `profile_status`（`pending` 或 `ready`）、`skill`、`skill_origin`（`auto` / `manual` / `null`）
 - `provider_config`（`allowed_hosts`、`encoding`、`strategy`、`rss`、`channels`、`daily_archive`、`detail`、`rate_limit`）
 - `cursor`（如 `last_seen_published_at`）
-- 对应站点技能路径（如 `skills/auto-news-foodmate-net/SKILL.md`；缺失时为 `null`）
+- 对应站点技能路径（如 `skills/auto-www-foodmate-net/SKILL.md`；缺失时为 `null`）
 
 若派工缺少 `source_id` 或 `site_url`，直接写入失败结果回报主理人，不自行猜测。
 
@@ -36,7 +36,7 @@ order: 1
 
 ### 模式 A：常规增量采集（已有有效站点技能且 `profile_status="ready"`）
 
-1. **只读本来源对应的 1 份技能文件**（`skills/<skill>/SKILL.md`），不读取其他无关站点技能。
+1. **只读本来源对应的 1 份技能文件**（`skills/<skill>/SKILL.md`），不读取其他无关站点技能；若派工中的 `provider_config.site_name` 缺失或仍等于裸域名，同步从站点技能或页面中识别其实际中文显示名称，在 `profile.json` 中仅补写 `site_name` 交主理人写回。
 2. **收集候选链接**：默认使用 `web_fetch`（不行再改用 `browser_use`），按 `provider_config.strategy` 顺序抓取 RSS → 频道列表页（1–2 页）→ 必要时当天日期归档，过滤 `allowed_hosts` 外链与非文章链接；首次同步（`cursor.last_seen_published_at` 为空）按列表/RSS 日期先裁剪近 1–2 天候选链接，避免把大量历史链接全量拉入首轮。
 3. **前置增量查重**：将本来源候选链接去重后尽量合并为 **1 次**只读 MCP 工具调用 `check_known_urls({ "source_id": ..., "urls": [...] })`（单批 ≤100，避免拆成多次零碎小批次查重）过滤出 `new_urls`。
    - 若 `new_urls` 为空：直接写入 `result.json`（`status: "no_updates"`）与空数组 `articles.json`，立即收尾，不再抓详情页。
@@ -48,12 +48,12 @@ order: 1
 
 ### 模式 B：首次探查或改版起草（`profile_status="pending"`、技能缺失或选择器失效）
 
-1. 抓取首页与 `robots.txt`，寻找 `<link rel="alternate" type="application/rss+xml">` 及导航中的资讯/新闻频道入口。
+1. 抓取首页与 `robots.txt`，识别**网站实际显示名称（`site_name`，默认使用简洁准确的中文名称，去除“首页/官网/口号”等冗余后缀；无通行中文名的外文站保留官方名称，勿直接填域名）**，并寻找 `<link rel="alternate" type="application/rss+xml">` 及导航中的资讯/新闻频道入口。
 2. 抓 1 个列表页 + 3 篇样本详情，确定编码（UTF-8 / GB18030）、`allowed_hosts`（仅限同注册域）、列表/详情提取规则、清洗项及站点自身特有的采集特征（如详情 URL 形态、短讯/长文体裁、懒加载图片、分页与反爬特征等；若 `web_fetch` 已能完整提取标题、时间与正文但未返回原始 DOM 属性，`detail` 可留空 `{}`，不要仅为补充 CSS 选择器而启用 `browser_use`）。
 3. **验证标准**：列表命中率 ≥90%，且 3 篇样本详情标题非空、时间可解析、正文完整（常规资讯 ≥200 字；若站点或频道属于快讯、简讯、预警通报等短讯体，≥80 字且语义完整即通过，并在 `skill-draft.md` 中明确声明短讯阈值）。
 4. 在暂存目录写入：
    - **固定技能命名**：除人工维护技能（`skill_origin="manual"`）外，`skill` 名称一律固定为 `auto-<host>`（取 `site_url` 完整小写主机名、保留 `www` 等子域前缀，`.` 替换为 `-`，如 `auto-www-example-com`、`auto-news-example-com`）。
-   - `profile.json`：可直接供主理人调用 `update_source_profile` 的派生画像字段（严格对齐工具 Schema：`skill`、`skill_version`、`skill_origin`、`allowed_hosts`、`encoding`、`strategy` 仅取 `rss`/`list`/`daily_archive`/`browser`、`rss`、`channels` 每项含 `key` 与 `list_url`、`daily_archive` 含 `url_template`、`detail` 各子字段为字符串数组、`rate_limit`）。
+   - `profile.json`：可直接供主理人调用 `update_source_profile` 的派生画像字段（严格对齐工具 Schema：`site_name`（网站实际显示名称，默认中文名）、`skill`、`skill_version`、`skill_origin`、`allowed_hosts`、`encoding`、`strategy` 仅取 `rss`/`list`/`daily_archive`/`browser`、`rss`、`channels` 每项含 `key` 与 `list_url`、`daily_archive` 含 `url_template`、`detail` 各子字段为字符串数组、`rate_limit`）。
    - `skill-draft.md`：符合 frontmatter 规范（`name: auto-<host>`、`description`、`metadata.octop.version`、`metadata.octop.origin: auto`）的纯声明式技能文件。
    - 同步复用本轮探查与 `check_known_urls` 过滤后的新文章结果，写出 `articles.json`（避免主理人二次派工重抓同一批页面）。
 5. 若验证未通过，仍在暂存目录写出 `skill-draft.md`（供主理人存入 `skills/_drafts/`），用通用启发式最多抓 1 页 + 5 篇尝试兜底；仍失败则写入 `result.json`（`status: "failed"`, `error_kind: "parse_failed"`）。
@@ -67,7 +67,7 @@ order: 1
    {
      "source_id": "src_...",
      "source_name": "食品伙伴网",
-     "skill": "auto-news-foodmate-net",
+     "skill": "auto-www-foodmate-net",
      "status": "success",
      "error_kind": null,
      "retry_after_sec": null,
@@ -79,7 +79,7 @@ order: 1
      "profile_update": {
        "needed": false,
        "validated": false,
-       "target_skill": "auto-news-foodmate-net",
+       "target_skill": "auto-www-foodmate-net",
        "is_manual_override_attempt": false,
        "profile_file": null,
        "skill_draft_file": null

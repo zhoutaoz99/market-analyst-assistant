@@ -43,6 +43,7 @@
 
 - 探查页面**默认使用 `web_fetch`**；仅当 `web_fetch` 抓取失败或返回 JS/SPA 动态渲染空壳导致无法获取条目或正文时，才改用 `browser_use`（用完关闭页面）。**禁止仅为了查找 CSS 选择器而启用 `browser_use`**——若 `web_fetch` 已能完整提取标题、发布时间与正文，`detail` 可留空 `{}`。
 - 抓首页、`robots.txt`，找 `<link rel="alternate" type="application/rss+xml">`。
+- **识别网站实际显示名称（`site_name`）**：从首页 `<title>`、Logo/品牌区或关于信息中提取网站正式显示名称，**默认使用简洁准确的中文名称**（去除“首页/官网/口号/副标题”等冗余后缀；若为外文站点，优先使用通行中文名，无通行中文名时保留官方名称，**不要直接填域名**）。
 - 找导航中的「新闻 / 资讯 / 动态」入口，记录频道 URL。
 - 抓 1 个列表页与 3 篇详情，确认条目、标题、时间、正文提取规则（若 `web_fetch` 返回内容已完整可读但不含原始 DOM 属性，`detail` 允许留空 `{}`）。
 - 确认编码（UTF-8 / GB18030）与反爬特征。
@@ -75,10 +76,12 @@ metadata:
 
 1. 保存正式技能文件。
 2. 调用 `update_source_profile` 写回：
+   - `site_name`（网站实际显示名称，默认中文名，勿填域名）；
    - `skill`、`skill_version`、`skill_origin="auto"`；
    - `allowed_hosts`、`rss`、`channels`、`daily_archive`、`detail`、`rate_limit`。
 3. 本轮直接按新技能抓取。
 4. 创建一条「复核自动生成技能」工作项，附技能路径与验证结果。
+   - **存量补齐**：常规同步中若发现来源的 `provider_config.site_name` 缺失或仍等于裸域名，可在收尾前通过 `update_source_profile` 顺手补写正确的中文 `site_name`。
 
 ### 5. 验证失败
 
@@ -137,7 +140,7 @@ metadata:
 - `author`：原文署名；没有就省略。
 - `metadata.channel`：频道 key，与 `provider_config.channels[].key` 一致。
 - `metadata.fetched_at`：抓取时间，ISO 8601。
-- `metadata.parser`：技能名 + 版本，如 `auto-news-foodmate-net:0.1.0`。
+- `metadata.parser`：技能名 + 版本，如 `auto-www-foodmate-net:0.1.0`。
 - `metadata.summary`：原文导语/核心提示；不要自拟。
 
 清洗规则：
@@ -221,7 +224,7 @@ metadata:
     {
       "source_id": "src_...",
       "source_name": "食品伙伴网",
-      "skill": "auto-news-foodmate-net",
+      "skill": "auto-www-foodmate-net",
       "status": "success",
       "pages_fetched": 12,
       "articles_found": 18,

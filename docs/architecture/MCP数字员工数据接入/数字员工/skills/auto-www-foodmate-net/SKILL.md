@@ -1,6 +1,6 @@
 ---
-name: auto-news-foodmate-net
-description: 食品伙伴网（news.foodmate.net）资讯抓取：服务端静态直出 HTML，全程默认 web_fetch；RSS 优先、日期归档按需补齐、频道列表兜底；详情页抽取标题、时间、来源、作者、正文并清洗自动内链与懒加载图片。Use when collecting food safety news from news.foodmate.net.
+name: auto-www-foodmate-net
+description: 食品伙伴网（www.foodmate.net / news.foodmate.net）资讯抓取：服务端静态直出 HTML，全程默认 web_fetch；以同域资讯中心 news.foodmate.net 的 RSS 为主、日期归档按需补齐、频道列表兜底；详情页抽取标题、时间、来源、作者、正文并清洗自动内链与懒加载图片。Use when collecting food safety news from www.foodmate.net or news.foodmate.net.
 metadata:
   octop:
     emoji: "🍎"
@@ -10,7 +10,7 @@ metadata:
     summary:
       zh: "抓取食品伙伴网食品资讯、预警、国内、国际、权威、科技等频道。"
       en: "Collect food safety news from Foodmate."
-    version: "0.2.0"
+    version: "0.1.0"
     origin: auto
 ---
 
@@ -18,18 +18,19 @@ metadata:
 
 ## 何时用
 
-来源配置 `site_url` 为 `https://news.foodmate.net/`，或 host 为 `news.foodmate.net`。
+来源配置 `site_url` 为 `https://www.foodmate.net/`（或 `https://news.foodmate.net/`），或 host 为 `www.foodmate.net` / `news.foodmate.net`。
 
 ## 基本事实与入口
 
+- 站点显示名称（`site_name`）：`食品伙伴网`
 - 渲染与工具：服务端直出静态 HTML，**默认全程使用 `web_fetch` 抓取**，不需要逐篇浏览器导航；禁止因页面含 `AWSC` 脚本文本或查看 CSS 选择器而切换 `browser_use`（仅单页 `web_fetch` 失败时按页回退）。
-- 入口：`https://news.foodmate.net/`
+- 主站与资讯中心关系：主站入口 `https://www.foodmate.net/`（GB2312 编码，无行业资讯 RSS）首页的新闻资讯与预警条目均指向同注册域子站 `https://news.foodmate.net/`（UTF-8 编码，食品资讯中心）。常规行业资讯采集应直接以 `news.foodmate.net` 的 RSS 与日期归档为核心入口；注意 `www.foodmate.net/feed/rss.php?mid=25` 仅为「质量管理」栏目，不是全站食品资讯。
 - 编码：`news.foodmate.net` 为 UTF-8；`www.foodmate.net` / `db.foodmate.net` 为 GB2312（须按 GB18030 解码）
-- `allowed_hosts`：`news.foodmate.net`、`foodmate.net`（正文内 `file/upload/...` 附件同域，保留绝对链接不下载）
-- **详情页 URL 形态**：严格为 `https://news.foodmate.net/{YYYY}/{MM}/{id}.html`（原样保留 RSS/列表中的 `href`，**严禁改写为 `YYYY-MM-{id}.html`**）
-- RSS：`https://news.foodmate.net/feed/rss.php?mid=21`（全站最新食品资讯，约 50 条，`pubDate` 精确到秒）
+- `allowed_hosts`：`www.foodmate.net`、`news.foodmate.net`、`foodmate.net`（正文内 `file/upload/...` 附件同域，保留绝对链接不下载）
+- **详情页 URL 形态**：资讯文章严格为 `https://news.foodmate.net/{YYYY}/{MM}/{id}.html`（原样保留 RSS/列表中的 `href`，**严禁改写为 `YYYY-MM-{id}.html`**）
+- RSS：`https://news.foodmate.net/feed/rss.php?mid=21`（食品资讯中心全站最新，约 50 条，`pubDate` 精确到秒）
 - 日期归档：`https://news.foodmate.net/{yyyy}-{mm}-{dd}.html`（`daily_archive.url_template` 须使用 `{yyyy}`/`{mm}`/`{dd}` 占位符）；每页 60 条，第 2 页为 `{yyyy}-{mm}-{dd}_2.html`
-- 频道列表（兜底/定向用）：`/yujing/` 国际预警、`/guonei/` 中国食品、`/guoji/` 国际食品、`/quanwei/` 权威发布、`/keji/` 食品科技、`/daodu/` 外讯导读、`/qiye/` 产经企业、`/zhanhui/` 会展动态；分页 `list_2.html`、`list_3.html`（每页约 50 条）
+- 频道列表（兜底/定向用）：`/yujing/` 国际预警、`/guonei/` 中国食品、`/guoji/` 国际食品、`/quanwei/` 权威发布、`/keji/` 食品科技、`/daodu/` 外讯导读、`/qiye/` 产经企业、`/zhanhui/` 会展动态（均位于 `https://news.foodmate.net` 下）；分页 `list_2.html`、`list_3.html`（每页约 50 条）
 
 ## 抓取顺序
 
@@ -71,7 +72,7 @@ metadata:
 - **懒加载图片还原**：将 `img.lazy[original]` 的 `original` 绝对地址写回 `src`，丢弃占位图 `skin/new/image/lazy.gif`；图片保留在 HTML 中，Markdown 由服务端移除
 - **段落与排版规整**：删除空 `<div>&nbsp;</div>` 占位行，去掉段首多余全角缩进空格 `\u3000`，合理规整为 `<p>` 段落
 - **表格与附件保留**：表格完整保留且不展开合并单元格（抽检通告依赖表格）；正文内 `.pdf`/`.docx`/`.xls` 附件链接转绝对 URL 保留文本与链接，不下载文件
-- **相对链接转绝对**：基址 `https://news.foodmate.net/`
+- **相对链接转绝对**：基址以页面所在子域为准（资讯页为 `https://news.foodmate.net/`）
 - **正文长度阈值**：纯文本少于 80 字的纯附件公告页跳过；100–200 字的国际预警/法规简讯（如 RASFF、WOAH 通报）属正常资讯，完整保留
 
 ## 频率与上限
@@ -89,18 +90,19 @@ metadata:
 
 ## 已知陷阱
 
+- **主站 `www.foodmate.net` 与资讯中心 `news.foodmate.net` 差异** → 主站为 GB2312 且 `mid=25` 仅为质量管理；抓行业新闻与预警应直接走同域 `news.foodmate.net`（UTF-8、`mid=21`），并把 `news.foodmate.net` 写入 `allowed_hosts`。
 - **页面含阿里云 WAF 脚本 `AWSC.use("ic", ...)`** → 静态 GET/`web_fetch` 即可拿到完整 HTML，不要执行脚本，也不要因此切 `browser_use`。
 - **详情 URL 与日期归档 URL 易混淆** → 详情为 `/YYYY/MM/<id>.html`，日期归档为 `/{yyyy}-{mm}-{dd}.html`；误写成 `YYYY-MM-<id>.html` 会返回 `HTTP 200` 空归档页，必须原样保留 `href`。
 - **日期归档页与 `/zhanhui/` 条目内含两个 `<a>`** → `span.f_r` 内第一个 `<a>` 指向日期页，必须取 `li.catlist_li > a[href]` 并校验详情 URL 正则。
 - **部分静态频道页缓存滞后（如 `/guoji/`）** → 优先信任 RSS 与日期归档，避免因频道页滞后漏稿。
 - **`<item>` 带 `id` 属性** → 解析 RSS 需兼容 `<item[^>]*>`。
-- **跨子域编码差异** → `news.foodmate.net` 为 UTF-8，`www.foodmate.net` / `db.foodmate.net` 多为 GB2312；落到后两者须按 GB18030 解码。
+- **跨子域编码差异** → `news.foodmate.net` 为 UTF-8，`www.foodmate.net` / `db.foodmate.net` 多为 GB2312；若详情页落到 `www.foodmate.net` 须按 GB18030 解码。
 - **懒加载占位图与自动标签内链** → 须还原 `img.lazy[original]` 并剥离 `a.zdbq` 标签，否则正文残留 `lazy.gif` 与大量 `tag_*.html` 链接。
 - **多频道重复出现同一文章** → 统一通过 `check_known_urls` 与服务端 URL 去重处理。
 
 ## 验收
 
-- RSS / 列表候选命中率 ≥90%，且文章链接全部匹配 `/\d{4}/\d{2}/\d+\.html$`
+- RSS / 列表候选命中率 ≥90%，且资讯文章链接全部匹配 `/\d{4}/\d{2}/\d+\.html$`
 - 详情页标题非空、时间带 `+08:00`；常规报道正文完整（≥200 字），国际预警/法规简讯 ≥80 字
 - 无 `.gg_adko` / `.sydiv` / 红字转载声明，无 `news.foodmate.net/tag_` 自动内链残留，无 `lazy.gif` 占位图与多余空 `<div>&nbsp;</div>`
-- 入库文章 `metadata.parser` 标记为 `auto-news-foodmate-net:0.2.0`
+- 入库文章 `metadata.parser` 标记为 `auto-www-foodmate-net:0.1.0`
