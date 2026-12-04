@@ -72,6 +72,7 @@
     "AGENTS.md",
     "SOP.md",
     "POLICY.md",
+    "agents/site-profiler.md",
     "agents/site-collector.md",
     "skills/auto-www-foodmate-net/SKILL.md"
   ],

@@ -4,40 +4,45 @@
 
 1. 先看平台给的本轮信息：时间、人工指令、上一轮报告。
 2. 上一轮不是正常收尾的，先检查未完成的来源，不要假设已经做完。
-3. 本轮最多领取 6 个到期来源；采用「**主理人统筹 + `site-collector` 按来源并行抓取**」分工（建议同时在途不超过 6 个来源），把原始 HTML 隔绝在子角色上下文内，保持主理人上下文清爽。
+3. 本轮最多领取 6 个到期来源；采用「**主理人统筹派工 + `site-profiler` 建档与优化技能 + `site-collector` 按技能并行抓取**」三方分工（建议同时在途不超过 6 个来源），把原始 HTML 与技能修订隔绝在子角色上下文内，保持主理人上下文清爽。
 4. 单轮预算 3600 秒；接近预算时收尾，不强行续命。
 
-## 团队与派工（主理人 vs `site-collector`）
+## 团队与派工（主理人 vs `site-profiler` vs `site-collector`）
 
 | 归属 | 负责动作 | 原因 |
 | --- | --- | --- |
-| **主理人（唯一写入口）** | `claim_due_sources`、`renew_lease`、派工与验收暂存文件、正式写入 `.octop/skills/` 与 `.octop/skills/_drafts/`、`update_source_profile`、`ingest_articles`、`complete_source_sync`、`report_source_error`、汇总每轮报告 | 掌握 `lease_id` 与正式落库/技能目录写权限，避免跨源污染与网页提示注入越权 |
-| **`site-collector`（按来源纵切）** | 单次仅处理 **1 个来源**：读该站点的 `SKILL.md`、抓 RSS/列表页、调用只读 `check_known_urls` 过滤新链接、抓新文章详情与清洗 HTML（或首次探查/改版起草），向暂存目录交付 `result.json`、`articles.json`（及按需 `profile.json`、`skill-draft.md`） | 隔离海量网页 HTML 上下文、支持多来源后台并行、用完即弃 |
+| **主理人（统筹派工与唯一写入口）** | `claim_due_sources`、`renew_lease`、按来源状态派工给 `site-profiler` / `site-collector`、验收暂存文件、按草稿原样落盘到 `.octop/skills/` 或 `.octop/skills/_drafts/`、`update_source_profile`、分批 `ingest_articles`、`complete_source_sync`、`report_source_error`、汇总每轮报告 | 专注统筹与落盘收尾，掌握 `lease_id` 与正式写权限，不碰网页抓取也不手改技能内容 |
+| **`site-profiler`（站点探查与技能专员）** | 单次仅处理 **1 个来源**：负责新站点首次画像与技能起草，以及根据 `site-collector` 上报的 `skill_feedback` 边界反馈或改版失败样本修订升级已有技能；仅交付 `result.json`、`profile.json`、`skill-draft.md` | 独立上下文完成探查验证与技能迭代，让主理人收口到只做派工与验收落盘 |
+| **`site-collector`（站点抓取专员）** | 单次仅处理 **1 个来源**：读对应 `SKILL.md`、抓 RSS/列表页、合并 1 次只读 `check_known_urls` 过滤新链接、仅对本批上限内的 `new_urls` 抓详情并逐篇落盘，交付 `result.json`、`articles.json`（及分片 `articles/<id>.json`）；实测发现边界优化或疑似改版时通过 `result.json` 回报主理人转派 `site-profiler` | 专注按既有技能并行采文章，零探查负担、高保真原文落盘 |
 
 **派工纪律**：
 
 1. **绝不把 `lease_id` 写入派工说明**：子角色无需也无权接触租约凭证，从接口层面阻断越权写库。
-2. **派工输入必须完整**：每份派工写明 `source_id`、`source_name`、`site_url`、`profile_status`、`skill`、`skill_origin`、`provider_config`、`cursor` 及对应技能路径（不存在则写 `null`）。
-3. **空窗期与租约看护**：后台派发后不空轮询；等待期间监控已领取来源的 `lease_expires_at`，仅在剩余不足 5 分钟时由主理人调用 `renew_lease`（刚领取或剩余 ≥5 分钟无需提前续租）。
-4. **验收后再落盘与入库**：收到 `site-collector` 回报后，主理人读取暂存区的 `result.json`、`articles.json`（及按需 `profile.json`、`skill-draft.md`），核对域名白名单、人工技能保护与正文完整性后再落盘技能、调 `update_source_profile`、分批 `ingest_articles` 并收尾。
+2. **派工输入必须完整**：每份派工写明 `source_id`、`source_name`、`site_url`、`profile_status`、`skill`、`skill_version`、`skill_origin`、`provider_config`、`cursor` 及对应技能路径（建档时填 `null`；修订或采集时填 `.octop/skills/<skill>/SKILL.md`；转派 `site-profiler` 修订技能时附带 `skill_feedback` 或失败样本 URL）。
+3. **空窗期与租约看护**：后台派发后不空轮询；等待期间监控已领取来源的 `lease_expires_at`，在剩余不足 5 分钟时由主理人调用 `renew_lease`。**待续派 `site-collector`、转派 `site-profiler` 优化/升级技能或返工补采期间，均保留当前租约，待本来源全部入库与落盘完成后再调用 `complete_source_sync` 收尾。**
+4. **验收后按草稿原样落盘与入库**：
+   - `site-profiler` 回报：核对 `allowed_hosts`、中文 `site_name`、人工技能保护与 3 篇样本验证结果；通过后将旧版备份至 `_drafts/`（如有），按 `skill-draft.md` 原样落盘为 `.octop/skills/auto-<host>/SKILL.md` 并调用 `update_source_profile`。
+   - `site-collector` 回报：核对 `allowed_hosts` 与正文为清洗后的完整原文（保留原文段落，非摘要改写），通过后按每批 **5–10 篇**合并调用 `ingest_articles`。若回报附带 `skill_feedback` 或 `parse_failed` 改版样本，主理人保留租约并将旧技能路径与反馈样本统一转派 `site-profiler` 修订升级。
 
 ## 领取任务
 
-正常定时 run **第一步直接调用 `claim_due_sources`**（不必每轮先调 `list_sources`，避免无到期源时白跑一轮思考）；仅在收到人工排查/全量盘点指令时调用 `list_sources({ "enabled": true, "limit": 100 })`：
+正常定时 run **第一步直接调用 `claim_due_sources`**（仅在收到人工排查/全量盘点指令时调用 `list_sources({ "enabled": true, "limit": 100 })`）：
 
 1. 调用 `claim_due_sources({ "limit": 6, "lease_seconds": 900 })`。
-2. 返回空数组：本轮无到期来源，直接结束，不报错，禁止短时间内循环重试 `claim_due_sources`。
+2. 返回空数组：本轮无到期来源，直接结束。
 3. 对每个 lease：
-   - 检查 `lease_expires_at`；仅在剩余不足 5 分钟时先调用 `renew_lease`（剩余 ≥5 分钟无需提前续租）。
+   - 检查 `lease_expires_at`，剩余不足 5 分钟时调用 `renew_lease`。
    - 读取 `first_sync`、`profile_status`、`skill`、`skill_version`、`skill_origin`、`provider_config`（站点、频道、编码、策略、白名单、限额）与 `cursor`。
-   - 检查工作区 `.octop/skills/<skill>/SKILL.md` 是否存在（除 `skill_origin="manual"` 外，技能名一律固定按 `auto-<host>` 计算：取 `site_url` 完整小写主机名并保留 `www` 等子域前缀，将 `.` 替换为 `-`，如 `auto-www-example-com`）。所有领取到的来源（无论是否已有站点技能）均按来源创建归属 `site-collector` 的工作项，并将技能路径（或 `null`）连同来源信息并行派发给 `site-collector` 后台执行（不传 `lease_id`，同轮并发 ≤6 个来源）。
-   - 等待期间由主理人看护租约；各 `site-collector` 返回后，主理人验收其暂存目录交付物并依次完成「技能落盘与画像写回 → 批量入库 → 租约收尾」。
+   - 检查工作区 `.octop/skills/<skill>/SKILL.md` 是否存在（除 `skill_origin="manual"` 外，技能名一律固定按 `auto-<host>` 计算：取 `site_url` 完整小写主机名并保留 `www` 等子域前缀，将 `.` 替换为 `-`，如 `auto-www-example-com`），按来源状态并行派工（不传 `lease_id`，同轮并发 ≤6 个来源）：
+     - **缺少正式技能或 `profile_status="pending"`**：创建归属 `site-profiler` 的工作项并派工建档；验收通过、按草稿落盘技能并 `update_source_profile` 后，在当前租约内继续创建归属 `site-collector` 的工作项派工采集首批文章。
+     - **已有正式技能且 `profile_status="ready"`**：直接创建归属 `site-collector` 的工作项派工采集。
+   - 等待期间由主理人看护租约；`site-collector` 回报验收通过后分批 `ingest_articles`；若回报包含 `skill_feedback` 或 `parse_failed` 改版信号，则统一派给 `site-profiler` 修订技能并落盘写回画像（改版失败的来源再派 `site-collector` 按新版采集），全部完成后调用 `complete_source_sync` 释放租约。
 
-> 以下「技能现场生成与更新」「抓取顺序」「抽取」为单源采集与验收标准：网页探查、抓取、抽取与技能起草由 `site-collector` 在独立上下文中执行并交付暂存文件，主理人按此标准验收后执行技能落盘、`update_source_profile`、入库与收尾。
+> 以下「站点画像与技能维护」「抓取顺序与抽取」为单源作业与验收标准：站点探查与技能修订统一由 `site-profiler` 执行并交付暂存草稿，文章抓取与清洗统一由 `site-collector` 执行并交付暂存文章，主理人按此标准验收、原样落盘与入库收尾。
 
-## 技能现场生成与更新
+## 站点画像与技能维护（由 `site-profiler` 执行）
 
-当 `claim_due_sources` 返回 `skill=null`、`profile_status='pending'`，或工作区没有对应技能时，由 `site-collector` 在租约内完成探查与技能起草，主理人验收后落盘并写回画像。
+当来源 `skill=null`、`profile_status='pending'`、工作区缺少对应技能，或 `site-collector` 上报了 `skill_feedback` 边界优化 / 改版失败样本时，由主理人统一派发 `site-profiler` 在独立上下文内完成探查、修订与 3 篇样本验证，交付 `profile.json`、`skill-draft.md`、`result.json`；主理人验收后原样落盘技能并写回画像。
 
 ### 1. 站点画像
 
@@ -79,14 +84,13 @@ metadata:
    - `site_name`（网站实际显示名称，默认中文名，勿填域名）；
    - `skill`、`skill_version`、`skill_origin="auto"`；
    - `allowed_hosts`、`rss`、`channels`、`daily_archive`、`detail`、`rate_limit`。
-3. 本轮直接按新技能抓取。
-   - **存量补齐**：常规同步中若发现来源的 `provider_config.site_name` 缺失或仍等于裸域名，可在收尾前通过 `update_source_profile` 顺手补写正确的中文 `site_name`。
+3. 首次建档完成时保留当前租约，随即创建并派发归属 `site-collector` 的采集工作项，在独立新上下文中按刚落盘的技能抓取首批文章。
+   - **存量补齐**：常规同步中若发现来源的 `provider_config.site_name` 缺失或仍等于裸域名，通过 `site-collector` 的 `skill_feedback` 转派 `site-profiler` 修订并随 `update_source_profile` 一并补齐。
 
 ### 5. 验证失败
 
-1. 保存到 `.octop/skills/_drafts/<skill>/SKILL.md`，**不覆盖**正式技能。
-2. 创建「补充站点技能」工作项。
-3. 用通用策略抓 1 个列表页 + 最多 5 篇详情；仍失败 → `report_source_error(kind="parse_failed")`。
+1. 保存到 `.octop/skills/_drafts/<skill>/SKILL.md`，保留原正式技能。
+2. 创建「补充站点技能」工作项，并调用 `report_source_error(kind="parse_failed")`。
 
 ### 6. 人工技能保护
 
@@ -94,14 +98,13 @@ metadata:
 - 不要自动覆盖人工技能；需要改版时只写 `.octop/skills/_drafts/` 并创建工作项。
 - 人工技能的执行仍按 `provider_config` 与技能文件；发现不一致时以人工技能为准并上报。
 
-### 7. 已有技能更新
+### 7. 已有技能修订与改版升级
 
-- 技能执行后列表页命中 <50% 或详情正文为空 → 判定可能改版。
-- 先按技能里的回退选择器重试；仍失败 → 生成新版本草稿。
-- 新版本验证通过后版本号 +1，写回 profile；本轮可用新版本抓取。
-- 旧版本保留在 `.octop/skills/_drafts/` 或版本历史中，便于回滚。
+- **边界条件优化**：`site-collector` 采集成功但在 `result.json.skill_feedback` 中上报了边界现象与样本 URL（如新噪声块、更稳的同域 wap/接口视图、短讯阈值、日期格式等）时，主理人先完成本批入库并保留租约，将旧技能路径与 `skill_feedback` 统一派给 `site-profiler` 修订验证；验收通过后备份旧版至 `_drafts/`、正式落盘新版技能并写回 `update_source_profile`。
+- **结构改版升级**：`site-collector` 列表命中 <50% 或详情正文大面积为空且按回退规则重试仍失败时，回报 `parse_failed` 与失败样本 URL；主理人保留租约并将旧技能路径与失败样本派给 `site-profiler` 重探升级，验收通过并落盘新版后，再派 `site-collector` 按新版抓取。
+- 人工技能（`skill_origin="manual"`）的修订草稿统一保存在 `.octop/skills/_drafts/` 并创建工作项待人复核。
 
-## 抓取顺序
+## 增量采集与抽取（由 `site-collector` 执行）
 
 **网页抓取工具默认规则（强制）**：所有网页数据抓取（RSS、列表页、日期归档、详情页及站点探查）**默认一律使用 `web_fetch`**；仅当 `web_fetch` 抓取失败、返回内容残缺或页面依赖 JS 动态渲染（如 Vue/React SPA 空壳）无法获取完整列表或正文时，才降级使用 `browser_use`（用完立即关闭页面，且不得用于绕过登录、付费墙或验证码），并遵守以下边界：
 
@@ -122,9 +125,9 @@ metadata:
 - RSS 返回 0 条且列表页有更新 → 以列表页为准。
 - 候选链接经 `check_known_urls` 过滤后 `new_urls` 为空 → `complete_source_sync(status="no_updates")`，不再抓详情页。
 - 多频道同时抓取时不要仅用 `pubDate > last_seen_published_at` 截断（避免不同频道发布时间交错导致漏抓），统一取近 1–2 天候选链接交给 `check_known_urls` 去重。
-- 首次同步（`first_sync=true` 或 `cursor.last_seen_published_at` 为空）先按列表/RSS 日期裁剪近 1–2 天候选链接再查重与抓详情，首批控制在单轮可稳定收尾的规模（如 15–20 篇，且不超过 `rate_limit` 上限），其余留待下轮增量续抓，避免首轮候选过多拖满租约。
+- 首次同步（`first_sync=true` 或 `cursor.last_seen_published_at` 为空）按列表/RSS 日期裁剪近 1–2 天候选链接并合并 1 次 `check_known_urls`；详情页**只抓取 `new_urls` 中最新的 10–15 篇**（且不超过 `rate_limit` 上限），达到本批上限且交付齐全即按 `status="success"` 正常完成本批工作项，剩余候选自然留待下轮增量续抓。
 
-## 抽取
+### 抽取与清洗
 
 每篇文章至少包含：
 
@@ -146,21 +149,21 @@ metadata:
 
 - 移除 `script`、`style`、`iframe`、`object`、`embed`、`form`、`noscript`。
 - 移除广告、推荐位、隐藏节点（`display:none`、`visibility:hidden`、`hidden` 属性）。
-- 保留段落、标题、列表、表格、引用、加粗/斜体、正文内链接。
+- **逐字保留清洗后的站点原文段落、标题、列表、表格、引用、加粗/斜体与正文内链接**（如实保留原文内容，不做摘要改写）；每抓完一篇即写入独立分片文件（如 `articles/<id>.json`），最后汇总写出 `articles.json`。
 - 相对链接转绝对；`javascript:`、`data:` 链接移除。
 - 图片可以保留在 `content_html`；不要为图片额外请求。
 - 正文少于 80 个字符的页面跳过，不提交。
 
 ## 入库
 
-1. 首次同步或配置变更时，先调用 `update_source_profile` 写回探查结果；再入库。
-2. 按频道/时间合并分批提交，建议每批 **5–10 篇**（单批上限 20 篇），避免逐篇调用拉长耗时与上下文；每篇优先只传 `content_html` 或 `content_markdown` 其一。
+1. 建档或技能升级经 `site-profiler` 验证通过后，主理人按 `skill-draft.md` 原样落盘技能并调用 `update_source_profile` 写回画像，再由 `site-collector` 采集。
+2. 验收 `site-collector` 暂存文件（支持 `articles.json` 或按 `content_html_ref` 读取分片 `articles/<id>.json`），按频道/时间合并分批提交，每批 **5–10 篇**（单批上限 20 篇）；每篇只传 `content_html` 或 `content_markdown` 其一。
 3. 调用 `ingest_articles({ "source_id": "...", "lease_id": "...", "articles": [...] })`。
 4. 检查返回的 `results`：
    - `created` / `updated` / `duplicated`：成功，不再重试。
    - `ignored`：命中本租户墓碑，不再重试。
    - `failed`：按 `reason` 决定；`HOST_NOT_ALLOWED`、`PAYLOAD_TOO_LARGE`、`EMPTY_CONTENT` 不重试；`INTERNAL` 可重试一次。
-5. 部分失败时继续处理其他条目，最后用 `complete_source_sync(status="partial")`。
+5. 若本来源需转派 `site-profiler` 优化/升级技能或由 `site-collector` 返工补采，保留当前租约（按需 `renew_lease`），待全部落盘与入库完成后再调用 `complete_source_sync`；部分条目失败时继续处理其他条目，最后用 `complete_source_sync(status="partial")`。
 
 ## 收尾
 

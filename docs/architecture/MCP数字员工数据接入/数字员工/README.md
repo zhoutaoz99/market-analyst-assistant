@@ -13,9 +13,10 @@
 | `market-analyst-collector-template.zip` | 可直接导入 wec-work / Octop 的标准员工模板包（`octop.employee-template` v1） | 控制台「导入员工模板」直接上传（可用 `python3 scripts/pack-employee-template.py` 重新打包） |
 | `manifest.json` | 模板元数据（欢迎语、快捷提示、任务示例、图标与归档目录） | 打包进模板 ZIP 根目录（导入后写入 `.octop/manifest.json`） |
 | `AGENTS.md` | 岗位身份、职责、交付标准、边界 | 员工工作区根目录 |
-| `SOP.md` | 每轮怎么干、向 `site-collector` 派工与验收、异常怎么处理、报告格式 | 员工工作区根目录 |
+| `SOP.md` | 每轮怎么干、向 `site-profiler` 与 `site-collector` 派工与验收、异常怎么处理、报告格式 | 员工工作区根目录 |
 | `POLICY.md` | 授权、派工隔离与合规红线 | 员工工作区根目录 |
-| `agents/site-collector.md` | 站点抓取专员角色卡（按来源并行抓取与清洗，隔离网页 HTML 上下文） | 员工工作区 `agents/`（导入后自动编译为可用角色） |
+| `agents/site-profiler.md` | 站点探查与技能专员角色卡（负责新站画像与技能起草，以及根据采集反馈统一修订升级已有技能） | 员工工作区 `agents/`（导入后自动编译为可用角色） |
+| `agents/site-collector.md` | 站点抓取专员角色卡（按既有技能并行采集与清洗文章，并上报技能边界反馈） | 员工工作区 `agents/`（导入后自动编译为可用角色） |
 | `agent.config.json` | Agent 创建参数、MCP 连接、排班、工具审批参考 | 按 §4 逐步应用（不打入模板 ZIP） |
 | `skills/auto-www-foodmate-net/SKILL.md` | 食品伙伴网站点技能 | 员工工作区 `skills/auto-www-foodmate-net/`（导入后自动注册启用） |
 
@@ -441,13 +442,13 @@ metadata:
    ├─ 列表页条目命中 ≥90%
    └─ 3 篇详情标题非空、正文 ≥200 字、时间可解析
 4. 通过
-   ├─ 直接保存正式技能并启用
+   ├─ 主理人按 `site-profiler` 草稿原样保存正式技能并启用
    ├─ update_source_profile 写回 skill/skill_version/skill_origin=auto 与站点画像
-   └─ 本轮直接按技能抓取并在每轮报告记录
+   └─ 保留当前租约，派发 `site-collector` 按新技能增量抓取首批文章并在每轮报告记录
 5. 不通过
-   ├─ 保存到 .octop/skills/_drafts/<skill>/SKILL.md，不覆盖正式技能
+   ├─ 保存到 .octop/skills/_drafts/<skill>/SKILL.md，保留原正式技能
    ├─ 创建「补充站点技能」工作项
-   └─ 通用策略抓 1 页 + 5 篇；仍失败 → report_source_error(parse_failed)
+   └─ report_source_error(parse_failed)
 ```
 
 规则：
