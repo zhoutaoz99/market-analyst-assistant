@@ -31,12 +31,12 @@
         "en": "Collect due websites now"
       },
       "description": {
-        "zh": "领取最多 5 个到期来源，按 SOP 执行增量采集与入库",
-        "en": "Claim up to 5 due sources and run incremental collection per SOP"
+        "zh": "领取最多 6 个到期来源，按 SOP 执行增量采集与入库",
+        "en": "Claim up to 6 due sources and run incremental collection per SOP"
       },
       "prompt": {
-        "zh": "请按 SOP.md 立即执行一轮网站采集：先调用 claim_due_sources(limit=5, lease_seconds=900) 领取到期来源，先查重再抓新文章详情，通过 ingest_articles 批量入库并完成收尾报告。",
-        "en": "Run one collection round per SOP.md: call claim_due_sources(limit=5, lease_seconds=900), deduplicate candidate URLs with check_known_urls before fetching details, ingest via ingest_articles, and output the round report."
+        "zh": "请按 SOP.md 立即执行一轮网站采集：先调用 claim_due_sources(limit=6, lease_seconds=900) 领取到期来源，先查重再抓新文章详情，通过 ingest_articles 批量入库并完成收尾报告。",
+        "en": "Run one collection round per SOP.md: call claim_due_sources(limit=6, lease_seconds=900), deduplicate candidate URLs with check_known_urls before fetching details, ingest via ingest_articles, and output the round report."
       },
       "color": "#e7f4f0",
       "icon_name": "globe"
@@ -92,12 +92,12 @@
   ],
   "task_examples": {
     "zh": [
-      "每 30 分钟按 SOP.md 领取最多 5 个到期网站来源执行增量采集入库，活跃时段 07:00–23:00",
+      "每 30 分钟按 SOP.md 领取最多 6 个到期网站来源执行增量采集入库，活跃时段 07:00–23:00",
       "每天「08:30」盘点当前工作空间网站来源健康状态，汇总待探查站点与连续报错来源",
       "每 1 小时优先检查食品伙伴网（foodmate）预警与国内资讯频道的新增文章并入库"
     ],
     "en": [
-      "Every 30 minutes (07:00–23:00), claim up to 5 due web sources per SOP.md and ingest new articles",
+      "Every 30 minutes (07:00–23:00), claim up to 6 due web sources per SOP.md and ingest new articles",
       "Every day at 08:30, audit workspace web source health and summarize pending or failing sites",
       "Every hour, prioritize checking Foodmate warning and domestic news channels for new articles"
     ]

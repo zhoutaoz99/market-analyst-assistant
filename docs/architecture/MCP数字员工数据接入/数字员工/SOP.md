@@ -4,7 +4,7 @@
 
 1. 先看平台给的本轮信息：时间、人工指令、上一轮报告。
 2. 上一轮不是正常收尾的，先检查未完成的来源，不要假设已经做完。
-3. 本轮最多领取 5 个到期来源；采用「**主理人统筹 + `site-collector` 按来源并行抓取**」分工（建议同时在途不超过 3 个来源），把原始 HTML 隔绝在子角色上下文内，保持主理人上下文清爽。
+3. 本轮最多领取 6 个到期来源；采用「**主理人统筹 + `site-collector` 按来源并行抓取**」分工（建议同时在途不超过 6 个来源），把原始 HTML 隔绝在子角色上下文内，保持主理人上下文清爽。
 4. 单轮预算 3600 秒；接近预算时收尾，不强行续命。
 
 ## 团队与派工（主理人 vs `site-collector`）
@@ -26,12 +26,12 @@
 
 正常定时 run **第一步直接调用 `claim_due_sources`**（不必每轮先调 `list_sources`，避免无到期源时白跑一轮思考）；仅在收到人工排查/全量盘点指令时调用 `list_sources({ "enabled": true, "limit": 100 })`：
 
-1. 调用 `claim_due_sources({ "limit": 5, "lease_seconds": 900 })`。
+1. 调用 `claim_due_sources({ "limit": 6, "lease_seconds": 900 })`。
 2. 返回空数组：本轮无到期来源，直接结束，不报错。
 3. 对每个 lease：
    - 检查 `lease_expires_at`；剩余不足 5 分钟，先调用 `renew_lease`。
    - 读取 `first_sync`、`profile_status`、`skill`、`skill_version`、`skill_origin`、`provider_config`（站点、频道、编码、策略、白名单、限额）与 `cursor`。
-   - 检查工作区 `skills/<skill>/SKILL.md` 是否存在（`skill` 为空时按 `auto-<host>` 检查），将技能路径（或 `null`）连同来源信息派发给 `site-collector` 后台执行（不传 `lease_id`，同轮并发 ≤3 个来源）。
+   - 检查工作区 `skills/<skill>/SKILL.md` 是否存在（`skill` 为空时按 `auto-<host>` 检查），将技能路径（或 `null`）连同来源信息派发给 `site-collector` 后台执行（不传 `lease_id`，同轮并发 ≤6 个来源）。
    - 子角色返回后，主理人验收其暂存目录交付物并依次完成「技能落盘与画像写回 → 批量入库 → 租约收尾」。
    - 若降级由主理人直跑，则按下方「技能现场生成与更新 / 抓取顺序 / 抽取」步骤直接执行；`cursor.last_seen_published_at` 首轮为空时只抓最近 2 天。
 

@@ -65,7 +65,7 @@ Octop 的数字员工会把 `AGENTS.md`、`SOP.md`、`POLICY.md` 作为常驻岗
 | --- | --- | --- |
 | 单轮 run 上限 | 3600 秒 | Octop 默认值 |
 | 单任务超时 | 1800 秒 | 超过则任务失败，租约需可重领 |
-| 单轮领取来源数 | 5 | `claim_due_sources(limit=5)` |
+| 单轮领取来源数 | 6 | `claim_due_sources(limit=6)` |
 | 单来源页面上限 | 20 | 含列表页与详情页 |
 | 单来源详情页上限 | 50 | 超过则分页/次日继续 |
 | 单批入库 | 20 篇 | `ingest_articles` 单次上限 |
@@ -186,7 +186,7 @@ curl -X PUT http://<octop>/api/agents/<agent_id>/employee/settings \
       "active_hours": { "start": "07:00", "end": "23:00" },
       "pending_backoff_seconds": 7200
     },
-    "delegation": { "mode": "background", "max_concurrent": 1, "task_timeout_seconds": 1800 }
+    "delegation": { "mode": "background", "max_concurrent": 6, "task_timeout_seconds": 1800 }
   }'
 ```
 
@@ -233,7 +233,7 @@ curl -X POST http://<octop>/api/agents/<agent_id>/employee/runs \
 
 | 场景 | 工具 | 规则 |
 | --- | --- | --- |
-| 领任务（首步） | `claim_due_sources` | 定时 run 第一步直接调用，每轮最多一次；`limit` 不超过 5；返回空数组直接结束 |
+| 领任务（首步） | `claim_due_sources` | 定时 run 第一步直接调用，每轮最多一次；`limit` 不超过 6；返回空数组直接结束 |
 | 调研来源（按需） | `list_sources` | 仅用于人工排障、收到明确全量盘点指令时调用；正常定时 run 不必每轮先查，减少空转 |
 | 读站点配置 | `get_source` | claim 返回值已含配置；仅当配置缺失或遇到 `PROFILE_VERSION_CONFLICT` 刷新时调用 |
 | 写回站点画像 | `update_source_profile` | 首次同步或改版时用；必须持有 lease；带 `expected_version`；只写派生字段 |

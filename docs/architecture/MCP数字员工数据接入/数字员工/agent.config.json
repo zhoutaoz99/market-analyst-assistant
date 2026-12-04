@@ -45,7 +45,7 @@
         },
         "delegation": {
           "mode": "background",
-          "max_concurrent": 3,
+          "max_concurrent": 6,
           "task_timeout_seconds": 1800
         }
       }
