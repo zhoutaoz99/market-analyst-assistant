@@ -15,6 +15,7 @@ import { useAppShell } from "./layout/AppContext";
 import { useConfirm } from "./ui/ConfirmDialog";
 import {
   AlertIcon,
+  CloseIcon,
   CopyIcon,
   EditIcon,
   ExternalIcon,
@@ -25,6 +26,7 @@ import {
   SyncIcon,
   TrashIcon,
 } from "./ui/Icons";
+import { Drawer } from "./ui/Drawer";
 import { Modal } from "./ui/Modal";
 import { useToast } from "./ui/ToastProvider";
 
@@ -109,6 +111,61 @@ interface BatchDeleteSourcesResult {
   >;
 }
 
+type SourceSortField = "name" | "type";
+type SourceSortDirection = "asc" | "desc";
+
+const SOURCE_COLLATOR = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+
+function getSourceTypeMeta(source: Source): {
+  key: "mp2rss" | "mcp" | "manual";
+  label: string;
+  title: string;
+  tone: "emerald" | "indigo" | "neutral";
+} {
+  if (source.provider === "mcp" || source.platform === "web_site") {
+    return {
+      key: "mcp",
+      label: "网站",
+      title: "行业网站",
+      tone: "indigo",
+    };
+  }
+  if (source.provider === "mp2rss") {
+    return {
+      key: "mp2rss",
+      label: "公众号",
+      title: "微信公众号（Mp2RSS）",
+      tone: "emerald",
+    };
+  }
+  return {
+    key: "manual",
+    label: "手动",
+    title: "手动导入来源",
+    tone: "neutral",
+  };
+}
+
+const STRATEGY_LABELS: Record<string, string> = {
+  rss: "RSS 订阅",
+  list: "频道列表",
+  daily_archive: "日期归档",
+  browser: "浏览器渲染",
+};
+
+function SortArrows({ active, direction }: { active: boolean; direction: SourceSortDirection }) {
+  return (
+    <span className="table-sort-arrows" aria-hidden="true">
+      <svg viewBox="0 0 8 5" fill="currentColor" className={active && direction === "asc" ? "is-lit" : undefined}>
+        <path d="M4 0L7.5 4.5H0.5L4 0Z" />
+      </svg>
+      <svg viewBox="0 0 8 5" fill="currentColor" className={active && direction === "desc" ? "is-lit" : undefined}>
+        <path d="M4 5L0.5 0.5H7.5L4 5Z" />
+      </svg>
+    </span>
+  );
+}
+
 function syncCounts(result: SyncResult) {
   const counts = `新增 ${result.created}，更新 ${result.updated}，去重 ${result.duplicated}`;
   const ignored = result.ignored ? `，保留已删除 ${result.ignored}` : "";
@@ -128,6 +185,8 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   const [sources, setSources] = useState<Source[]>([]);
   const [groupFilter, setGroupFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
+  const [sortField, setSortField] = useState<SourceSortField | null>(null);
+  const [sortDirection, setSortDirection] = useState<SourceSortDirection>("asc");
   const [busy, setBusy] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
@@ -141,6 +200,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   const [addTab, setAddTab] = useState<"mp2rss" | "web">("mp2rss");
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [detailSourceId, setDetailSourceId] = useState<string | null>(null);
+  const [infoSourceId, setInfoSourceId] = useState<string | null>(null);
   const [resetSourceId, setResetSourceId] = useState<string | null>(null);
   const [resetProfile, setResetProfile] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -218,7 +278,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
 
   const filteredSources = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sources.filter((source) => {
+    const matched = sources.filter((source) => {
       if (groupFilter === "ungrouped" && source.group_id) return false;
       if (groupFilter !== "all" && groupFilter !== "ungrouped" && source.group_id !== groupFilter) return false;
       if (q) {
@@ -226,17 +286,53 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
         const siteNameHit = (source.site_name ?? "").toLowerCase().includes(q);
         const urlHit = (source.site_url ?? "").toLowerCase().includes(q);
         const skillHit = (source.skill ?? "").toLowerCase().includes(q);
-        if (!nameHit && !siteNameHit && !urlHit && !skillHit) return false;
+        const typeHit = getSourceTypeMeta(source).label.toLowerCase().includes(q);
+        if (!nameHit && !siteNameHit && !urlHit && !skillHit && !typeHit) return false;
       }
       return true;
     });
-  }, [groupFilter, search, sources]);
+
+    if (!sortField) return matched;
+
+    const factor = sortDirection === "asc" ? 1 : -1;
+    return [...matched].sort((a, b) => {
+      if (sortField === "name") {
+        const nameDiff = SOURCE_COLLATOR.compare(a.name, b.name);
+        if (nameDiff !== 0) return nameDiff * factor;
+        return a.id.localeCompare(b.id) * factor;
+      }
+      const typeDiff = SOURCE_COLLATOR.compare(getSourceTypeMeta(a).label, getSourceTypeMeta(b).label);
+      if (typeDiff !== 0) return typeDiff * factor;
+      const nameTie = SOURCE_COLLATOR.compare(a.name, b.name);
+      if (nameTie !== 0) return nameTie;
+      return a.id.localeCompare(b.id);
+    });
+  }, [groupFilter, search, sortDirection, sortField, sources]);
+
+  function toggleSort(field: SourceSortField) {
+    if (sortField !== field) {
+      setSortField(field);
+      setSortDirection("asc");
+      return;
+    }
+    if (sortDirection === "asc") {
+      setSortDirection("desc");
+      return;
+    }
+    setSortField(null);
+    setSortDirection("asc");
+  }
 
   const ungroupedCount = useMemo(() => sources.filter((s) => !s.group_id).length, [sources]);
 
   const detailSource = useMemo(
     () => (detailSourceId ? sources.find((s) => s.id === detailSourceId) ?? null : null),
     [detailSourceId, sources],
+  );
+
+  const infoSource = useMemo(
+    () => (infoSourceId ? sources.find((s) => s.id === infoSourceId) ?? null : null),
+    [infoSourceId, sources],
   );
 
   const resetTarget = useMemo(
@@ -541,6 +637,9 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
       if (detailSourceId && succeededIds.has(detailSourceId)) {
         setDetailSourceId(null);
       }
+      if (infoSourceId && succeededIds.has(infoSourceId)) {
+        setInfoSourceId(null);
+      }
       if (resetSourceId && succeededIds.has(resetSourceId)) {
         setResetSourceId(null);
       }
@@ -771,7 +870,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               className="input"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="搜索来源名称、网址或技能…"
+              placeholder="搜索来源名称或网址…"
             />
           </div>
           <div className="sources-toolbar-meta" aria-hidden={hasBulkSelection || undefined}>
@@ -899,7 +998,40 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                       />
                     </th>
                   )}
-                  <th>来源</th>
+                  <th aria-sort={sortField === "name" ? (sortDirection === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className={`table-sort-btn ${sortField === "name" ? "is-active" : ""}`}
+                      title={
+                        sortField !== "name"
+                          ? "点击按来源名称升序排序"
+                          : sortDirection === "asc"
+                            ? "当前按来源名称升序，点击切换降序"
+                            : "当前按来源名称降序，点击恢复默认排序"
+                      }
+                      onClick={() => toggleSort("name")}
+                    >
+                      <span>来源名称</span>
+                      <SortArrows active={sortField === "name"} direction={sortDirection} />
+                    </button>
+                  </th>
+                  <th aria-sort={sortField === "type" ? (sortDirection === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className={`table-sort-btn ${sortField === "type" ? "is-active" : ""}`}
+                      title={
+                        sortField !== "type"
+                          ? "点击按来源类型升序排序"
+                          : sortDirection === "asc"
+                            ? "当前按来源类型升序，点击切换降序"
+                            : "当前按来源类型降序，点击恢复默认排序"
+                      }
+                      onClick={() => toggleSort("type")}
+                    >
+                      <span>来源类型</span>
+                      <SortArrows active={sortField === "type"} direction={sortDirection} />
+                    </button>
+                  </th>
                   <th>研究分组</th>
                   <th>收录文章</th>
                   <th>最近同步</th>
@@ -932,13 +1064,14 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                     source.provider_status === "degraded" || source.provider_status === "auth_required";
                   const isWarningStatus = source.provider_status === "rate_limited";
                   const detailBtnTone =
-                    !source.enabled || leaseActive || source.provider_status === "syncing"
+                    !syncDetail || !source.enabled || leaseActive || source.provider_status === "syncing"
                       ? ""
                       : isErrorStatus
                         ? "danger"
                         : "warn";
 
                   const isSelected = selectedIdSet.has(source.id);
+                  const typeMeta = getSourceTypeMeta(source);
 
                   return (
                     <tr key={source.id} className={isSelected ? "is-selected" : undefined}>
@@ -961,15 +1094,14 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                           </span>
                           <div style={{ minWidth: 0 }}>
                             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                              <strong style={{ color: "var(--ink)" }}>{source.name}</strong>
-                              {isMcp && (
-                                <span
-                                  className="badge badge-indigo"
-                                  style={{ padding: "0 7px", fontSize: 11.5 }}
-                                >
-                                  网站 · MCP
-                                </span>
-                              )}
+                              <button
+                                type="button"
+                                className="source-name-trigger"
+                                title="查看来源详细信息"
+                                onClick={() => setInfoSourceId(source.id)}
+                              >
+                                {source.name}
+                              </button>
                               {isMcp && source.profile_status === "pending" && (
                                 <span
                                   className="badge badge-amber"
@@ -977,23 +1109,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                                   title="等待数字员工首次同步探查并生成站点技能"
                                 >
                                   待探查
-                                </span>
-                              )}
-                              {isMcp && source.profile_status === "ready" && source.skill && (
-                                <span
-                                  className="badge badge-neutral"
-                                  style={{ padding: "0 7px", fontSize: 11.5 }}
-                                  title={`已绑定站点技能：${source.skill}`}
-                                >
-                                  {source.skill}
-                                </span>
-                              )}
-                              {!isAutoSync && (
-                                <span
-                                  className="badge badge-neutral"
-                                  style={{ padding: "0 7px", fontSize: 11.5 }}
-                                >
-                                  手动
                                 </span>
                               )}
                             </div>
@@ -1010,6 +1125,16 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                             )}
                           </div>
                         </div>
+                      </td>
+
+                      <td style={{ whiteSpace: "nowrap" }}>
+                        <span
+                          className={`badge badge-${typeMeta.tone}`}
+                          style={{ padding: "0 8px", fontSize: 12 }}
+                          title={typeMeta.title}
+                        >
+                          {typeMeta.label}
+                        </span>
                       </td>
 
                       <td>
@@ -1141,6 +1266,14 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                                     : "同步"}
                             </button>
                           )}
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            title="查看来源详细信息与采集配置"
+                            onClick={() => setInfoSourceId(source.id)}
+                          >
+                            详情
+                          </button>
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm"
@@ -1595,12 +1728,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               <div className="source-sync-meta-item">
                 <span className="source-sync-meta-label">来源类型</span>
                 <div className="source-sync-meta-value">
-                  <span>{isDetailMcp ? "行业网站 · MCP" : isDetailMp2Rss ? "微信公众号 · Mp2RSS" : "手动来源"}</span>
-                  {isDetailMcp && detailSource.skill && (
-                    <span className="badge badge-neutral" style={{ padding: "0 7px", fontSize: 11.5 }}>
-                      {detailSource.skill}
-                    </span>
-                  )}
+                  <span>{isDetailMcp ? "行业网站" : isDetailMp2Rss ? "微信公众号" : "手动来源"}</span>
                 </div>
               </div>
 
@@ -1702,6 +1830,361 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               )}
             </div>
           </Modal>
+        );
+      })()}
+
+      {/* Dedicated Source Information Drawer */}
+      {infoSource && (() => {
+        const isInfoMp2Rss = infoSource.provider === "mp2rss";
+        const isInfoMcp = infoSource.provider === "mcp" || infoSource.platform === "web_site";
+        const isInfoAutoSync = isInfoMp2Rss || isInfoMcp;
+        const infoTypeMeta = getSourceTypeMeta(infoSource);
+        const infoLeaseActive =
+          isInfoMcp && Boolean(infoSource.sync_lease_until && new Date(infoSource.sync_lease_until).getTime() > now);
+        const infoStatusMeta = !infoSource.enabled
+          ? { label: "已暂停", tone: "neutral" as const }
+          : infoLeaseActive
+            ? { label: "采集中", tone: "indigo" as const }
+            : SOURCE_STATUS_META[infoSource.provider_status] ?? {
+                label: infoSource.provider_status,
+                tone: "amber" as const,
+              };
+        const profile = infoSource.provider_config ?? null;
+        const profileChannels = Array.isArray(profile?.channels) ? profile.channels : [];
+        const profileStrategy = Array.isArray(profile?.strategy) ? profile.strategy : [];
+        const profileAllowedHosts = Array.isArray(profile?.allowed_hosts) ? profile.allowed_hosts : [];
+        const infoNote = infoSource.last_error?.trim() ?? "";
+        const avatarColor = infoSource.group_color || (isInfoMcp ? "#4f46e5" : isInfoMp2Rss ? "#0f6e5d" : "#879691");
+
+        return (
+          <Drawer ariaLabel={`来源详细信息 · ${infoSource.name}`} size="narrow" onClose={() => setInfoSourceId(null)}>
+            <header className="reader-head">
+              <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                <span className="source-avatar" style={{ background: avatarColor }}>
+                  {isInfoMcp ? <GlobeIcon width={16} height={16} /> : infoSource.name.slice(0, 1)}
+                </span>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                    <h3 style={{ margin: 0, fontSize: 16, color: "var(--ink)" }}>{infoSource.name}</h3>
+                    <span className={`badge badge-${infoTypeMeta.tone}`} style={{ padding: "0 7px", fontSize: 11.5 }}>
+                      {infoTypeMeta.label}
+                    </span>
+                  </div>
+                  {isInfoMcp && infoSource.site_url && (
+                    <span style={{ fontSize: 12, color: "var(--ink-3)", wordBreak: "break-all" }}>
+                      {infoSource.site_url.replace(/^https?:\/\//, "")}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setInfoSourceId(null)}
+                aria-label="关闭来源详细信息"
+              >
+                <CloseIcon />
+              </button>
+            </header>
+
+            <div className="modal-body" style={{ flex: 1 }}>
+              <section className="source-info-section">
+                <h4 className="source-info-section-title">基本信息</h4>
+                <div className="source-info-card">
+                  <div className="source-info-row">
+                    <span className="source-info-key">来源类型</span>
+                    <span className="source-info-val">
+                      <span className={`badge badge-${infoTypeMeta.tone}`} style={{ padding: "0 8px", fontSize: 12 }}>
+                        {infoTypeMeta.label}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="source-info-row">
+                    <span className="source-info-key">研究分组</span>
+                    <span className="source-info-val">{infoSource.group_name || "未分组"}</span>
+                  </div>
+                  <div className="source-info-row">
+                    <span className="source-info-key">收录文章</span>
+                    <span className="source-info-val num">{infoSource.document_count} 篇</span>
+                  </div>
+                  {isInfoMcp && infoSource.site_name && infoSource.site_name !== infoSource.name && (
+                    <div className="source-info-row">
+                      <span className="source-info-key">识别站名</span>
+                      <span className="source-info-val">{infoSource.site_name}</span>
+                    </div>
+                  )}
+                  {isInfoMcp && infoSource.site_url && (
+                    <div className="source-info-row">
+                      <span className="source-info-key">入口地址</span>
+                      <span className="source-info-val">
+                        <a
+                          href={infoSource.site_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="source-sync-url-anchor"
+                        >
+                          <span>{infoSource.site_url}</span>
+                          <ExternalIcon width={12} height={12} />
+                        </a>
+                      </span>
+                    </div>
+                  )}
+                  {infoSource.created_at && (
+                    <div className="source-info-row">
+                      <span className="source-info-key">接入时间</span>
+                      <span className="source-info-val num">{formatDate(infoSource.created_at)}</span>
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {isInfoMcp && (
+                <section className="source-info-section">
+                  <h4 className="source-info-section-title">站点画像与绑定技能</h4>
+                  <div className="source-info-card">
+                    <div className="source-info-row">
+                      <span className="source-info-key">画像状态</span>
+                      <span className="source-info-val">
+                        {infoSource.profile_status === "ready" ? (
+                          <span className="badge badge-emerald" style={{ padding: "0 8px", fontSize: 12 }}>
+                            已就绪
+                          </span>
+                        ) : (
+                          <span className="badge badge-amber" style={{ padding: "0 8px", fontSize: 12 }}>
+                            待探查
+                          </span>
+                        )}
+                        {typeof profile?.profile_version === "number" && (
+                          <span className="badge badge-neutral num" style={{ padding: "0 7px", fontSize: 11.5 }}>
+                            画像 v{profile.profile_version}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="source-info-row">
+                      <span className="source-info-key">绑定技能</span>
+                      <span className="source-info-val">
+                        {infoSource.skill ? (
+                          <>
+                            <code className="source-info-code">{infoSource.skill}</code>
+                            {infoSource.skill_version && (
+                              <span className="badge badge-neutral num" style={{ padding: "0 7px", fontSize: 11.5 }}>
+                                v{infoSource.skill_version}
+                              </span>
+                            )}
+                            {infoSource.skill_origin && (
+                              <span
+                                className={`badge ${
+                                  infoSource.skill_origin === "manual" ? "badge-indigo" : "badge-emerald"
+                                }`}
+                                style={{ padding: "0 7px", fontSize: 11.5 }}
+                              >
+                                {infoSource.skill_origin === "manual" ? "人工维护" : "自动生成"}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span style={{ color: "var(--ink-3)" }}>尚未绑定（待首次探查生成）</span>
+                        )}
+                      </span>
+                    </div>
+
+                    {profileStrategy.length > 0 && (
+                      <div className="source-info-row">
+                        <span className="source-info-key">采集策略</span>
+                        <span className="source-info-val">
+                          {profileStrategy.map((item) => (
+                            <span
+                              key={item}
+                              className="badge badge-neutral"
+                              style={{ padding: "0 7px", fontSize: 11.5 }}
+                            >
+                              {STRATEGY_LABELS[item] ?? item}
+                            </span>
+                          ))}
+                        </span>
+                      </div>
+                    )}
+
+                    {profile?.encoding && (
+                      <div className="source-info-row">
+                        <span className="source-info-key">页面编码</span>
+                        <span className="source-info-val">
+                          <code className="source-info-code">{profile.encoding}</code>
+                        </span>
+                      </div>
+                    )}
+
+                    {profileAllowedHosts.length > 0 && (
+                      <div className="source-info-row">
+                        <span className="source-info-key">允许域名</span>
+                        <span className="source-info-val">
+                          {profileAllowedHosts.map((host) => (
+                            <code key={host} className="source-info-code">
+                              {host}
+                            </code>
+                          ))}
+                        </span>
+                      </div>
+                    )}
+
+                    {profile?.rss?.url && (
+                      <div className="source-info-row">
+                        <span className="source-info-key">RSS 订阅</span>
+                        <span className="source-info-val">
+                          <a
+                            href={profile.rss.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="source-sync-url-anchor"
+                          >
+                            <span>{profile.rss.url}</span>
+                            <ExternalIcon width={11} height={11} />
+                          </a>
+                        </span>
+                      </div>
+                    )}
+
+                    {profile?.daily_archive?.url_template && (
+                      <div className="source-info-row">
+                        <span className="source-info-key">日期归档</span>
+                        <span className="source-info-val">
+                          <code className="source-info-code">{profile.daily_archive.url_template}</code>
+                        </span>
+                      </div>
+                    )}
+
+                    {profile?.rate_limit && (
+                      <div className="source-info-row">
+                        <span className="source-info-key">频率与上限</span>
+                        <span className="source-info-val num" style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
+                          间隔 ≥{profile.rate_limit.min_interval_ms ?? 1500}ms · 单轮 ≤{profile.rate_limit.max_pages_per_run ?? 20} 页 / ≤{profile.rate_limit.max_details_per_run ?? 50} 篇
+                        </span>
+                      </div>
+                    )}
+
+                    {profileChannels.length > 0 && (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 2 }}>
+                        <span className="source-info-key">已识别频道（{profileChannels.length}）</span>
+                        <div className="source-info-channels">
+                          {profileChannels.map((ch) => (
+                            <div key={`${ch.key}:${ch.list_url}`} className="source-info-channel-item">
+                              <span style={{ color: "var(--ink)", fontWeight: 500, flexShrink: 0 }}>
+                                {ch.name || ch.key}
+                              </span>
+                              <a
+                                href={ch.list_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="source-info-channel-url"
+                                title={ch.list_url}
+                              >
+                                {ch.list_url.replace(/^https?:\/\//, "")}
+                              </a>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              <section className="source-info-section">
+                <h4 className="source-info-section-title">同步与运行状态</h4>
+                <div className="source-info-card">
+                  <div className="source-info-row">
+                    <span className="source-info-key">当前状态</span>
+                    <span className="source-info-val">
+                      <span className={`badge badge-${infoStatusMeta.tone}`}>
+                        {infoStatusMeta.tone !== "neutral" && <i className="badge-dot" />}
+                        {infoStatusMeta.label}
+                      </span>
+                    </span>
+                  </div>
+                  {isInfoAutoSync && (
+                    <div className="source-info-row">
+                      <span className="source-info-key">计划频率</span>
+                      <span className="source-info-val">{formatPollIntervalPhrase(infoSource.poll_interval_sec)}</span>
+                    </div>
+                  )}
+                  <div className="source-info-row">
+                    <span className="source-info-key">最近成功同步</span>
+                    <span className="source-info-val num">
+                      {infoSource.last_success_at ? (
+                        <>
+                          <span>{formatDate(infoSource.last_success_at)}</span>
+                          {typeof infoSource.last_sync_created === "number" && (
+                            <span
+                              className={`badge ${
+                                infoSource.last_sync_created > 0 ? "badge-emerald" : "badge-neutral"
+                              }`}
+                              style={{ padding: "0 7px", fontSize: 11.5 }}
+                            >
+                              {infoSource.last_sync_created > 0
+                                ? `新增 ${infoSource.last_sync_created} 篇`
+                                : "无新增"}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        "尚未同步"
+                      )}
+                    </span>
+                  </div>
+                  {isInfoAutoSync && infoSource.enabled && infoSource.next_poll_at && (
+                    <div className="source-info-row">
+                      <span className="source-info-key">下次计划同步</span>
+                      <span className="source-info-val num">{formatDate(infoSource.next_poll_at)}</span>
+                    </div>
+                  )}
+                  {infoLeaseActive && infoSource.sync_lease_until && (
+                    <div className="source-info-row">
+                      <span className="source-info-key">活跃租约至</span>
+                      <span className="source-info-val num">{formatDate(infoSource.sync_lease_until)}</span>
+                    </div>
+                  )}
+                  {infoNote && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 2 }}>
+                      <span className="source-info-key">最近说明 / 诊断</span>
+                      <div className="source-sync-detail-box neutral" style={{ maxHeight: 160 }}>
+                        {infoNote}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+            </div>
+
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  const id = infoSource.id;
+                  setInfoSourceId(null);
+                  navigate("articles", { source: id });
+                }}
+              >
+                查看文章
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  const id = infoSource.id;
+                  setInfoSourceId(null);
+                  onOpenTimeline?.(id);
+                }}
+              >
+                查看时间线
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => setInfoSourceId(null)}>
+                关闭
+              </button>
+            </div>
+          </Drawer>
         );
       })()}
 

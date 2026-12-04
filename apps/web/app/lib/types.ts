@@ -243,6 +243,34 @@ export interface Group {
   source_count: number;
 }
 
+export interface SourceProfileChannel {
+  key: string;
+  name?: string;
+  list_url: string;
+  max_pages?: number;
+}
+
+export interface SourceProviderProfile {
+  site_url?: string | null;
+  site_name?: string | null;
+  skill?: string | null;
+  skill_version?: string | null;
+  skill_origin?: "auto" | "manual" | string | null;
+  profile_status?: string | null;
+  profile_version?: number | null;
+  encoding?: string | null;
+  strategy?: string[] | null;
+  allowed_hosts?: string[] | null;
+  rss?: { url: string; item_limit?: number } | null;
+  channels?: SourceProfileChannel[] | null;
+  daily_archive?: { url_template: string; lookback_days?: number } | null;
+  rate_limit?: {
+    min_interval_ms?: number;
+    max_pages_per_run?: number;
+    max_details_per_run?: number;
+  } | null;
+}
+
 export interface Source {
   id: string;
   name: string;
@@ -255,7 +283,12 @@ export interface Source {
   site_name?: string | null;
   profile_status?: string | null;
   skill?: string | null;
+  skill_version?: string | null;
+  skill_origin?: string | null;
+  provider_config?: SourceProviderProfile | null;
   sync_lease_until?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
   enabled: boolean;
   poll_interval_sec: number;
   provider?: string;
