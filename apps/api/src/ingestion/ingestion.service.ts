@@ -82,10 +82,6 @@ export class IngestionService implements OnApplicationBootstrap {
         await this.db.query(
           `UPDATE sources
            SET next_poll_at = now(),
-               sync_lease_owner = CASE WHEN sync_lease_until IS NOT NULL AND sync_lease_until < now() THEN NULL ELSE sync_lease_owner END,
-               sync_lease_started_at = CASE WHEN sync_lease_until IS NOT NULL AND sync_lease_until < now() THEN NULL ELSE sync_lease_started_at END,
-               sync_lease_until = CASE WHEN sync_lease_until IS NOT NULL AND sync_lease_until < now() THEN NULL ELSE sync_lease_until END,
-               sync_lease_created = CASE WHEN sync_lease_until IS NOT NULL AND sync_lease_until < now() THEN 0 ELSE sync_lease_created END,
                updated_at = now()
            WHERE id = $1`,
           [sourceId],

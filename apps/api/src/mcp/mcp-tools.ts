@@ -3,6 +3,10 @@ import { ServiceTokenScope } from "../service-tokens/service-tokens.types";
 
 export const listSourcesInputSchema = z.object({
   enabled: z.boolean().optional(),
+  due_only: z
+    .boolean()
+    .optional()
+    .describe("仅返回当前已启用且已到期可采集的来源（next_poll_at <= now()），并附带完整 provider_config 与 cursor"),
   group_id: z.string().min(1).max(64).optional(),
   cursor: z.string().nullable().optional(),
   limit: z.number().int().min(1).max(100).optional(),
@@ -10,17 +14,6 @@ export const listSourcesInputSchema = z.object({
 
 export const getSourceInputSchema = z.object({
   source_id: z.string().min(1).max(64),
-});
-
-export const claimDueSourcesInputSchema = z.object({
-  limit: z.number().int().min(1).max(10).optional(),
-  lease_seconds: z.number().int().min(300).max(1800).optional(),
-});
-
-export const renewLeaseInputSchema = z.object({
-  source_id: z.string().min(1).max(64),
-  lease_id: z.string().min(1).max(128),
-  extend_seconds: z.number().int().min(60).max(900).optional(),
 });
 
 export const checkKnownUrlsInputSchema = z.object({
@@ -41,13 +34,11 @@ export const ingestArticleItemSchema = z.object({
 
 export const ingestArticlesInputSchema = z.object({
   source_id: z.string().min(1).max(64),
-  lease_id: z.string().min(1).max(128),
   articles: z.array(ingestArticleItemSchema).min(1).describe("文章列表（建议每批合并 5–10 篇提交，单批上限 20 篇）"),
 });
 
 export const completeSourceSyncInputSchema = z.object({
   source_id: z.string().min(1).max(64),
-  lease_id: z.string().min(1).max(128),
   status: z.enum(["success", "no_updates", "partial"]),
   stats: z.record(z.string(), z.unknown()).nullable().optional(),
   next_poll_at: z.string().max(64).nullable().optional(),
@@ -59,7 +50,6 @@ export const completeSourceSyncInputSchema = z.object({
 
 export const reportSourceErrorInputSchema = z.object({
   source_id: z.string().min(1).max(64),
-  lease_id: z.string().min(1).max(128),
   kind: z.enum(["transient", "rate_limited", "auth_required", "parse_failed", "blocked"]),
   message: z.string().min(1).max(1000),
   retry_after_sec: z.number().int().positive().nullable().optional(),
@@ -69,6 +59,14 @@ export const reportSourceErrorInputSchema = z.object({
     stage: z.string().max(64).optional(),
     selector: z.string().max(256).optional(),
   }).nullable().optional(),
+});
+
+export const startSourceSyncInputSchema = z.object({
+  source_ids: z
+    .array(z.string().min(1).max(64))
+    .min(1)
+    .max(20)
+    .describe("本轮实际开始采集/探查的网站来源 ID 列表（1–20 个，仅传本轮确定派工的来源）"),
 });
 
 export const sourceProfileChannelSchema = z.object({
@@ -171,7 +169,6 @@ export const sourceProfileInputSchema = z.object({
 
 export const updateSourceProfileInputSchema = z.object({
   source_id: z.string().min(1).max(64),
-  lease_id: z.string().min(1).max(128),
   expected_version: z.number().int().min(1),
   profile: sourceProfileInputSchema.describe("要写回的站点派生画像字段（省略的字段保持不变，传 null 清空该字段；site_url 不可修改）"),
 });
@@ -216,33 +213,21 @@ function buildToolSpec(
 export const MCP_TOOLS: readonly McpToolSpec[] = [
   buildToolSpec(
     "list_sources",
-    "列出当前令牌所属工作空间下的网站来源与同步状态（用于人工排查或全量盘点；定时运行建议首步直接调用 claim_due_sources）",
+    "列出当前令牌所属工作空间下的网站来源、同步状态与游标（传 due_only=true 仅返回当前到期可采集的启用来源）",
     "sources:read",
     listSourcesInputSchema,
   ),
   buildToolSpec(
     "get_source",
-    "读取单个网站来源的完整配置、游标、统计与租约状态",
+    "读取单个网站来源的完整配置、游标与统计信息",
     "sources:read",
     getSourceInputSchema,
   ),
   buildToolSpec(
     "update_source_profile",
-    "在租约内写回站点探查得到的网站实际显示名称（默认中文名）、RSS、频道、白名单域名、详情选择器与技能版本（带乐观锁与 PSL 域名校验）",
+    "写回站点探查得到的网站实际显示名称（默认中文名）、RSS、频道、白名单域名、详情选择器与技能版本（带乐观锁与 PSL 域名校验）",
     "sources:profile",
     updateSourceProfileInputSchema,
-  ),
-  buildToolSpec(
-    "claim_due_sources",
-    "原子领取当前工作空间到期且未加锁的 MCP 网站来源并发放租约，返回配置与游标",
-    "sync:claim",
-    claimDueSourcesInputSchema,
-  ),
-  buildToolSpec(
-    "renew_lease",
-    "为正在采集的长任务续租（单次同步累计租约时长上限 60 分钟）",
-    "sync:claim",
-    renewLeaseInputSchema,
   ),
   buildToolSpec(
     "check_known_urls",
@@ -258,15 +243,21 @@ export const MCP_TOOLS: readonly McpToolSpec[] = [
   ),
   buildToolSpec(
     "complete_source_sync",
-    "结束一次来源同步，释放租约、推进游标并计算下次采集时间",
+    "结束一次来源同步，推进游标、更新统计并计算下次采集时间",
     "sync:claim",
     completeSourceSyncInputSchema,
   ),
   buildToolSpec(
     "report_source_error",
-    "上报来源采集失败并释放租约，由服务端按退避矩阵设置下次重试时间",
+    "上报来源采集失败，由服务端按退避矩阵设置下次重试时间",
     "sync:claim",
     reportSourceErrorInputSchema,
+  ),
+  buildToolSpec(
+    "start_source_sync",
+    "批量标记本轮已开始采集的网站来源（仅用于控制台「采集中」状态展示，30 分钟无收尾自动回落；不触发采集、不加锁、不阻断返工/续采/重置，失败可重试）",
+    "sync:claim",
+    startSourceSyncInputSchema,
   ),
   buildToolSpec(
     "search_documents",

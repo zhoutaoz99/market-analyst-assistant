@@ -1,7 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { PoolClient } from "pg";
 import { AuthAuditService } from "../auth/auth.audit.service";
-import { createId } from "../common/id";
 import {
   isHostAllowedByWhitelist,
   validatePublicWebUrl,
@@ -23,7 +22,6 @@ import {
 import { McpRateLimiter } from "./mcp.rate-limit";
 import {
   checkKnownUrlsInputSchema,
-  claimDueSourcesInputSchema,
   completeSourceSyncInputSchema,
   getDocumentInputSchema,
   getSourceInputSchema,
@@ -31,9 +29,9 @@ import {
   listSourcesInputSchema,
   MCP_TOOL_BY_NAME,
   MCP_TOOLS,
-  renewLeaseInputSchema,
   reportSourceErrorInputSchema,
   searchDocumentsInputSchema,
+  startSourceSyncInputSchema,
   updateSourceProfileInputSchema,
 } from "./mcp-tools";
 
@@ -41,7 +39,6 @@ const MAX_ARTICLES_PER_BATCH = 20;
 const MAX_SINGLE_ARTICLE_BYTES = 2 * 1024 * 1024;
 const MAX_BATCH_BYTES = 8 * 1024 * 1024;
 const MAX_PROFILE_BYTES = 64 * 1024;
-const MAX_LEASE_TOTAL_MS = 3600 * 1000;
 const MAX_DOCUMENT_CONTENT_BYTES = 200 * 1024;
 const ALLOWED_ARTICLE_METADATA_KEYS = new Set([
   "channel",
@@ -169,14 +166,6 @@ function computeSyncState(row: {
   return "synced";
 }
 
-function leaseView(leaseUntil: Date | string | null | undefined, nowMs = Date.now()) {
-  const iso = toIso(leaseUntil);
-  if (!iso) return { active: false, expires_at: null };
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms) || ms <= nowMs) return { active: false, expires_at: null };
-  return { active: true, expires_at: iso };
-}
-
 interface SourceBindingContextRow {
   source_id: string;
   source_name: string;
@@ -184,14 +173,11 @@ interface SourceBindingContextRow {
   source_enabled: boolean;
   tenant_enabled: boolean;
   poll_interval_sec: number;
-  sync_lease_owner: string | null;
-  sync_lease_started_at: Date | string | null;
-  sync_lease_until: Date | string | null;
-  sync_lease_created?: number | null;
   binding_id: string;
   provider: string;
   provider_source_id: string;
   binding_status: string;
+  last_success_at?: Date | string | null;
   provider_config: Record<string, unknown> | null;
 }
 
@@ -349,12 +335,12 @@ export class McpService {
   }
 
   private summarizeSuccessAudit(toolName: string, data: Record<string, unknown>): Record<string, unknown> {
-    if (toolName === "claim_due_sources" && Array.isArray(data.leases)) {
-      const sourceIds = data.leases
+    if (toolName === "list_sources" && Array.isArray(data.sources)) {
+      const sourceIds = data.sources
         .map((item) => (isObject(item) && typeof item.source_id === "string" ? item.source_id : null))
         .filter((id): id is string => Boolean(id));
       return {
-        claimed: data.leases.length,
+        count: data.sources.length,
         ...(sourceIds.length > 0 ? { source_ids: sourceIds } : {}),
       };
     }
@@ -366,6 +352,12 @@ export class McpService {
     }
     if (toolName === "update_source_profile") {
       return { profile_version: data.profile_version, updated_fields: data.updated_fields };
+    }
+    if (toolName === "start_source_sync") {
+      return {
+        started: Array.isArray(data.started) ? data.started.slice(0, 20) : [],
+        skipped: Array.isArray(data.skipped) ? data.skipped.slice(0, 20) : [],
+      };
     }
     return {};
   }
@@ -380,10 +372,6 @@ export class McpService {
         return this.listSources(auth, input as ReturnType<typeof listSourcesInputSchema.parse>);
       case "get_source":
         return this.getSource(auth, input as ReturnType<typeof getSourceInputSchema.parse>);
-      case "claim_due_sources":
-        return this.claimDueSources(auth, input as ReturnType<typeof claimDueSourcesInputSchema.parse>);
-      case "renew_lease":
-        return this.renewLease(auth, input as ReturnType<typeof renewLeaseInputSchema.parse>);
       case "check_known_urls":
         return this.checkKnownUrls(auth, input as ReturnType<typeof checkKnownUrlsInputSchema.parse>);
       case "ingest_articles":
@@ -392,6 +380,8 @@ export class McpService {
         return this.completeSourceSync(auth, input as ReturnType<typeof completeSourceSyncInputSchema.parse>);
       case "report_source_error":
         return this.reportSourceError(auth, input as ReturnType<typeof reportSourceErrorInputSchema.parse>);
+      case "start_source_sync":
+        return this.startSourceSync(auth, input as ReturnType<typeof startSourceSyncInputSchema.parse>);
       case "update_source_profile":
         return this.updateSourceProfile(auth, input as ReturnType<typeof updateSourceProfileInputSchema.parse>);
       case "search_documents":
@@ -414,7 +404,9 @@ export class McpService {
       "ts.tenant_id = $1",
       "b.provider = 'mcp'",
     ];
-    if (typeof input.enabled === "boolean") {
+    if (input.due_only) {
+      where.push("ts.enabled", "s.enabled", "s.next_poll_at <= now()");
+    } else if (typeof input.enabled === "boolean") {
       values.push(input.enabled);
       where.push(`(ts.enabled = $${values.length} AND s.enabled = $${values.length})`);
     }
@@ -427,6 +419,10 @@ export class McpService {
     values.push(offset);
     const offsetParam = `$${values.length}`;
 
+    const orderBy = input.due_only
+      ? "ts.priority ASC, s.priority ASC, s.next_poll_at ASC"
+      : "ts.priority ASC, s.priority ASC, s.created_at ASC";
+
     const result = await this.db.query<{
       source_id: string;
       name: string;
@@ -436,12 +432,14 @@ export class McpService {
       poll_interval_sec: number;
       next_poll_at: Date | string | null;
       last_document_at: Date | string | null;
-      sync_lease_until: Date | string | null;
       binding_status: string;
       last_success_at: Date | string | null;
       provider: string;
       provider_source_id: string;
       provider_config: Record<string, unknown> | null;
+      last_seen_published_at: Date | string | null;
+      last_successful_poll_at: Date | string | null;
+      consecutive_failures: number | null;
     }>(
       `SELECT s.id AS source_id,
               COALESCE(NULLIF(ts.alias_name, ''), s.name) AS name,
@@ -451,17 +449,20 @@ export class McpService {
               s.poll_interval_sec,
               s.next_poll_at,
               s.last_document_at,
-              s.sync_lease_until,
               b.status AS binding_status,
               b.last_success_at,
               b.provider,
               b.provider_source_id,
-              b.provider_config
+              b.provider_config,
+              c.last_seen_published_at,
+              c.last_successful_poll_at,
+              COALESCE(c.consecutive_failures, 0) AS consecutive_failures
        FROM tenant_sources ts
        JOIN sources s ON s.id = ts.source_id
        JOIN source_provider_bindings b ON b.source_id = s.id AND b.enabled
+       LEFT JOIN ingestion_cursors c ON c.binding_id = b.id
        WHERE ${where.join(" AND ")}
-       ORDER BY ts.priority ASC, s.priority ASC, s.created_at ASC
+       ORDER BY ${orderBy}
        LIMIT ${limitParam} OFFSET ${offsetParam}`,
       values,
     );
@@ -488,6 +489,7 @@ export class McpService {
         platform: row.platform,
         group_id: row.group_id,
         enabled: row.enabled,
+        first_sync: !row.last_success_at,
         poll_interval_sec: row.poll_interval_sec,
         next_poll_at: toIso(row.next_poll_at),
         last_document_at: toIso(row.last_document_at),
@@ -502,13 +504,19 @@ export class McpService {
         skill_version: typeof cfg.skill_version === "string" ? cfg.skill_version : null,
         skill_origin: typeof cfg.skill_origin === "string" ? cfg.skill_origin : null,
         channels,
-        lease: leaseView(row.sync_lease_until, nowMs),
+        ...(input.due_only ? { provider_config: cfg } : {}),
+        cursor: {
+          last_seen_published_at: toIso(row.last_seen_published_at),
+          last_successful_poll_at: toIso(row.last_successful_poll_at),
+          consecutive_failures: Number(row.consecutive_failures ?? 0),
+        },
       };
     });
 
     return {
       sources,
       next_cursor: hasMore ? encodeOffsetCursor(offset + limit) : null,
+      server_time: new Date(nowMs).toISOString(),
     };
   }
 
@@ -531,7 +539,6 @@ export class McpService {
       enabled: boolean;
       poll_interval_sec: number;
       next_poll_at: Date | string | null;
-      sync_lease_until: Date | string | null;
       provider: string;
       provider_source_id: string;
       binding_status: string;
@@ -551,7 +558,6 @@ export class McpService {
               (ts.enabled AND s.enabled) AS enabled,
               s.poll_interval_sec,
               s.next_poll_at,
-              s.sync_lease_until,
               b.provider,
               b.provider_source_id,
               b.status AS binding_status,
@@ -588,6 +594,7 @@ export class McpService {
         site_url: typeof cfg.site_url === "string" ? cfg.site_url : null,
         platform: row.platform,
         enabled: row.enabled,
+        first_sync: !row.last_success_at,
         poll_interval_sec: row.poll_interval_sec,
         next_poll_at: toIso(row.next_poll_at),
         binding: {
@@ -608,145 +615,8 @@ export class McpService {
           document_count: Number(row.document_count ?? 0),
           last_7d_document_count: Number(row.last_7d_document_count ?? 0),
         },
-        lease: leaseView(row.sync_lease_until),
       },
     };
-  }
-
-  async claimDueSources(
-    auth: McpAuthContext,
-    input: ReturnType<typeof claimDueSourcesInputSchema.parse>,
-  ) {
-    const limit = input.limit ?? 5;
-    const leaseSeconds = input.lease_seconds ?? 900;
-    const preGeneratedLeases = Array.from({ length: limit }, () => createId("lease"));
-
-    const claimed = await this.db.transaction(async (client) => {
-      const result = await client.query<{
-        lease_id: string;
-        source_id: string;
-        name: string;
-        platform: string;
-        lease_expires_at: Date | string;
-        last_success_at: Date | string | null;
-        provider_config: Record<string, unknown> | null;
-        last_seen_published_at: Date | string | null;
-        last_successful_poll_at: Date | string | null;
-        consecutive_failures: number | null;
-      }>(
-        `WITH locked AS (
-           SELECT s.id, ts.priority AS ts_priority, s.priority AS s_priority, s.next_poll_at
-           FROM sources s
-           JOIN tenant_sources ts
-             ON ts.source_id = s.id AND ts.tenant_id = $1 AND ts.enabled
-           JOIN source_provider_bindings b
-             ON b.source_id = s.id AND b.enabled AND b.provider = 'mcp'
-           WHERE s.enabled
-             AND s.next_poll_at <= now()
-             AND (s.sync_lease_until IS NULL OR s.sync_lease_until < now())
-           ORDER BY ts.priority, s.priority, s.next_poll_at
-           LIMIT $2
-           FOR UPDATE OF s SKIP LOCKED
-         ),
-         due AS (
-           SELECT id, row_number() OVER (ORDER BY ts_priority, s_priority, next_poll_at) AS rn
-           FROM locked
-         ),
-         updated AS (
-           UPDATE sources s
-           SET sync_lease_owner = ($3::text[])[due.rn],
-               sync_lease_started_at = now(),
-               sync_lease_until = now() + ($4 * interval '1 second'),
-               sync_lease_created = 0,
-               updated_at = now()
-           FROM due
-           WHERE s.id = due.id
-           RETURNING s.id, s.name, s.platform, s.sync_lease_owner AS lease_id, s.sync_lease_until AS lease_expires_at
-         )
-         SELECT u.lease_id,
-                u.id AS source_id,
-                COALESCE(NULLIF(ts.alias_name, ''), u.name) AS name,
-                u.platform,
-                u.lease_expires_at,
-                b.last_success_at,
-                b.provider_config,
-                c.last_seen_published_at,
-                c.last_successful_poll_at,
-                COALESCE(c.consecutive_failures, 0) AS consecutive_failures
-         FROM updated u
-         JOIN tenant_sources ts ON ts.source_id = u.id AND ts.tenant_id = $1
-         JOIN source_provider_bindings b ON b.source_id = u.id AND b.enabled AND b.provider = 'mcp'
-         LEFT JOIN ingestion_cursors c ON c.binding_id = b.id`,
-        [auth.tenantId, limit, preGeneratedLeases, leaseSeconds],
-      );
-      return result.rows;
-    });
-
-    const leases = claimed.map((row) => {
-      const cfg = isObject(row.provider_config) ? row.provider_config : {};
-      return {
-        lease_id: row.lease_id,
-        source_id: row.source_id,
-        name: row.name,
-        site_url: typeof cfg.site_url === "string" ? cfg.site_url : null,
-        platform: row.platform,
-        first_sync: !row.last_success_at,
-        profile_status: typeof cfg.profile_status === "string" ? cfg.profile_status : "pending",
-        profile_version: typeof cfg.profile_version === "number" ? cfg.profile_version : 1,
-        skill: typeof cfg.skill === "string" ? cfg.skill : null,
-        skill_version: typeof cfg.skill_version === "string" ? cfg.skill_version : null,
-        skill_origin: typeof cfg.skill_origin === "string" ? cfg.skill_origin : null,
-        provider_config: cfg,
-        cursor: {
-          last_seen_published_at: toIso(row.last_seen_published_at),
-          last_successful_poll_at: toIso(row.last_successful_poll_at),
-          consecutive_failures: Number(row.consecutive_failures ?? 0),
-        },
-        lease_expires_at: toIso(row.lease_expires_at),
-      };
-    });
-
-    return {
-      leases,
-      server_time: new Date().toISOString(),
-    };
-  }
-
-  async renewLease(
-    auth: McpAuthContext,
-    input: ReturnType<typeof renewLeaseInputSchema.parse>,
-  ) {
-    const extendSeconds = input.extend_seconds ?? 900;
-    return this.db.transaction(async (client) => {
-      const ctx = await this.lockTenantSourceForLease(client, auth.tenantId, input.source_id);
-      this.assertActiveLease(ctx, input.lease_id);
-
-      const nowMs = Date.now();
-      const startedMs = ctx.sync_lease_started_at
-        ? (ctx.sync_lease_started_at instanceof Date
-            ? ctx.sync_lease_started_at.getTime()
-            : Date.parse(String(ctx.sync_lease_started_at)))
-        : nowMs;
-      const proposedUntilMs = nowMs + extendSeconds * 1000;
-      if (Number.isFinite(startedMs) && proposedUntilMs - startedMs > MAX_LEASE_TOTAL_MS) {
-        throw new McpToolError(
-          "LEASE_TOTAL_EXCEEDED",
-          "单次同步租约总时长已超过 60 分钟上限，请尽快收尾",
-          false,
-          { source_id: input.source_id, max_total_seconds: 3600 },
-        );
-      }
-
-      const newUntil = new Date(proposedUntilMs);
-      await client.query(
-        `UPDATE sources SET sync_lease_until = $2, updated_at = now() WHERE id = $1`,
-        [input.source_id, newUntil],
-      );
-      return {
-        lease_id: input.lease_id,
-        lease_expires_at: newUntil.toISOString(),
-      };
-    });
   }
 
   async checkKnownUrls(
@@ -844,8 +714,7 @@ export class McpService {
     }
 
     const updated = await this.db.transaction(async (client) => {
-      const ctx = await this.lockTenantSourceForLease(client, auth.tenantId, input.source_id);
-      this.assertActiveLease(ctx, input.lease_id);
+      const ctx = await this.lockTenantSourceContext(client, auth.tenantId, input.source_id);
 
       const currentCfg = isObject(ctx.provider_config) ? { ...ctx.provider_config } : {};
       const currentVersion = typeof currentCfg.profile_version === "number" ? currentCfg.profile_version : 1;
@@ -1202,7 +1071,6 @@ export class McpService {
     if (!ctx.source_enabled || !ctx.tenant_enabled) {
       throw new McpToolError("SOURCE_DISABLED", "该来源已停用", false, { source_id: input.source_id });
     }
-    this.assertActiveLease(ctx, input.lease_id);
 
     const cfg = isObject(ctx.provider_config) ? ctx.provider_config : {};
     const allowedHosts = Array.isArray(cfg.allowed_hosts)
@@ -1353,16 +1221,6 @@ export class McpService {
       }
     }
 
-    if (stats.created > 0) {
-      await this.db.query(
-        `UPDATE sources
-         SET sync_lease_created = COALESCE(sync_lease_created, 0) + $2,
-             updated_at = now()
-         WHERE id = $1 AND sync_lease_owner = $3`,
-        [ctx.source_id, stats.created, input.lease_id],
-      );
-    }
-
     if (summaryCandidates.length > 0) {
       void this.articleSummaries
         .generateAndStoreMany(summaryCandidates, 3)
@@ -1388,23 +1246,32 @@ export class McpService {
     }
 
     return this.db.transaction(async (client) => {
-      const ctx = await this.lockTenantSourceForLease(client, auth.tenantId, input.source_id);
-      this.assertActiveLease(ctx, input.lease_id);
+      const ctx = await this.lockTenantSourceContext(client, auth.tenantId, input.source_id);
 
       const nextPollAt = computeMcpCompleteNextPoll(
         ctx.poll_interval_sec,
         input.status,
         input.next_poll_at,
       );
-      const lastSyncCreated = Math.max(0, Number(ctx.sync_lease_created ?? 0));
+
+      let lastSyncCreated: number;
+      const reportedCreated = isObject(input.stats) ? input.stats.created : undefined;
+      if (typeof reportedCreated === "number" && Number.isFinite(reportedCreated) && reportedCreated >= 0) {
+        lastSyncCreated = Math.trunc(reportedCreated);
+      } else {
+        const countRes = await client.query<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt
+           FROM documents
+           WHERE owner_tenant_id = $1 AND source_id = $2
+             AND ($3::timestamptz IS NULL OR first_seen_at > $3::timestamptz)`,
+          [auth.tenantId, ctx.source_id, ctx.last_success_at ?? null],
+        );
+        lastSyncCreated = Math.max(0, Number(countRes.rows[0]?.cnt ?? 0));
+      }
 
       await client.query(
         `UPDATE sources
-         SET sync_lease_owner = NULL,
-             sync_lease_started_at = NULL,
-             sync_lease_until = NULL,
-             sync_lease_created = 0,
-             next_poll_at = $2,
+         SET next_poll_at = $2,
              last_document_at = COALESCE(
                GREATEST(last_document_at, $3::timestamptz), last_document_at, $3::timestamptz
              ),
@@ -1437,6 +1304,7 @@ export class McpService {
              last_success_at = now(),
              last_sync_created = $3,
              last_error = $2,
+             sync_active_at = NULL,
              updated_at = now()
          WHERE id = $1`,
         [ctx.binding_id, lastError, lastSyncCreated],
@@ -1447,7 +1315,6 @@ export class McpService {
         source_id: ctx.source_id,
         binding_status: "active",
         next_poll_at: nextPollAt.toISOString(),
-        lease_released: true,
       };
     });
   }
@@ -1457,8 +1324,7 @@ export class McpService {
     input: ReturnType<typeof reportSourceErrorInputSchema.parse>,
   ) {
     return this.db.transaction(async (client) => {
-      const ctx = await this.lockTenantSourceForLease(client, auth.tenantId, input.source_id);
-      this.assertActiveLease(ctx, input.lease_id);
+      const ctx = await this.lockTenantSourceContext(client, auth.tenantId, input.source_id);
 
       const cursorRes = await client.query<{ consecutive_failures: number }>(
         `INSERT INTO ingestion_cursors(binding_id, cursor_type, last_error_at, consecutive_failures, updated_at)
@@ -1483,6 +1349,7 @@ export class McpService {
          SET status = $2,
              last_error_at = now(),
              last_error = $3,
+             sync_active_at = NULL,
              updated_at = now()
          WHERE id = $1`,
         [ctx.binding_id, bindingStatus, input.message.slice(0, 1000)],
@@ -1490,11 +1357,7 @@ export class McpService {
 
       await client.query(
         `UPDATE sources
-         SET sync_lease_owner = NULL,
-             sync_lease_started_at = NULL,
-             sync_lease_until = NULL,
-             sync_lease_created = 0,
-             next_poll_at = $2,
+         SET next_poll_at = $2,
              updated_at = now()
          WHERE id = $1`,
         [ctx.source_id, nextPollAt],
@@ -1507,6 +1370,86 @@ export class McpService {
         consecutive_failures: consecutiveFailures,
       };
     });
+  }
+
+  async startSourceSync(
+    auth: McpAuthContext,
+    input: ReturnType<typeof startSourceSyncInputSchema.parse>,
+  ) {
+    const uniqueSourceIds = Array.from(
+      new Set(input.source_ids.map((id) => id.trim()).filter((id) => id.length > 0)),
+    );
+    if (!uniqueSourceIds.length) {
+      throw new McpToolError("INVALID_ARGUMENT", "source_ids 至少包含 1 个有效来源 ID", false);
+    }
+
+    const res = await this.db.query<{
+      source_id: string;
+      source_enabled: boolean;
+      binding_id: string | null;
+      provider: string | null;
+      binding_enabled: boolean | null;
+    }>(
+      `SELECT ts.source_id,
+              (ts.enabled AND s.enabled) AS source_enabled,
+              b.id AS binding_id,
+              b.provider,
+              b.enabled AS binding_enabled
+       FROM tenant_sources ts
+       JOIN sources s ON s.id = ts.source_id
+       LEFT JOIN LATERAL (
+         SELECT b0.id, b0.provider, b0.enabled
+         FROM source_provider_bindings b0
+         WHERE b0.source_id = s.id
+         ORDER BY b0.enabled DESC, b0.priority ASC
+         LIMIT 1
+       ) b ON TRUE
+       WHERE ts.tenant_id = $1 AND ts.source_id = ANY($2::varchar[])`,
+      [auth.tenantId, uniqueSourceIds],
+    );
+
+    const rowBySourceId = new Map(res.rows.map((row) => [row.source_id, row]));
+    const validBindings: Array<{ sourceId: string; bindingId: string }> = [];
+    const skipped: Array<{ source_id: string; reason: "NOT_LINKED" | "DISABLED" | "NOT_MCP" }> = [];
+
+    for (const sourceId of uniqueSourceIds) {
+      const row = rowBySourceId.get(sourceId);
+      if (!row) {
+        skipped.push({ source_id: sourceId, reason: "NOT_LINKED" });
+        continue;
+      }
+      if (!row.source_enabled || (row.binding_id && !row.binding_enabled)) {
+        skipped.push({ source_id: sourceId, reason: "DISABLED" });
+        continue;
+      }
+      if (!row.binding_id || row.provider !== "mcp") {
+        skipped.push({ source_id: sourceId, reason: "NOT_MCP" });
+        continue;
+      }
+      validBindings.push({ sourceId, bindingId: row.binding_id });
+    }
+
+    let started: string[] = [];
+    if (validBindings.length > 0) {
+      const updateRes = await this.db.query<{ source_id: string }>(
+        `UPDATE source_provider_bindings
+         SET sync_active_at = now()
+         WHERE id = ANY($1::varchar[])
+           AND provider = 'mcp'
+         RETURNING source_id`,
+        [validBindings.map((item) => item.bindingId)],
+      );
+      const startedSet = new Set(updateRes.rows.map((row) => row.source_id));
+      for (const item of validBindings) {
+        if (startedSet.has(item.sourceId)) {
+          started.push(item.sourceId);
+        } else {
+          skipped.push({ source_id: item.sourceId, reason: "DISABLED" });
+        }
+      }
+    }
+
+    return { started, skipped };
   }
 
   async searchDocuments(
@@ -1633,7 +1576,7 @@ export class McpService {
     };
   }
 
-  private async lockTenantSourceForLease(
+  private async lockTenantSourceContext(
     client: PoolClient,
     tenantId: string,
     sourceId: string,
@@ -1645,14 +1588,11 @@ export class McpService {
               s.enabled AS source_enabled,
               ts.enabled AS tenant_enabled,
               s.poll_interval_sec,
-              s.sync_lease_owner,
-              s.sync_lease_started_at,
-              s.sync_lease_until,
-              COALESCE(s.sync_lease_created, 0) AS sync_lease_created,
               b.id AS binding_id,
               b.provider,
               b.provider_source_id,
               b.status AS binding_status,
+              b.last_success_at,
               b.provider_config
        FROM sources s
        JOIN tenant_sources ts ON ts.source_id = s.id AND ts.tenant_id = $1
@@ -1678,14 +1618,11 @@ export class McpService {
               s.enabled AS source_enabled,
               ts.enabled AS tenant_enabled,
               s.poll_interval_sec,
-              s.sync_lease_owner,
-              s.sync_lease_started_at,
-              s.sync_lease_until,
-              COALESCE(s.sync_lease_created, 0) AS sync_lease_created,
               b.id AS binding_id,
               b.provider,
               b.provider_source_id,
               b.status AS binding_status,
+              b.last_success_at,
               b.provider_config
        FROM sources s
        JOIN tenant_sources ts ON ts.source_id = s.id AND ts.tenant_id = $1
@@ -1698,40 +1635,5 @@ export class McpService {
       throw new McpToolError("SOURCE_NOT_LINKED", "当前工作空间未订阅该来源或非 MCP 来源", false, { source_id: sourceId });
     }
     return res.rows[0];
-  }
-
-  private assertActiveLease(ctx: SourceBindingContextRow, leaseId: string | undefined) {
-    if (!leaseId?.trim()) {
-      throw new McpToolError("LEASE_REQUIRED", "必须提供有效的 lease_id", false, { source_id: ctx.source_id });
-    }
-    const untilMs = ctx.sync_lease_until
-      ? (ctx.sync_lease_until instanceof Date
-          ? ctx.sync_lease_until.getTime()
-          : Date.parse(String(ctx.sync_lease_until)))
-      : 0;
-    const nowMs = Date.now();
-    if (!ctx.sync_lease_owner || ctx.sync_lease_owner !== leaseId) {
-      const leaseActive = Boolean(ctx.sync_lease_owner) && Number.isFinite(untilMs) && untilMs > nowMs;
-      throw new McpToolError(
-        "LEASE_MISMATCH",
-        leaseActive
-          ? "租约归属不匹配，当前来源正被其他活跃租约持有，请等待租约到期后再领取"
-          : "租约归属不匹配，当前无有效租约，请重新领取来源",
-        true,
-        {
-          source_id: ctx.source_id,
-          lease_active: leaseActive,
-          ...(leaseActive
-            ? {
-                lease_expires_at: new Date(untilMs).toISOString(),
-                retry_after_sec: Math.max(1, Math.ceil((untilMs - nowMs) / 1000)),
-              }
-            : {}),
-        },
-      );
-    }
-    if (!Number.isFinite(untilMs) || untilMs <= nowMs) {
-      throw new McpToolError("LEASE_EXPIRED", "租约已过期，请重新领取来源", true, { source_id: ctx.source_id });
-    }
   }
 }

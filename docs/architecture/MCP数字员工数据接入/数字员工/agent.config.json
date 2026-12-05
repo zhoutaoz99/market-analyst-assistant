@@ -81,10 +81,9 @@
       "list_sources",
       "get_source",
       "update_source_profile",
-      "claim_due_sources",
-      "renew_lease",
       "check_known_urls",
       "ingest_articles",
+      "start_source_sync",
       "complete_source_sync",
       "report_source_error"
     ],

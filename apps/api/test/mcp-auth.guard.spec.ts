@@ -197,7 +197,7 @@ describe("McpAuthGuard & McpController Streamable HTTP", () => {
       expect(pingRes.status).toBe(200);
       expect(await pingRes.json()).toMatchObject({ jsonrpc: "2.0", id: 9, result: {} });
 
-      // 4. tools/list returns exact 9 core tools for standard collector scopes
+      // 4. tools/list returns exact 8 core tools for standard collector scopes
       const listRes = await fetch(url, {
         method: "POST",
         headers,
@@ -209,12 +209,11 @@ describe("McpAuthGuard & McpController Streamable HTTP", () => {
         "list_sources",
         "get_source",
         "update_source_profile",
-        "claim_due_sources",
-        "renew_lease",
         "check_known_urls",
         "ingest_articles",
         "complete_source_sync",
         "report_source_error",
+        "start_source_sync",
       ]);
 
       // 5. tools/call without documents:read scope -> HTTP 403 AUTH_SCOPE_DENIED

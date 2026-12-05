@@ -19,6 +19,7 @@ import {
 } from "./sources.dto";
 
 export { DEFAULT_MP2RSS_POLL_INTERVAL_SEC };
+export const MCP_SYNC_ACTIVE_WINDOW_MINUTES = 30;
 
 @Injectable()
 export class SourcesService {
@@ -92,7 +93,6 @@ export class SourcesService {
               s.poll_interval_sec,
               s.next_poll_at,
               s.last_document_at,
-              s.sync_lease_until,
               ts.created_at,
               ts.updated_at,
               g.name AS group_name,
@@ -108,7 +108,15 @@ export class SourcesService {
               b.provider_config->>'skill_version' AS skill_version,
               b.provider_config->>'skill_origin' AS skill_origin,
               CASE WHEN b.provider = 'mcp' THEN b.provider_config ELSE NULL END AS provider_config,
-              COALESCE(b.status, 'manual') AS provider_status,
+              CASE
+                WHEN b.provider = 'mcp'
+                 AND ts.enabled
+                 AND s.enabled
+                 AND b.sync_active_at IS NOT NULL
+                 AND b.sync_active_at > now() - interval '${MCP_SYNC_ACTIVE_WINDOW_MINUTES} minutes'
+                THEN 'syncing'
+                ELSE COALESCE(b.status, 'manual')
+              END AS provider_status,
               b.last_success_at,
               b.last_sync_created,
               b.last_error_at,
@@ -631,7 +639,7 @@ export class SourcesService {
           [tenantId, id, actorUserId ?? null],
         );
       } else {
-        // Exclusive source: physically clear shared documents, tombstones, receipts, cursors, lease, and sync state
+        // Exclusive source: physically clear shared documents, tombstones, receipts, cursors, and sync state
         await client.query(
           `DELETE FROM outbox_events
            WHERE aggregate_id IN (SELECT id FROM documents WHERE source_id = $1 AND owner_tenant_id IS NULL)`,
@@ -649,10 +657,6 @@ export class SourcesService {
           `UPDATE sources
            SET last_document_at = NULL,
                next_poll_at = now(),
-               sync_lease_owner = NULL,
-               sync_lease_started_at = NULL,
-               sync_lease_until = NULL,
-               sync_lease_created = 0,
                updated_at = now()
            WHERE id = $1`,
           [id],
@@ -713,6 +717,7 @@ export class SourcesService {
                    last_sync_created = NULL,
                    last_error_at = NULL,
                    last_error = NULL,
+                   sync_active_at = NULL,
                    provider_config = $2::jsonb,
                    updated_at = now()
                WHERE id = $1`,
@@ -736,6 +741,7 @@ export class SourcesService {
                    last_sync_created = NULL,
                    last_error_at = NULL,
                    last_error = NULL,
+                   sync_active_at = NULL,
                    provider_config = provider_config - 'mp_last_article_at' - 'sync_started_at',
                    updated_at = now()
                WHERE id = $1`,
@@ -749,6 +755,7 @@ export class SourcesService {
                    last_sync_created = NULL,
                    last_error_at = NULL,
                    last_error = NULL,
+                   sync_active_at = NULL,
                    updated_at = now()
                WHERE id = $1`,
               [binding.binding_id],

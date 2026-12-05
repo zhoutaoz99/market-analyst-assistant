@@ -60,7 +60,7 @@ const SCOPE_META: Array<{
 }> = [
   { code: "sources:read", label: "读取来源与查重", desc: "list_sources、get_source、check_known_urls" },
   { code: "sources:profile", label: "写回站点画像", desc: "update_source_profile（首次探查/改版写回）" },
-  { code: "sync:claim", label: "领取租约与回报", desc: "claim_due_sources、renew_lease、complete、report_error" },
+  { code: "sync:claim", label: "同步状态与错误回报", desc: "start_source_sync、complete_source_sync、report_source_error" },
   { code: "documents:write", label: "文章批量入库", desc: "ingest_articles（写入本空间私有文档库）" },
   { code: "documents:read", label: "检索与读正文", desc: "search_documents、get_document（可选只读）" },
 ];
@@ -92,7 +92,7 @@ const SCOPE_LABEL_MAP = new Map<ServiceTokenScope, string>(
 );
 
 const AUTO_APPROVE_TOOLS =
-  "list_sources, get_source, update_source_profile, claim_due_sources, renew_lease, check_known_urls, ingest_articles, complete_source_sync, report_source_error";
+  "list_sources, get_source, update_source_profile, check_known_urls, ingest_articles, start_source_sync, complete_source_sync, report_source_error";
 
 export function ServiceTokensSettingsSection({
   workspaceLabel,

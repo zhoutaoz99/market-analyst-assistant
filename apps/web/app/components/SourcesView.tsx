@@ -1045,26 +1045,22 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                   const isMcp = source.provider === "mcp";
                   const isAutoSync = isMp2Rss || isMcp;
                   const syncingHere = busy.startsWith(`${source.id}:`);
-                  const leaseActive =
-                    isMcp && Boolean(source.sync_lease_until && new Date(source.sync_lease_until).getTime() > now);
-                  const isSyncing = syncingHere || source.provider_status === "syncing" || leaseActive;
+                  const isSyncing = syncingHere || source.provider_status === "syncing";
                   const nextPollAt = source.next_poll_at ? new Date(source.next_poll_at).getTime() : 0;
                   const coolingDown = source.provider_status === "rate_limited" && nextPollAt > now;
                   const meta = !source.enabled
                     ? { label: "已暂停", tone: "neutral" as const }
-                    : leaseActive
-                      ? { label: "采集中", tone: "indigo" as const }
-                      : SOURCE_STATUS_META[source.provider_status] ?? {
-                          label: source.provider_status,
-                          tone: "amber" as const,
-                        };
+                    : SOURCE_STATUS_META[source.provider_status] ?? {
+                        label: source.provider_status,
+                        tone: "amber" as const,
+                      };
                   const avatarColor = source.group_color || (isMcp ? "#4f46e5" : isMp2Rss ? "#0f6e5d" : "#879691");
                   const syncDetail = source.last_error?.trim() ?? "";
                   const isErrorStatus =
                     source.provider_status === "degraded" || source.provider_status === "auth_required";
                   const isWarningStatus = source.provider_status === "rate_limited";
                   const detailBtnTone =
-                    !syncDetail || !source.enabled || leaseActive || source.provider_status === "syncing"
+                    !syncDetail || !source.enabled || source.provider_status === "syncing"
                       ? ""
                       : isErrorStatus
                         ? "danger"
@@ -1664,28 +1660,25 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
         const isDetailMp2Rss = detailSource.provider === "mp2rss";
         const isDetailMcp = detailSource.provider === "mcp";
         const isDetailAutoSync = isDetailMp2Rss || isDetailMcp;
-        const detailLeaseActive =
-          isDetailMcp && Boolean(detailSource.sync_lease_until && new Date(detailSource.sync_lease_until).getTime() > now);
         const detailMeta = !detailSource.enabled
           ? { label: "已暂停", tone: "neutral" as const }
-          : detailLeaseActive
-            ? { label: "采集中", tone: "indigo" as const }
-            : SOURCE_STATUS_META[detailSource.provider_status] ?? {
-                label: detailSource.provider_status,
-                tone: "amber" as const,
-              };
+          : SOURCE_STATUS_META[detailSource.provider_status] ?? {
+              label: detailSource.provider_status,
+              tone: "amber" as const,
+            };
         const detailText = detailSource.last_error?.trim() ?? "";
         const isDetailError =
           detailSource.enabled &&
           (detailSource.provider_status === "degraded" || detailSource.provider_status === "auth_required");
         const isDetailWarn =
           detailSource.enabled &&
-          !detailLeaseActive &&
           detailSource.provider_status !== "syncing" &&
           (detailSource.provider_status === "rate_limited" ||
             (detailSource.provider_status === "active" && Boolean(detailText)));
         const showErrorTime =
-          Boolean(detailSource.last_error_at) && detailSource.provider_status !== "active";
+          Boolean(detailSource.last_error_at) &&
+          detailSource.provider_status !== "active" &&
+          detailSource.provider_status !== "syncing";
 
         return (
           <Modal
@@ -1839,16 +1832,12 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
         const isInfoMcp = infoSource.provider === "mcp" || infoSource.platform === "web_site";
         const isInfoAutoSync = isInfoMp2Rss || isInfoMcp;
         const infoTypeMeta = getSourceTypeMeta(infoSource);
-        const infoLeaseActive =
-          isInfoMcp && Boolean(infoSource.sync_lease_until && new Date(infoSource.sync_lease_until).getTime() > now);
         const infoStatusMeta = !infoSource.enabled
           ? { label: "已暂停", tone: "neutral" as const }
-          : infoLeaseActive
-            ? { label: "采集中", tone: "indigo" as const }
-            : SOURCE_STATUS_META[infoSource.provider_status] ?? {
-                label: infoSource.provider_status,
-                tone: "amber" as const,
-              };
+          : SOURCE_STATUS_META[infoSource.provider_status] ?? {
+              label: infoSource.provider_status,
+              tone: "amber" as const,
+            };
         const profile = infoSource.provider_config ?? null;
         const profileChannels = Array.isArray(profile?.channels) ? profile.channels : [];
         const profileStrategy = Array.isArray(profile?.strategy) ? profile.strategy : [];
@@ -2139,12 +2128,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                       <span className="source-info-val num">{formatDate(infoSource.next_poll_at)}</span>
                     </div>
                   )}
-                  {infoLeaseActive && infoSource.sync_lease_until && (
-                    <div className="source-info-row">
-                      <span className="source-info-key">活跃租约至</span>
-                      <span className="source-info-val num">{formatDate(infoSource.sync_lease_until)}</span>
-                    </div>
-                  )}
                   {infoNote && (
                     <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 2 }}>
                       <span className="source-info-key">最近说明 / 诊断</span>
@@ -2193,8 +2176,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
         const isResetMcp = resetTarget.provider === "mcp";
         const isResetMp2Rss = resetTarget.provider === "mp2rss";
         const isResetBusy = busy === `${resetTarget.id}:reset`;
-        const resetLeaseActive =
-          isResetMcp && Boolean(resetTarget.sync_lease_until && new Date(resetTarget.sync_lease_until).getTime() > now);
         const canResetProfile =
           isResetMcp && (resetTarget.profile_status === "ready" || Boolean(resetTarget.skill));
 
@@ -2239,19 +2220,9 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                 删除其下 <strong className="num">{resetTarget.document_count}</strong> 篇已收录文章，以及历史去重回执与删除墓碑记录；
               </li>
               <li>
-                重置最近同步时间、最新新增条数、同步游标与异常/限流状态
-                {isResetMcp ? "，并释放当前采集租约" : ""}
-                ，恢复为初始待采集状态。
+                重置最近同步时间、最新新增条数、同步游标与异常/限流状态，恢复为初始待采集状态。
               </li>
             </ul>
-
-            {resetLeaseActive && (
-              <div className="inline-alert warn">
-                <span>
-                  该网站来源当前存在活跃采集租约（预计 {formatDate(resetTarget.sync_lease_until)} 到期）。清空将立即释放租约；若数字员工仍在运行，其后续写入将因租约失效被拒绝。
-                </span>
-              </div>
-            )}
 
             {isResetMp2Rss && (
               <p className="source-reset-note">
@@ -2287,9 +2258,6 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
         const totalDocs = selectedSources.reduce((sum, item) => sum + item.document_count, 0);
         const mcpTargets = selectedSources.filter((item) => item.provider === "mcp");
         const mp2rssTargets = selectedSources.filter((item) => item.provider === "mp2rss");
-        const activeLeaseTargets = mcpTargets.filter((item) =>
-          Boolean(item.sync_lease_until && new Date(item.sync_lease_until).getTime() > now),
-        );
         const syncingMp2RssTargets = mp2rssTargets.filter((item) => item.provider_status === "syncing");
 
         return (
@@ -2333,9 +2301,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
                 <strong className="num">{totalDocs}</strong> 篇已收录文章，以及历史去重回执与删除墓碑记录；
               </li>
               <li>
-                重置最近同步时间、最新新增条数、同步游标与异常/限流状态
-                {mcpTargets.length > 0 ? "，并释放活跃采集租约" : ""}
-                ，恢复为初始待采集状态。
+                重置最近同步时间、最新新增条数、同步游标与异常/限流状态，恢复为初始待采集状态。
               </li>
             </ul>
 
@@ -2343,27 +2309,17 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
               {selectedSources.map((item) => {
                 const isItemMcp = item.provider === "mcp";
                 const isItemSyncing = !isItemMcp && item.provider_status === "syncing";
-                const isItemLease = isItemMcp && Boolean(item.sync_lease_until && new Date(item.sync_lease_until).getTime() > now);
                 return (
                   <div key={item.id} className="source-bulk-target-item">
                     <span className="source-bulk-target-name" title={item.name}>{item.name}</span>
                     <span className="source-bulk-target-meta">
                       {isItemSyncing && <span className="badge badge-amber" style={{ padding: "0 6px", fontSize: 11 }}>同步中</span>}
-                      {isItemLease && <span className="badge badge-indigo" style={{ padding: "0 6px", fontSize: 11 }}>采集中</span>}
                       <span className="num">{item.document_count} 篇</span>
                     </span>
                   </div>
                 );
               })}
             </div>
-
-            {activeLeaseTargets.length > 0 && (
-              <div className="inline-alert warn">
-                <span>
-                  其中 <strong className="num">{activeLeaseTargets.length}</strong> 个网站来源存在活跃采集租约，清空将立即释放租约。
-                </span>
-              </div>
-            )}
 
             {syncingMp2RssTargets.length > 0 && (
               <div className="inline-alert warn">

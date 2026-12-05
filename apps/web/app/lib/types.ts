@@ -286,7 +286,6 @@ export interface Source {
   skill_version?: string | null;
   skill_origin?: string | null;
   provider_config?: SourceProviderProfile | null;
-  sync_lease_until?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
   enabled: boolean;

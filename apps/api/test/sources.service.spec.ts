@@ -285,24 +285,26 @@ describe("SourcesService", () => {
     await expect(new SourcesService(db, emptyMp2Rss, mockSettings()).deleteSource(TENANT_A, "missing")).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it("includes last_sync_created when listing tenant sources", async () => {
+  it("includes last_sync_created and projects active MCP sync_active_at window to syncing when listing tenant sources", async () => {
     const db = {
       query: jest.fn().mockResolvedValue({
         rowCount: 1,
-        rows: [{ id: "src_1", name: "食品伙伴网", last_sync_created: 5 }],
+        rows: [{ id: "src_1", name: "食品伙伴网", last_sync_created: 5, provider_status: "syncing" }],
       }),
     } as unknown as PostgresService;
 
     const rows = await new SourcesService(db, emptyMp2Rss, mockSettings()).listSources(TENANT_A);
 
-    expect(db.query).toHaveBeenCalledWith(
-      expect.stringContaining("b.last_sync_created"),
-      [TENANT_A, null],
-    );
-    expect(rows).toEqual([{ id: "src_1", name: "食品伙伴网", last_sync_created: 5 }]);
+    const [sql, params] = (db.query as jest.Mock).mock.calls[0];
+    expect(String(sql)).toContain("b.last_sync_created");
+    expect(String(sql)).toContain("b.sync_active_at > now() - interval '30 minutes'");
+    expect(String(sql)).toContain("THEN 'syncing'");
+    expect(String(sql)).toContain("ELSE COALESCE(b.status, 'manual')");
+    expect(params).toEqual([TENANT_A, null]);
+    expect(rows).toEqual([{ id: "src_1", name: "食品伙伴网", last_sync_created: 5, provider_status: "syncing" }]);
   });
 
-  it("resets an exclusive MCP source's documents, receipts, tombstones, lease, cursor, and optionally its site profile", async () => {
+  it("resets an exclusive MCP source's documents, receipts, tombstones, cursor, and optionally its site profile", async () => {
     const runReset = async (resetProfile: boolean, aliasName: string | null = null) => {
       const clientQuery = jest.fn(async (sql: string, _params?: unknown[]) => {
         if (sql.includes("FOR UPDATE OF ts, s")) {
@@ -374,7 +376,7 @@ describe("SourcesService", () => {
       ["bnd_mcp_1"],
     );
     expect(kept.clientQuery).toHaveBeenCalledWith(
-      expect.stringContaining("sync_lease_owner = NULL"),
+      expect.stringContaining("next_poll_at = now()"),
       ["src_mcp_1"],
     );
     expect(kept.clientQuery).toHaveBeenCalledWith(
@@ -385,6 +387,7 @@ describe("SourcesService", () => {
       String(sql).includes("UPDATE source_provider_bindings"),
     );
     expect(String(keepBindingUpdate?.[0])).toContain("last_sync_created = NULL");
+    expect(String(keepBindingUpdate?.[0])).toContain("sync_active_at = NULL");
     expect(String(keepBindingUpdate?.[0])).not.toContain("provider_config = $2");
 
     // 2. Reset with resetProfile=true (no manual alias -> resets auto-discovered site_name & sources.name to hostname)
@@ -398,6 +401,7 @@ describe("SourcesService", () => {
     const wipeBindingUpdate = wiped.clientQuery.mock.calls.find(([sql]) =>
       String(sql).includes("UPDATE source_provider_bindings"),
     );
+    expect(String(wipeBindingUpdate?.[0])).toContain("sync_active_at = NULL");
     const savedProfile = JSON.parse(String(wipeBindingUpdate?.[1]?.[1]));
     expect(savedProfile).toMatchObject({
       site_url: "https://news.foodmate.net/",
@@ -472,6 +476,10 @@ describe("SourcesService", () => {
     });
     expect(exclusive.clientQuery).toHaveBeenCalledWith(
       expect.stringContaining("provider_config - 'mp_last_article_at' - 'sync_started_at'"),
+      ["bnd_mp_1"],
+    );
+    expect(exclusive.clientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("sync_active_at = NULL"),
       ["bnd_mp_1"],
     );
 

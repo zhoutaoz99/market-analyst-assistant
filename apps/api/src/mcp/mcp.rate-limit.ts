@@ -25,9 +25,6 @@ export class McpRateLimiter {
   }
 
   checkTool(tokenId: string, toolName: string, nowMs = Date.now()): RateLimitCheck {
-    if (toolName === "claim_due_sources") {
-      return this.consume(`tool:${tokenId}:claim_due_sources`, 20, nowMs);
-    }
     if (toolName === "ingest_articles") {
       return this.consume(`tool:${tokenId}:ingest_articles`, 60, nowMs);
     }

@@ -64,95 +64,211 @@ describe("McpService P2 & P3 workflows", () => {
     expect(partial.getTime()).toBe(now + 600_000);
   });
 
-  it("claims due sources using FOR UPDATE OF s SKIP LOCKED and populates lease metadata", async () => {
-    const clientQuery = jest.fn().mockResolvedValue({
-      rowCount: 1,
-      rows: [{
-        lease_id: "lease_abc",
-        source_id: "src_1",
-        name: "食品伙伴网",
-        platform: "web_site",
-        lease_expires_at: new Date("2026-12-02T10:15:00Z"),
-        last_success_at: null,
-        provider_config: { site_url: "https://news.foodmate.net/", profile_status: "pending", profile_version: 1 },
-        last_seen_published_at: null,
-        last_successful_poll_at: null,
-        consecutive_failures: 0,
-      }],
-    });
+  it("lists due sources with due_only=true as pure read-only without lease fields or sync_active_at writes", async () => {
     const db = {
-      transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
-        cb({ query: clientQuery })),
+      query: jest.fn(async () => ({
+        rowCount: 1,
+        rows: [{
+          source_id: "src_1",
+          name: "食品伙伴网",
+          platform: "web_site",
+          group_id: null,
+          enabled: true,
+          poll_interval_sec: 1800,
+          next_poll_at: new Date("2026-12-02T10:00:00Z"),
+          last_document_at: null,
+          binding_status: "active",
+          last_success_at: null,
+          provider: "mcp",
+          provider_source_id: "web:tnt_alpha:news.foodmate.net",
+          provider_config: { site_url: "https://news.foodmate.net/", profile_status: "pending", profile_version: 1 },
+          last_seen_published_at: null,
+          last_successful_poll_at: null,
+          consecutive_failures: 0,
+        }],
+      })),
     } as unknown as PostgresService;
     const { service, mcpAudit } = makeDeps(db);
 
-    const res = await service.callTool("claim_due_sources", { limit: 5, lease_seconds: 900 }, AUTH);
+    const res = await service.callTool("list_sources", { due_only: true, limit: 5 }, AUTH);
     expect(res.isError).toBe(false);
-    expect(clientQuery.mock.calls[0][0]).toContain("FOR UPDATE OF s SKIP LOCKED");
-    expect(clientQuery.mock.calls[0][0]).toContain("sync_lease_started_at = now()");
-    expect(clientQuery.mock.calls[0][0]).toContain("sync_lease_created = 0");
+    expect(db.query).toHaveBeenCalledTimes(1);
+    expect(db.query).toHaveBeenCalledWith(
+      expect.stringContaining("s.next_poll_at <= now()"),
+      ["tnt_alpha", 6, 0],
+    );
+    expect(
+      (db.query as jest.Mock).mock.calls.some(([sql]) => String(sql).includes("sync_active_at")),
+    ).toBe(false);
     expect(res.structuredContent).toMatchObject({
-      leases: [{
-        lease_id: "lease_abc",
+      sources: [{
         source_id: "src_1",
         first_sync: true,
         profile_status: "pending",
+        provider_config: {
+          site_url: "https://news.foodmate.net/",
+          profile_status: "pending",
+          profile_version: 1,
+        },
+        cursor: {
+          last_seen_published_at: null,
+          last_successful_poll_at: null,
+          consecutive_failures: 0,
+        },
       }],
     });
+    const firstSource = (res.structuredContent as { sources: Array<Record<string, unknown>> }).sources[0];
+    expect(firstSource).not.toHaveProperty("lease");
     expect(mcpAudit.recordAsync).toHaveBeenCalledWith(expect.objectContaining({
-      toolName: "claim_due_sources",
+      toolName: "list_sources",
       status: "success",
-      detail: { claimed: 1, source_ids: ["src_1"] },
+      detail: { count: 1, source_ids: ["src_1"] },
     }));
+
+    // Inventory list_sources (without due_only) is also pure read-only
+    (db.query as jest.Mock).mockClear();
+    const invRes = await service.callTool("list_sources", { enabled: true, limit: 20 }, AUTH);
+    expect(invRes.isError).toBe(false);
+    expect(db.query).toHaveBeenCalledTimes(1);
+    expect(
+      (db.query as jest.Mock).mock.calls.some(([sql]) => String(sql).includes("sync_active_at")),
+    ).toBe(false);
   });
 
-  it("enforces LEASE_TOTAL_EXCEEDED (60 min) and LEASE_EXPIRED on renew_lease", async () => {
-    const startedOver50mAgo = new Date(Date.now() - 55 * 60_000);
-    const activeUntil = new Date(Date.now() + 5 * 60_000);
-    const expiredUntil = new Date(Date.now() - 60_000);
+  it("explicitly starts batch MCP sync via start_source_sync preserving input order, classifying NOT_LINKED/DISABLED/NOT_MCP, and enforcing sync:claim scope", async () => {
+    const db = {
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes("FROM tenant_sources ts")) {
+          return {
+            rowCount: 5,
+            rows: [
+              { source_id: "src_a", source_enabled: true, binding_id: "bnd_a", provider: "mcp", binding_enabled: true },
+              { source_id: "src_b", source_enabled: true, binding_id: "bnd_b", provider: "mcp", binding_enabled: true },
+              { source_id: "src_disabled_src", source_enabled: false, binding_id: "bnd_ds", provider: "mcp", binding_enabled: true },
+              { source_id: "src_disabled_bnd", source_enabled: true, binding_id: "bnd_db", provider: "mcp", binding_enabled: false },
+              { source_id: "src_mp", source_enabled: true, binding_id: "bnd_mp", provider: "mp2rss", binding_enabled: true },
+            ],
+          };
+        }
+        if (sql.includes("UPDATE source_provider_bindings")) {
+          // Intentionally return reversed order from SQL RETURNING to verify input-order preservation
+          return {
+            rowCount: 2,
+            rows: [{ source_id: "src_b" }, { source_id: "src_a" }],
+          };
+        }
+        return { rowCount: 0, rows: [] };
+      }),
+    } as unknown as PostgresService;
+    const { service, mcpAudit } = makeDeps(db);
 
-    const makeDb = (startedAt: Date, until: Date) => ({
-      transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
-        cb({
-          query: jest.fn().mockResolvedValue({
-            rowCount: 1,
-            rows: [{
-              source_id: "src_1",
-              source_name: "食品伙伴网",
-              platform: "web_site",
-              source_enabled: true,
-              tenant_enabled: true,
-              poll_interval_sec: 1800,
-              sync_lease_owner: "lease_1",
-              sync_lease_started_at: startedAt,
-              sync_lease_until: until,
-              binding_id: "bnd_1",
-              provider: "mcp",
-              provider_source_id: "web:tnt_alpha:news.foodmate.net",
-              binding_status: "active",
-              provider_config: {},
-            }],
-          }),
-        })),
-    }) as unknown as PostgresService;
-
-    // Exceeds 60 min total
-    const overRes = await makeDeps(makeDb(startedOver50mAgo, activeUntil)).service.callTool(
-      "renew_lease",
-      { source_id: "src_1", lease_id: "lease_1", extend_seconds: 600 },
+    const res = await service.callTool(
+      "start_source_sync",
+      {
+        source_ids: [
+          "src_a",
+          "src_missing",
+          "src_b",
+          "src_a",
+          "src_disabled_src",
+          "src_disabled_bnd",
+          "src_mp",
+        ],
+      },
       AUTH,
     );
-    expect(overRes.isError).toBe(true);
-    expect(JSON.parse(overRes.content[0].text)).toMatchObject({ error_code: "LEASE_TOTAL_EXCEEDED" });
+    expect(res.isError).toBe(false);
+    expect(res.structuredContent).toEqual({
+      started: ["src_a", "src_b"],
+      skipped: [
+        { source_id: "src_missing", reason: "NOT_LINKED" },
+        { source_id: "src_disabled_src", reason: "DISABLED" },
+        { source_id: "src_disabled_bnd", reason: "DISABLED" },
+        { source_id: "src_mp", reason: "NOT_MCP" },
+      ],
+    });
+    const updateCall = (db.query as jest.Mock).mock.calls.find(([sql]) =>
+      String(sql).includes("UPDATE source_provider_bindings"),
+    );
+    expect(updateCall).toBeDefined();
+    expect(String(updateCall?.[0])).toContain("SET sync_active_at = now()");
+    expect(String(updateCall?.[0])).not.toContain("next_poll_at");
+    expect(String(updateCall?.[0])).not.toContain("status =");
+    expect(updateCall?.[1]).toEqual([["bnd_a", "bnd_b"]]);
+    expect(mcpAudit.recordAsync).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: "start_source_sync",
+      status: "success",
+      detail: {
+        started: ["src_a", "src_b"],
+        skipped: [
+          { source_id: "src_missing", reason: "NOT_LINKED" },
+          { source_id: "src_disabled_src", reason: "DISABLED" },
+          { source_id: "src_disabled_bnd", reason: "DISABLED" },
+          { source_id: "src_mp", reason: "NOT_MCP" },
+        ],
+      },
+    }));
 
-    // Expired lease
-    const expRes = await makeDeps(makeDb(startedOver50mAgo, expiredUntil)).service.callTool(
-      "renew_lease",
-      { source_id: "src_1", lease_id: "lease_1", extend_seconds: 300 },
+    // All-invalid input returns structured started: [] + skipped without running UPDATE
+    const emptyDb = {
+      query: jest.fn(async () => ({ rowCount: 0, rows: [] })),
+    } as unknown as PostgresService;
+    const allSkippedRes = await makeDeps(emptyDb).service.callTool(
+      "start_source_sync",
+      { source_ids: ["src_unknown"] },
       AUTH,
     );
-    expect(expRes.isError).toBe(true);
-    expect(JSON.parse(expRes.content[0].text)).toMatchObject({ error_code: "LEASE_EXPIRED" });
+    expect(allSkippedRes.isError).toBe(false);
+    expect(allSkippedRes.structuredContent).toEqual({
+      started: [],
+      skipped: [{ source_id: "src_unknown", reason: "NOT_LINKED" }],
+    });
+    expect(emptyDb.query).toHaveBeenCalledTimes(1);
+
+    // DB failure surfaces retryable INTERNAL error
+    const errDb = {
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes("UPDATE source_provider_bindings")) {
+          throw new Error("db connection lost");
+        }
+        return {
+          rowCount: 1,
+          rows: [{ source_id: "src_a", source_enabled: true, binding_id: "bnd_a", provider: "mcp", binding_enabled: true }],
+        };
+      }),
+    } as unknown as PostgresService;
+    const failRes = await makeDeps(errDb).service.callTool(
+      "start_source_sync",
+      { source_ids: ["src_a"] },
+      AUTH,
+    );
+    expect(failRes.isError).toBe(true);
+    expect(JSON.parse(failRes.content[0].text)).toMatchObject({
+      error_code: "INTERNAL",
+      retryable: true,
+    });
+
+    // Requires sync:claim scope
+    const deniedRes = await makeDeps(db).service.callTool(
+      "start_source_sync",
+      { source_ids: ["src_a"] },
+      { ...AUTH, scopes: ["sources:read"] },
+    );
+    expect(deniedRes.isError).toBe(true);
+    expect(JSON.parse(deniedRes.content[0].text)).toMatchObject({
+      error_code: "AUTH_SCOPE_DENIED",
+    });
+  });
+
+  it("removes legacy claim_due_sources and renew_lease tools", async () => {
+    const { service } = makeDeps({} as unknown as PostgresService);
+    const claimRes = await service.callTool("claim_due_sources", { limit: 5 }, AUTH);
+    expect(claimRes.isError).toBe(true);
+    expect(JSON.parse(claimRes.content[0].text)).toMatchObject({ error_code: "INVALID_ARGUMENT" });
+
+    const renewRes = await service.callTool("renew_lease", { source_id: "src_1" }, AUTH);
+    expect(renewRes.isError).toBe(true);
+    expect(JSON.parse(renewRes.content[0].text)).toMatchObject({ error_code: "INVALID_ARGUMENT" });
   });
 
   it("filters candidate URLs via check_known_urls across tenant documents, receipts, and tombstones", async () => {
@@ -198,6 +314,46 @@ describe("McpService P2 & P3 workflows", () => {
       tombstoned_urls: ["https://news.foodmate.net/2026/12/2.html"],
       stats: { total: 3, new: 1, existing: 1, tombstoned: 1 },
     });
+    expect(
+      (db.query as jest.Mock).mock.calls.some(([sql]) => String(sql).includes("sync_active_at")),
+    ).toBe(false);
+  });
+
+  it("does not mark sync_active_at on read-only get_source diagnostics", async () => {
+    const db = {
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes("SELECT id FROM sources")) return { rowCount: 1, rows: [{ id: "src_1" }] };
+        return {
+          rowCount: 1,
+          rows: [{
+            source_id: "src_1",
+            name: "食品伙伴网",
+            platform: "web_site",
+            enabled: true,
+            poll_interval_sec: 1800,
+            next_poll_at: new Date("2026-12-02T10:00:00Z"),
+            provider: "mcp",
+            provider_source_id: "web:tnt_alpha:news.foodmate.net",
+            binding_status: "active",
+            last_success_at: null,
+            last_error: null,
+            last_error_at: null,
+            provider_config: { site_url: "https://news.foodmate.net/" },
+            last_seen_published_at: null,
+            last_successful_poll_at: null,
+            consecutive_failures: 0,
+            document_count: 0,
+            last_7d_document_count: 0,
+          }],
+        };
+      }),
+    } as unknown as PostgresService;
+
+    const res = await makeDeps(db).service.callTool("get_source", { source_id: "src_1" }, AUTH);
+    expect(res.isError).toBe(false);
+    expect(
+      (db.query as jest.Mock).mock.calls.some(([sql]) => String(sql).includes("sync_active_at")),
+    ).toBe(false);
   });
 
   it("enforces version lock, PSL registrable domain checks, and manual skill protection in update_source_profile", async () => {
@@ -213,9 +369,6 @@ describe("McpService P2 & P3 workflows", () => {
               source_enabled: true,
               tenant_enabled: true,
               poll_interval_sec: 1800,
-              sync_lease_owner: "lease_1",
-              sync_lease_started_at: new Date(),
-              sync_lease_until: new Date(Date.now() + 600_000),
               binding_id: "bnd_1",
               provider: "mcp",
               provider_source_id: "web:tnt_alpha:scjgj.beijing.gov.cn",
@@ -240,7 +393,7 @@ describe("McpService P2 & P3 workflows", () => {
       makeProfileDb({ site_url: "https://scjgj.beijing.gov.cn/", profile_version: 2 }).db,
     ).service.callTool(
       "update_source_profile",
-      { source_id: "src_1", lease_id: "lease_1", expected_version: 1, profile: { skill: "beijing" } },
+      { source_id: "src_1", expected_version: 1, profile: { skill: "beijing" } },
       AUTH,
     );
     expect(conflict.isError).toBe(true);
@@ -254,7 +407,7 @@ describe("McpService P2 & P3 workflows", () => {
       makeProfileDb({ site_url: "https://scjgj.beijing.gov.cn/", profile_version: 1 }).db,
     ).service.callTool(
       "update_source_profile",
-      { source_id: "src_1", lease_id: "lease_1", expected_version: 1, profile: { allowed_hosts: ["gov.cn"] } },
+      { source_id: "src_1", expected_version: 1, profile: { allowed_hosts: ["gov.cn"] } },
       AUTH,
     );
     expect(suffixRes.isError).toBe(true);
@@ -270,7 +423,7 @@ describe("McpService P2 & P3 workflows", () => {
       }).db,
     ).service.callTool(
       "update_source_profile",
-      { source_id: "src_1", lease_id: "lease_1", expected_version: 1, profile: { skill: "auto-override", skill_origin: "auto" } },
+      { source_id: "src_1", expected_version: 1, profile: { skill: "auto-override", skill_origin: "auto" } },
       AUTH,
     );
     expect(manualRes.isError).toBe(true);
@@ -287,7 +440,6 @@ describe("McpService P2 & P3 workflows", () => {
       "update_source_profile",
       {
         source_id: "src_1",
-        lease_id: "lease_1",
         expected_version: 1,
         profile: {
           site_url: "https://evil.example.com/",
@@ -308,6 +460,7 @@ describe("McpService P2 & P3 workflows", () => {
       profile_status: "ready",
     });
     const updateCall = clientQuery.mock.calls.find(([sql]) => String(sql).includes("UPDATE source_provider_bindings"));
+    expect(String(updateCall?.[0])).not.toContain("sync_active_at");
     const savedCfg = JSON.parse(String(updateCall?.[1]?.[1]));
     expect(savedCfg.site_url).toBe("https://news.foodmate.net/");
     expect(savedCfg.site_name).toBe("食品伙伴网");
@@ -331,7 +484,6 @@ describe("McpService P2 & P3 workflows", () => {
       "update_source_profile",
       {
         source_id: "src_1",
-        lease_id: "lease_1",
         expected_version: 2,
         profile: { site_name: null },
       },
@@ -370,9 +522,6 @@ describe("McpService P2 & P3 workflows", () => {
           source_enabled: true,
           tenant_enabled: true,
           poll_interval_sec: 1800,
-          sync_lease_owner: "lease_1",
-          sync_lease_started_at: new Date(),
-          sync_lease_until: new Date(Date.now() + 600_000),
           binding_id: "bnd_1",
           provider: "mcp",
           provider_source_id: "web:tnt_alpha:news.foodmate.net",
@@ -392,7 +541,6 @@ describe("McpService P2 & P3 workflows", () => {
       "ingest_articles",
       {
         source_id: "src_1",
-        lease_id: "lease_1",
         articles: [
           {
             external_id: "758445",
@@ -444,13 +592,12 @@ describe("McpService P2 & P3 workflows", () => {
     expect(String(insertedDocs[0][9])).toContain("正文段落"); // auto-generated content_markdown
 
     expect(summaries.generateAndStoreMany).toHaveBeenCalledTimes(1);
-    expect(db.query).toHaveBeenCalledWith(
-      expect.stringContaining("sync_lease_created = COALESCE(sync_lease_created, 0) + $2"),
-      ["src_1", 1, "lease_1"],
-    );
+    expect(
+      (db.query as jest.Mock).mock.calls.some(([sql]) => String(sql).includes("sync_active_at")),
+    ).toBe(false);
   });
 
-  it("persists accumulated sync_lease_created into last_sync_created on complete_source_sync and resets on report_source_error", async () => {
+  it("persists last_sync_created from documents or stats on complete_source_sync and updates backoff on report_source_error without leases", async () => {
     const completeClientQuery = jest.fn(async (sql: string) => {
       if (sql.includes("FOR UPDATE OF s")) {
         return {
@@ -462,17 +609,17 @@ describe("McpService P2 & P3 workflows", () => {
             source_enabled: true,
             tenant_enabled: true,
             poll_interval_sec: 1800,
-            sync_lease_owner: "lease_1",
-            sync_lease_started_at: new Date(),
-            sync_lease_until: new Date(Date.now() + 600_000),
-            sync_lease_created: 7,
             binding_id: "bnd_1",
             provider: "mcp",
             provider_source_id: "web:tnt_alpha:news.foodmate.net",
             binding_status: "active",
+            last_success_at: new Date("2026-12-02T09:00:00Z"),
             provider_config: {},
           }],
         };
+      }
+      if (sql.includes("SELECT count(*)::int AS cnt")) {
+        return { rowCount: 1, rows: [{ cnt: 7 }] };
       }
       return { rowCount: 1, rows: [] };
     });
@@ -483,16 +630,17 @@ describe("McpService P2 & P3 workflows", () => {
 
     const completeRes = await makeDeps(completeDb).service.callTool(
       "complete_source_sync",
-      { source_id: "src_1", lease_id: "lease_1", status: "success" },
+      { source_id: "src_1", status: "success" },
       AUTH,
     );
     expect(completeRes.isError).toBe(false);
-    expect(completeClientQuery).toHaveBeenCalledWith(
-      expect.stringContaining("sync_lease_created = 0"),
-      expect.arrayContaining(["src_1"]),
-    );
+    expect(completeRes.structuredContent).not.toHaveProperty("lease_released");
     expect(completeClientQuery).toHaveBeenCalledWith(
       expect.stringContaining("last_sync_created = $3"),
+      ["bnd_1", null, 7],
+    );
+    expect(completeClientQuery).toHaveBeenCalledWith(
+      expect.stringContaining("sync_active_at = NULL"),
       ["bnd_1", null, 7],
     );
 
@@ -507,10 +655,6 @@ describe("McpService P2 & P3 workflows", () => {
             source_enabled: true,
             tenant_enabled: true,
             poll_interval_sec: 1800,
-            sync_lease_owner: "lease_2",
-            sync_lease_started_at: new Date(),
-            sync_lease_until: new Date(Date.now() + 600_000),
-            sync_lease_created: 3,
             binding_id: "bnd_1",
             provider: "mcp",
             provider_source_id: "web:tnt_alpha:news.foodmate.net",
@@ -531,13 +675,13 @@ describe("McpService P2 & P3 workflows", () => {
 
     const errRes = await makeDeps(errDb).service.callTool(
       "report_source_error",
-      { source_id: "src_1", lease_id: "lease_2", kind: "transient", message: "timeout" },
+      { source_id: "src_1", kind: "transient", message: "timeout" },
       AUTH,
     );
     expect(errRes.isError).toBe(false);
     expect(errClientQuery).toHaveBeenCalledWith(
-      expect.stringContaining("sync_lease_created = 0"),
-      expect.arrayContaining(["src_1"]),
+      expect.stringContaining("sync_active_at = NULL"),
+      ["bnd_1", "degraded", "timeout"],
     );
     const errBindingUpdate = errClientQuery.mock.calls.find(([sql]) =>
       String(sql).includes("UPDATE source_provider_bindings"),
@@ -608,10 +752,11 @@ describe("McpService P2 & P3 workflows", () => {
     expect(syncResult).toMatchObject({ sourceId: "src_mcp_1", status: "queued_for_mcp" });
   });
 
-  it("exposes structured JSON Schema for update_source_profile, records INVALID_ARGUMENT audit message, and returns lease metadata on LEASE_MISMATCH", async () => {
+  it("exposes structured JSON Schema for update_source_profile without lease_id and records INVALID_ARGUMENT audit message", async () => {
     // 1. Structured JSON Schema inspection
     const spec = MCP_TOOL_BY_NAME.get("update_source_profile");
     const props = (spec?.jsonSchema.properties as Record<string, Record<string, unknown>>) ?? {};
+    expect(props).not.toHaveProperty("lease_id");
     const profileProps = (props.profile?.properties as Record<string, Record<string, unknown>>) ?? {};
     expect(Object.keys(profileProps)).toEqual(expect.arrayContaining([
       "skill",
@@ -634,7 +779,6 @@ describe("McpService P2 & P3 workflows", () => {
       "update_source_profile",
       {
         source_id: "src_1",
-        lease_id: "lease_1",
         expected_version: 1,
         profile: { strategy: ["web_fetch"] },
       },
@@ -648,60 +792,5 @@ describe("McpService P2 & P3 workflows", () => {
       errorCode: "INVALID_ARGUMENT",
       detail: { message: expect.stringContaining("profile.strategy") },
     }));
-
-    // 3. LEASE_MISMATCH returns lease_expires_at & retry_after_sec when held by another active lease
-    const futureUntil = new Date(Date.now() + 240_000);
-    const makeMismatchDb = (owner: string | null, until: Date | null) => ({
-      transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
-        cb({
-          query: jest.fn().mockResolvedValue({
-            rowCount: 1,
-            rows: [{
-              source_id: "src_1",
-              source_name: "测试站点",
-              platform: "web_site",
-              source_enabled: true,
-              tenant_enabled: true,
-              poll_interval_sec: 1800,
-              sync_lease_owner: owner,
-              sync_lease_started_at: new Date(),
-              sync_lease_until: until,
-              binding_id: "bnd_1",
-              provider: "mcp",
-              provider_source_id: "web:tnt_alpha:example.com",
-              binding_status: "active",
-              provider_config: {},
-            }],
-          }),
-        })),
-    }) as unknown as PostgresService;
-
-    const activeMismatch = await makeDeps(makeMismatchDb("lease_other", futureUntil)).service.callTool(
-      "renew_lease",
-      { source_id: "src_1", lease_id: "lease_stale", extend_seconds: 300 },
-      AUTH,
-    );
-    expect(activeMismatch.isError).toBe(true);
-    const activePayload = JSON.parse(activeMismatch.content[0].text);
-    expect(activePayload).toMatchObject({
-      error_code: "LEASE_MISMATCH",
-      details: {
-        source_id: "src_1",
-        lease_active: true,
-        lease_expires_at: futureUntil.toISOString(),
-      },
-    });
-    expect(activePayload.details.retry_after_sec).toBeGreaterThan(0);
-
-    const idleMismatch = await makeDeps(makeMismatchDb(null, null)).service.callTool(
-      "renew_lease",
-      { source_id: "src_1", lease_id: "lease_stale", extend_seconds: 300 },
-      AUTH,
-    );
-    expect(idleMismatch.isError).toBe(true);
-    expect(JSON.parse(idleMismatch.content[0].text)).toMatchObject({
-      error_code: "LEASE_MISMATCH",
-      details: { source_id: "src_1", lease_active: false },
-    });
   });
 });

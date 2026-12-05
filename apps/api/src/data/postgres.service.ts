@@ -588,6 +588,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         ON service_tokens(tenant_id) WHERE revoked_at IS NULL;
 
       ALTER TABLE source_provider_bindings ADD COLUMN IF NOT EXISTS last_sync_created INTEGER;
+      ALTER TABLE source_provider_bindings ADD COLUMN IF NOT EXISTS sync_active_at TIMESTAMPTZ;
       ALTER TABLE sources ADD COLUMN IF NOT EXISTS sync_lease_owner TEXT;
       ALTER TABLE sources ADD COLUMN IF NOT EXISTS sync_lease_started_at TIMESTAMPTZ;
       ALTER TABLE sources ADD COLUMN IF NOT EXISTS sync_lease_until TIMESTAMPTZ;
