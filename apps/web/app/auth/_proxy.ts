@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 
 export async function proxyOidcRoute(request: NextRequest, backendPath: string): Promise<Response> {
-  const apiBase = (process.env.API_INTERNAL_URL ?? "http://localhost:3001").replace(/\/+$/, "");
+  const apiBase = (process.env.API_INTERNAL_URL ?? "http://localhost:3031").replace(/\/+$/, "");
   const targetUrl = `${apiBase}${backendPath}${request.nextUrl.search}`;
 
   const forwardHeaders = new Headers();

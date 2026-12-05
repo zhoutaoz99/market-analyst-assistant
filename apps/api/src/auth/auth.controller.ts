@@ -374,7 +374,7 @@ function assertCsrfSafe(req: RequestWithAuth) {
   }
   const origin = firstHeaderValue(req.headers.origin).trim();
   if (origin) {
-    const allowedOrigins = (process.env.CORS_ORIGIN ?? "http://localhost:3000")
+    const allowedOrigins = (process.env.CORS_ORIGIN ?? "http://localhost:3030")
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean);

@@ -122,11 +122,11 @@ generate_production_env() {
       "POSTGRES_PASSWORD=$database_password" \
       "DATABASE_URL=postgresql://postgres:$database_password@127.0.0.1:5432/market_intelligence" \
       '' \
-      'API_PORT=3001' \
-      'API_HOST=127.0.0.1' \
-      'WEB_PORT=3000' \
-      "CORS_ORIGIN=http://$DEPLOY_HOST:3000" \
-      'API_INTERNAL_URL=http://127.0.0.1:3001' \
+      'API_PORT=3031' \
+      'API_HOST=0.0.0.0' \
+      'WEB_PORT=3030' \
+      "CORS_ORIGIN=http://$DEPLOY_HOST:3030" \
+      'API_INTERNAL_URL=http://127.0.0.1:3031' \
       '' \
       "SETTINGS_ENCRYPTION_KEY=$encryption_key" \
       '' \
@@ -381,7 +381,7 @@ systemctl restart "$service_name.service"
 
 healthy=false
 for ((attempt = 1; attempt <= 45; attempt++)); do
-  if node -e "fetch('http://127.0.0.1:3001/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"; then
+  if node -e "fetch('http://127.0.0.1:3031/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"; then
     healthy=true
     break
   fi
@@ -420,5 +420,5 @@ echo "Release is healthy: $release_id"
 REMOTE_DEPLOY
 
 echo
-echo "Deployment complete: http://$DEPLOY_HOST:3000"
+echo "Deployment complete: http://$DEPLOY_HOST:3030"
 echo "Release: $release_id"

@@ -33,7 +33,7 @@ describe("web-domain PSL helpers & SourcesService.createWebSource", () => {
     expect(validatePublicWebUrl("http://user:pass@news.foodmate.net/")).toBeNull();
     expect(validatePublicWebUrl("https://news.foodmate.net:8443/")).toBeNull();
     expect(validatePublicWebUrl("file:///etc/passwd")).toBeNull();
-    expect(validatePublicWebUrl("http://127.0.0.1:3001/v1/mcp")).toBeNull();
+    expect(validatePublicWebUrl("http://127.0.0.1:3031/v1/mcp")).toBeNull();
   });
 
   it("enforces same registrable domain for sibling hosts and whitelist checks", () => {

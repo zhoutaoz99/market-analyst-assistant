@@ -26,10 +26,10 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
-      API_PORT: 3001
+      API_PORT: 3031
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-market_intelligence}
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?Set SETTINGS_ENCRYPTION_KEY in .env}
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3030}
       SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
       REPORT_SCHEDULER_ENABLED: ${REPORT_SCHEDULER_ENABLED:-true}
       AGENT_RUN_TIMEOUT_MS: ${AGENT_RUN_TIMEOUT_MS:-3600000}
@@ -62,7 +62,7 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "127.0.0.1:3001:3001"
+      - "3031:3031"
     networks: [private]
 
   web:
@@ -70,13 +70,13 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
       args:
-        API_INTERNAL_URL: http://api:3001
+        API_INTERNAL_URL: http://api:3031
     restart: unless-stopped
     environment:
-      API_INTERNAL_URL: http://api:3001
+      API_INTERNAL_URL: http://api:3031
     depends_on: [api]
     ports:
-      - "3000:3000"
+      - "3030:3030"
     networks: [private]
 
 volumes:

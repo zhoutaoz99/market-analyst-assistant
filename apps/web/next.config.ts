@@ -7,7 +7,7 @@ const nextConfig: NextConfig = {
   turbopack: { root: path.join(process.cwd(), "../..") },
   experimental: { proxyTimeout: 3_600_000 },
   async rewrites() {
-    const api = process.env.API_INTERNAL_URL ?? "http://localhost:3001";
+    const api = process.env.API_INTERNAL_URL ?? "http://localhost:3031";
     return [
       { source: "/backend/:path*", destination: `${api}/:path*` },
     ];

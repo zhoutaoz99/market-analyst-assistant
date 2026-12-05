@@ -9,7 +9,7 @@ async function bootstrap() {
   app.useBodyParser("json", { limit: "8mb" });
   app.useBodyParser("urlencoded", { limit: "8mb", extended: true });
   app.enableCors({
-    origin: (process.env.CORS_ORIGIN ?? "http://localhost:3000").split(","),
+    origin: (process.env.CORS_ORIGIN ?? "http://localhost:3030").split(","),
     credentials: true,
   });
   app.useGlobalPipes(
@@ -17,7 +17,7 @@ async function bootstrap() {
   );
   app.setGlobalPrefix("v1", { exclude: ["health"] });
   const server = await app.listen(
-    Number(process.env.API_PORT ?? 3001),
+    Number(process.env.API_PORT ?? 3031),
     process.env.API_HOST ?? "0.0.0.0",
   );
   const runTimeoutMs = Math.max(Number(process.env.AGENT_RUN_TIMEOUT_MS ?? 3_600_000), 300_000);

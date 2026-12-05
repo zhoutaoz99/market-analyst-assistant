@@ -38,7 +38,7 @@ docker compose up -d postgres
 npm run dev
 ```
 
-默认访问地址：Web `http://localhost:3000`，API `http://localhost:3001`，PostgreSQL `127.0.0.1:5432`。
+默认访问地址：Web `http://localhost:3030`，API `http://localhost:3031`，PostgreSQL `127.0.0.1:5432`。
 
 ### 常用命令
 

@@ -96,9 +96,9 @@ load_env() {
   source "$ENV_FILE"
   set +a
 
-  API_PORT="${API_PORT:-3001}"
+  API_PORT="${API_PORT:-3031}"
   API_HOST="${API_HOST:-0.0.0.0}"
-  WEB_PORT="${WEB_PORT:-3000}"
+  WEB_PORT="${WEB_PORT:-3030}"
   API_INTERNAL_URL="${API_INTERNAL_URL:-http://127.0.0.1:$API_PORT}"
 
   # 生产模式强制 NODE_ENV=production；开发模式用 .env 里的 development。

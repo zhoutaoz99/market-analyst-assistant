@@ -150,8 +150,8 @@ export function ServiceTokensSettingsSection({
   );
 
   const mcpEndpointHint = useMemo(() => {
-    if (!siteOrigin || siteOrigin.includes("localhost:3000") || siteOrigin.includes("127.0.0.1:3000")) {
-      return "http://127.0.0.1:3001/v1/mcp";
+    if (!siteOrigin || siteOrigin.includes("localhost:3030") || siteOrigin.includes("127.0.0.1:3030")) {
+      return "http://127.0.0.1:3031/v1/mcp";
     }
     return `${siteOrigin.replace(/\/$/, "")}/backend/v1/mcp`;
   }, [siteOrigin]);

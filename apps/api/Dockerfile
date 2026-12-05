@@ -15,5 +15,5 @@ ENV NODE_ENV=production
 COPY --from=build /workspace/node_modules ./node_modules
 COPY --from=build /workspace/apps/api/dist ./dist
 COPY --from=build /workspace/apps/api/package.json ./package.json
-EXPOSE 3001
+EXPOSE 3031
 CMD ["node", "dist/main.js"]
