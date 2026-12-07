@@ -488,6 +488,26 @@ describe("OidcService (wec-work OIDC Authorization Code + PKCE S256)", () => {
           const match = [...users.values()].find((u) => u.username === params[0]);
           return match ? { rowCount: 1, rows: [match] } : { rowCount: 0, rows: [] };
         }
+        if (sql.includes("SELECT * FROM users WHERE oidc_sub = $1 AND username <> $2")) {
+          const match = [...users.values()].find(
+            (u) => u.oidc_sub === params[0] && u.username !== params[1],
+          );
+          return match ? { rowCount: 1, rows: [match] } : { rowCount: 0, rows: [] };
+        }
+        if (sql.includes("SELECT id FROM users WHERE username = $1")) {
+          const match = [...users.values()].find((u) => u.username === params[0]);
+          return match ? { rowCount: 1, rows: [{ id: match.id }] } : { rowCount: 0, rows: [] };
+        }
+        if (sql.includes("UPDATE users") && !sql.includes("employee_no = NULL")) {
+          const row = users.get(String(params[0]))!;
+          row.display_name = params[1] ?? row.display_name;
+          row.email = params[2] ?? row.email;
+          row.department = params[3] ?? row.department;
+          row.department_id = params[4] ?? row.department_id;
+          row.leader = params[5] ?? row.leader;
+          row.oidc_sub = params[6];
+          return { rowCount: 1, rows: [row] };
+        }
         if (sql.includes("UPDATE users") && sql.includes("employee_no = NULL")) {
           const row = users.get(String(params[0]))!;
           row.display_name = params[1] ?? row.display_name;
@@ -645,5 +665,89 @@ describe("OidcService (wec-work OIDC Authorization Code + PKCE S256)", () => {
     expect(r3.user.displayName).toBe("系统管理员");
     expect(r3.user.role).toBe("admin");
     expect(r3.user.isPlatformAdmin).toBe(true);
+
+    // Case 4: Other local wec-work admin (account_type="local_admin", no employee_no) bypasses requireEmployeeNo,
+    // maps independently by oidc_sub without taking over built-in 'admin', and reuses the same user on re-login.
+    const s4a = await service.startAuthorization("/dashboard", { ipAddress: null, userAgent: null });
+    const u4a = new URL(s4a.authorizeUrl);
+    issuedIdToken = await new SignJWT({
+      sub: "u:5",
+      nonce: u4a.searchParams.get("nonce")!,
+      account_type: "local_admin",
+      name: "运维管理员",
+      preferred_username: "ops_admin",
+      amr: ["pwd"],
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "k-admin" })
+      .setIssuer(ISSUER)
+      .setAudience(CLIENT_ID)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(key.privateKey);
+    const r4a = await service.handleCallback({
+      code: "c-local-admin-1",
+      state: u4a.searchParams.get("state")!,
+      browserNonce: s4a.browserNonce,
+      meta: { ipAddress: null, userAgent: null },
+    });
+    expect(users.size).toBe(2);
+    expect(r4a.user.username).not.toBe("admin");
+    expect(r4a.user.employeeNo).toBeNull();
+    expect(r4a.user.displayName).toBe("运维管理员");
+    expect(r4a.user.role).toBe("user");
+    expect(r4a.user.isPlatformAdmin).toBe(false);
+
+    // Second login with same sub reuses the existing local_admin row
+    const s4b = await service.startAuthorization("/dashboard", { ipAddress: null, userAgent: null });
+    const u4b = new URL(s4b.authorizeUrl);
+    issuedIdToken = await new SignJWT({
+      sub: "u:5",
+      nonce: u4b.searchParams.get("nonce")!,
+      account_type: "local_admin",
+      name: "运维管理员(改名)",
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "k-admin" })
+      .setIssuer(ISSUER)
+      .setAudience(CLIENT_ID)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(key.privateKey);
+    const r4b = await service.handleCallback({
+      code: "c-local-admin-2",
+      state: u4b.searchParams.get("state")!,
+      browserNonce: s4b.browserNonce,
+      meta: { ipAddress: null, userAgent: null },
+    });
+    expect(users.size).toBe(2);
+    expect(r4b.user.id).toBe(r4a.user.id);
+    expect(r4b.user.displayName).toBe("运维管理员(改名)");
+    expect(r4b.user.role).toBe("user");
+
+    // Defensive check: even if a local_admin token carries the same sub as built-in 'admin',
+    // it must never bind to or take over built-in 'admin'.
+    const s4c = await service.startAuthorization("/dashboard", { ipAddress: null, userAgent: null });
+    const u4c = new URL(s4c.authorizeUrl);
+    issuedIdToken = await new SignJWT({
+      sub: "u:1",
+      nonce: u4c.searchParams.get("nonce")!,
+      account_type: "local_admin",
+      name: "伪造同sub本地管理员",
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "k-admin" })
+      .setIssuer(ISSUER)
+      .setAudience(CLIENT_ID)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(key.privateKey);
+    const r4c = await service.handleCallback({
+      code: "c-local-admin-same-sub",
+      state: u4c.searchParams.get("state")!,
+      browserNonce: s4c.browserNonce,
+      meta: { ipAddress: null, userAgent: null },
+    });
+    expect(r4c.user.username).not.toBe("admin");
+    expect(r4c.user.id).not.toBe(r3.user.id);
+    expect(r4c.user.role).toBe("user");
+    expect(r4c.user.isPlatformAdmin).toBe(false);
   });
 });

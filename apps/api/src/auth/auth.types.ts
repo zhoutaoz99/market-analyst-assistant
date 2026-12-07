@@ -5,6 +5,7 @@ export type AuthSource = "local" | "wec_work";
 
 export const SYSTEM_ADMIN_USERNAME = "admin";
 export const SYSTEM_ADMIN_ACCOUNT_TYPE = "system_admin";
+export const LOCAL_ADMIN_ACCOUNT_TYPE = "local_admin";
 
 export interface UserRow {
   id: string;

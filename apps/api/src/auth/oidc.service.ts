@@ -18,6 +18,7 @@ import {
 } from "./auth.crypto";
 import { AuthService } from "./auth.service";
 import {
+  LOCAL_ADMIN_ACCOUNT_TYPE,
   normalizeEmployeeNo,
   normalizeUsername,
   PublicUser,
@@ -741,11 +742,15 @@ export class OidcService {
     config: OidcSettings,
     meta: RequestMeta,
   ): Promise<PublicUser> {
-    // Only trust the IdP-signed account_type='system_admin' claim (never preferred_username) for built-in admin.
+    // Only trust IdP-signed account_type claims (never preferred_username):
+    // - account_type='system_admin' maps 1-to-1 to the sole built-in 'admin' account.
+    // - account_type='local_admin' exempts other local wec-work admins from requireEmployeeNo and maps by oidc_sub.
     const isSystemAdminLogin =
       !claims.employeeNo && claims.accountType === SYSTEM_ADMIN_ACCOUNT_TYPE;
+    const isLocalAdminLogin =
+      !claims.employeeNo && claims.accountType === LOCAL_ADMIN_ACCOUNT_TYPE;
 
-    if (!claims.employeeNo && config.requireEmployeeNo && !isSystemAdminLogin) {
+    if (!claims.employeeNo && config.requireEmployeeNo && !isSystemAdminLogin && !isLocalAdminLogin) {
       await this.audit.record({
         eventType: "login.oidc.denied",
         oidcSub: claims.sub,
@@ -755,7 +760,8 @@ export class OidcService {
       throw new OidcFlowError("missing_employee_no", "该账号没有 OA 工号，无法登录");
     }
 
-    // System admin maps strictly to the sole built-in 'admin' account; regular users map strictly by employee_no.
+    // System admin maps strictly to the sole built-in 'admin' account; OA users map strictly by employee_no;
+    // local_admin (or when requireEmployeeNo is disabled) maps by oidc_sub while never binding to built-in 'admin'.
     let existing: UserRow | null = null;
     if (isSystemAdminLogin) {
       const res = await this.db.query<UserRow>(
@@ -770,10 +776,9 @@ export class OidcService {
       );
       existing = res.rows[0] ?? null;
     } else {
-      // Only reached when admin explicitly disabled requireEmployeeNo
       const res = await this.db.query<UserRow>(
-        "SELECT * FROM users WHERE oidc_sub = $1 LIMIT 1",
-        [claims.sub],
+        "SELECT * FROM users WHERE oidc_sub = $1 AND username <> $2 LIMIT 1",
+        [claims.sub, SYSTEM_ADMIN_USERNAME],
       );
       existing = res.rows[0] ?? null;
     }
@@ -913,11 +918,13 @@ export class OidcService {
       ? cleaned.slice(0, 48)
       : `u_${sha256Hex(seed).slice(0, 10)}`;
 
-    const check = await this.db.query<{ id: string }>(
-      "SELECT id FROM users WHERE username = $1 LIMIT 1",
-      [base],
-    );
-    if (!check.rowCount) return base;
+    if (base !== SYSTEM_ADMIN_USERNAME) {
+      const check = await this.db.query<{ id: string }>(
+        "SELECT id FROM users WHERE username = $1 LIMIT 1",
+        [base],
+      );
+      if (!check.rowCount) return base;
+    }
     return `${base.slice(0, 40)}_${randomToken(4).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 6)}`;
   }
 
