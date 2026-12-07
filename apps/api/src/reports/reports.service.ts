@@ -1,5 +1,17 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ConflictException,
+  forwardRef,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+  Optional,
+  ServiceUnavailableException,
+} from "@nestjs/common";
 import { DateTime } from "luxon";
+import { ReportAgentService } from "../agent/report-agent.service";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import { DocumentsService } from "../documents/documents.service";
@@ -42,10 +54,12 @@ interface GenerateOptions {
   send?: boolean;
   channels?: string[];
   recipients?: string[];
+  async?: boolean;
 }
 
 @Injectable()
-export class ReportsService {
+export class ReportsService implements OnModuleInit {
+  private readonly logger = new Logger(ReportsService.name);
   private activeGenerations = 0;
   private readonly maxConcurrentGenerations = Math.max(Number(process.env.REPORT_MAX_CONCURRENCY ?? 2), 1);
 
@@ -55,7 +69,31 @@ export class ReportsService {
     private readonly llm: LlmService,
     private readonly delivery: DeliveryService,
     private readonly settings: SettingsService,
+    @Optional()
+    @Inject(forwardRef(() => ReportAgentService))
+    private readonly reportAgent?: ReportAgentService,
   ) {}
+
+  async onModuleInit() {
+    if (process.env.JEST_WORKER_ID) return;
+    try {
+      const res = await this.db.query(
+        `UPDATE reports
+         SET status = 'failed',
+             error = '服务重启导致报告生成中断，请重新生成',
+             content_markdown = CASE WHEN btrim(content_markdown) = '' THEN '报告生成因服务重启而中断，请重新生成。' ELSE content_markdown END,
+             updated_at = now()
+         WHERE status = 'pending'`,
+      );
+      if (res.rowCount) {
+        this.logger.warn(`Recovered ${res.rowCount} interrupted pending report generation(s)`);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Failed to recover pending reports on startup: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
 
   getReportPrompts(tenantId = DEFAULT_TENANT_ID) {
     return this.settings.getTenantReportPrompts(tenantId);
@@ -332,11 +370,14 @@ export class ReportsService {
   ) {
     if (!dto.contentMarkdown.trim()) throw new ConflictException("报告正文不能为空");
     await this.db.transaction(async (client) => {
-      const current = await client.query<{ title: string; content_markdown: string }>(
-        "SELECT title,content_markdown FROM reports WHERE id=$1 AND tenant_id=$2 FOR UPDATE",
+      const current = await client.query<{ title: string; content_markdown: string; status: string }>(
+        "SELECT title,content_markdown,status FROM reports WHERE id=$1 AND tenant_id=$2 FOR UPDATE",
         [id, tenantId],
       );
       if (!current.rowCount) throw new NotFoundException("报告不存在");
+      if (current.rows[0].status === "pending") {
+        throw new ConflictException("报告正在后台生成中，请稍候完成后再编辑");
+      }
       const { title: nextTitle, contentMarkdown: content } = normalizeReportDocument({
         contentMarkdown: dto.contentMarkdown,
         title: dto.title,
@@ -435,6 +476,7 @@ export class ReportsService {
       send: dto.send,
       channels: dto.channels ?? [],
       recipients: dto.recipients ?? [],
+      async: Boolean(this.reportAgent),
     });
   }
 
@@ -442,12 +484,169 @@ export class ReportsService {
     if (this.activeGenerations >= this.maxConcurrentGenerations) {
       throw new ServiceUnavailableException("报告生成任务繁忙，请稍后重试");
     }
+    if (this.reportAgent) {
+      return this.generateWithAgent(options);
+    }
     this.activeGenerations += 1;
     try {
       return await this.generateReport(options);
     } finally {
       this.activeGenerations -= 1;
     }
+  }
+
+  private async generateWithAgent(options: GenerateOptions) {
+    const tenantId = options.tenantId || DEFAULT_TENANT_ID;
+    const zone = options.timezone ?? "Asia/Shanghai";
+    const now = DateTime.now().setZone(zone);
+    const start = now.startOf(REPORT_PERIOD_UNITS[options.reportType]);
+    const periodKey = options.periodKey ?? `manual:${options.reportType}:${now.toFormat("yyyy-LL-dd-HHmmss")}`;
+
+    if (options.scheduleId) {
+      const exists = await this.db.query<{ id: string }>(
+        "SELECT id FROM reports WHERE schedule_id=$1 AND period_key=$2 AND tenant_id=$3",
+        [options.scheduleId, periodKey, tenantId],
+      );
+      if (exists.rowCount) return this.getReport(tenantId, exists.rows[0].id);
+    }
+
+    const reportId = createId("rpt");
+    const reportLabel = REPORT_TYPE_LABELS[options.reportType];
+    const titleDate = formatReportTitleDate(options.reportType, now);
+    const defaultTitle = `${titleDate} 市场情报${reportLabel}`;
+    const llmConfig = await this.settings.get("llm");
+
+    const resolvedPromptMeta = await this.resolveSystemPrompt(
+      tenantId,
+      options.reportType,
+      options.promptId,
+      options.systemPrompt,
+      options.promptMode,
+    );
+    const effectiveDefaultTitle = resolvedPromptMeta.promptName
+      ? `${titleDate} ${resolvedPromptMeta.promptName}`
+      : defaultTitle;
+    const llmSystemPrompt =
+      resolvedPromptMeta.mode === "fulltext"
+        ? `${resolvedPromptMeta.systemPrompt}\n\n报告周期：${reportLabel}`
+        : resolvedPromptMeta.systemPrompt;
+
+    const groupNames = await this.resolveGroupNames(tenantId, options.groupIds);
+
+    try {
+      await this.db.query(
+        `INSERT INTO reports(id,tenant_id,created_by_user_id,schedule_id,report_type,period_key,title,content_markdown,source_count,
+           document_count,status,model,error,prompt_id,prompt_name,system_prompt,generated_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,'',0,0,'pending','agent',NULL,$8,$9,$10,NULL)`,
+        [
+          reportId,
+          tenantId,
+          options.createdByUserId ?? null,
+          options.scheduleId ?? null,
+          options.reportType,
+          periodKey,
+          effectiveDefaultTitle,
+          resolvedPromptMeta.promptId,
+          resolvedPromptMeta.promptName,
+          resolvedPromptMeta.systemPrompt,
+        ],
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") throw new ConflictException("该周期报告已生成");
+      throw error;
+    }
+
+    const runJob = async () => {
+      try {
+        const result = await this.reportAgent!.generateReport({
+          tenantId,
+          reportId,
+          createdByUserId: options.createdByUserId,
+          reportType: options.reportType,
+          suggestedTitle: effectiveDefaultTitle,
+          systemPrompt: llmSystemPrompt,
+          startIso: start.toISO()!,
+          endIso: now.toISO()!,
+          currentTimeLabel: now.toFormat("yyyy-LL-dd HH:mm"),
+          groupIds: options.groupIds,
+          groupNames,
+          maxDocuments: llmConfig.maxDocuments,
+        });
+
+        const normalized = normalizeReportDocument({
+          contentMarkdown: result.contentMarkdown,
+          fallbackTitle: effectiveDefaultTitle,
+        });
+
+        await this.db.query(
+          `UPDATE reports
+           SET title=$3, content_markdown=$4, source_count=$5, document_count=$6,
+               status='generated', model=$7, error=NULL, generated_at=now(), updated_at=now()
+           WHERE id=$1 AND tenant_id=$2`,
+          [
+            reportId,
+            tenantId,
+            normalized.title,
+            normalized.contentMarkdown,
+            result.sourceCount,
+            result.documentCount,
+            result.model,
+          ],
+        );
+
+        if (options.send) {
+          const readyReport = await this.getReport(tenantId, reportId);
+          await this.delivery.deliver(
+            readyReport as never,
+            options.channels ?? [],
+            options.recipients ?? [],
+            tenantId,
+          );
+        }
+      } catch (error) {
+        const errMessage = error instanceof Error ? error.message : String(error);
+        this.logger.error(`Agent report generation failed (${reportId}): ${errMessage}`);
+        const fallback = normalizeReportDocument({
+          contentMarkdown: "报告生成失败，请检查模型、沙箱环境与文章数据后重试。",
+          title: effectiveDefaultTitle,
+        });
+        await this.db
+          .query(
+            `UPDATE reports
+             SET title=$3, content_markdown=$4, status='failed', error=$5, updated_at=now()
+             WHERE id=$1 AND tenant_id=$2`,
+            [reportId, tenantId, fallback.title, fallback.contentMarkdown, errMessage.slice(0, 1000)],
+          )
+          .catch(() => undefined);
+      } finally {
+        this.activeGenerations = Math.max(this.activeGenerations - 1, 0);
+      }
+    };
+
+    this.activeGenerations += 1;
+    if (options.async) {
+      void runJob().catch((error) => {
+        this.logger.error(
+          `Unhandled report generation background error (${reportId}): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
+      return this.getReport(tenantId, reportId);
+    }
+
+    await runJob();
+    return this.getReport(tenantId, reportId);
+  }
+
+  private async resolveGroupNames(tenantId: string, groupIds: string[]): Promise<string[]> {
+    if (!groupIds.length) return [];
+    const res = await this.db.query<{ id: string; name: string }>(
+      "SELECT id, name FROM source_groups WHERE tenant_id = $1 AND id = ANY($2::varchar[])",
+      [tenantId, groupIds],
+    );
+    const byId = new Map(res.rows.map((row) => [row.id, row.name]));
+    return groupIds.map((id) => byId.get(id) ?? id);
   }
 
   private async generateReport(options: GenerateOptions) {
@@ -581,6 +780,7 @@ export class ReportsService {
 
   async sendReport(tenantId: string, id: string, channels?: string[], recipients?: string[]) {
     const report = await this.getReport(tenantId, id) as Record<string, unknown>;
+    if (report.status === "pending") throw new ConflictException("报告正在后台生成中，请稍候完成后再投递");
     if (report.status === "failed") throw new ConflictException("失败的报告不能发送，请先重新生成");
     return this.delivery.deliver(report as never, channels ?? ["email"], recipients ?? [], tenantId);
   }

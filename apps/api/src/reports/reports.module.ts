@@ -1,4 +1,5 @@
-import { Module } from "@nestjs/common";
+import { forwardRef, Module } from "@nestjs/common";
+import { AgentModule } from "../agent/agent.module";
 import { DocumentsModule } from "../documents/documents.module";
 import { LlmModule } from "../llm/llm.module";
 import { SettingsModule } from "../settings/settings.module";
@@ -8,7 +9,7 @@ import { ReportsScheduler } from "./reports.scheduler";
 import { ReportsService } from "./reports.service";
 
 @Module({
-  imports: [DocumentsModule, SettingsModule, LlmModule],
+  imports: [DocumentsModule, SettingsModule, LlmModule, forwardRef(() => AgentModule)],
   controllers: [ReportsController],
   providers: [DeliveryService, ReportsService, ReportsScheduler],
   exports: [ReportsService],

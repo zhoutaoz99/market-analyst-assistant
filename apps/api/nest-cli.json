@@ -6,7 +6,8 @@
     "deleteOutDir": true,
     "assets": [
       { "include": "agent/cli/*.mjs", "outDir": "dist" },
-      { "include": "agent/kernel/*.cjs", "outDir": "dist" }
+      { "include": "agent/kernel/*.cjs", "outDir": "dist" },
+      { "include": "agent/prompts/*.md", "outDir": "dist", "watchAssets": true }
     ]
   }
 }

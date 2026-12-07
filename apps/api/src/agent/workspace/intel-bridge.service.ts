@@ -4,7 +4,7 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Injectable } from "@nestjs/common";
+import { forwardRef, Inject, Injectable } from "@nestjs/common";
 import { createId } from "../../common/id";
 import { PostgresService } from "../../data/postgres.service";
 import { ReportsService } from "../../reports/reports.service";
@@ -61,6 +61,7 @@ export interface RunBridgeHandle {
 export class IntelBridgeService {
   constructor(
     private readonly db: PostgresService,
+    @Inject(forwardRef(() => ReportsService))
     private readonly reports: ReportsService,
   ) {}
 

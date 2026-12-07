@@ -247,6 +247,9 @@ describe("SettingsService (Mp2RSS global poll interval)", () => {
     expect(plainCreated.settings.templates.some((t) => t.id === "builtin_plain_weekly" && t.kind === "fulltext")).toBe(
       true,
     );
+    expect(plainCreated.settings.templates.some((t) => t.id === "builtin_plain_monthly" && t.kind === "fulltext")).toBe(
+      true,
+    );
   });
 
   it("extracts period placeholder as a fillable field and renders conditional lines cleanly", () => {

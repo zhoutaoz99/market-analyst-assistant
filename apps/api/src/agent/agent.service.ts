@@ -1,6 +1,8 @@
 import {
   BadRequestException,
   ConflictException,
+  forwardRef,
+  Inject,
   Injectable,
   NotFoundException,
   Optional,
@@ -106,6 +108,7 @@ export class AgentService {
     private readonly runner: PiAgentRunner,
     private readonly workspace: WorkspaceService,
     private readonly systemTools: SystemToolsFactory,
+    @Inject(forwardRef(() => ReportsService))
     private readonly reports: ReportsService,
     @Optional() private readonly containerSandbox?: ContainerSandboxService,
   ) {}

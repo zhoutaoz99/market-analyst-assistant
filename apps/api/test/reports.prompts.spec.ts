@@ -2,6 +2,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { WorkspaceService } from "../src/agent/workspace/workspace.service";
+import { buildReportAgentPrompts } from "../src/agent/prompts/report-agent.prompts";
+import { ReportAgentService } from "../src/agent/report-agent.service";
 import { PostgresService } from "../src/data/postgres.service";
 import { DocumentsService } from "../src/documents/documents.service";
 import { DeliveryService } from "../src/reports/delivery.service";
@@ -572,5 +574,177 @@ describe("custom report system prompts", () => {
       else process.env.AGENT_WORKSPACE_ROOT = previousRoot;
       await fs.rm(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it("runs report generation asynchronously via ReportAgentService and returns pending report immediately", async () => {
+    const storedReports = new Map<string, Record<string, unknown>>();
+    const dbQuery = jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes("INSERT INTO reports")) {
+        const id = String(params[0]);
+        storedReports.set(id, {
+          id,
+          tenant_id: params[1],
+          report_type: params[4],
+          title: params[6],
+          content_markdown: "",
+          source_count: 0,
+          document_count: 0,
+          status: "pending",
+          model: "agent",
+          error: null,
+          prompt_id: params[7],
+          prompt_name: params[8],
+          system_prompt: params[9],
+        });
+        return { rowCount: 1, rows: [] };
+      }
+      if (sql.includes("UPDATE reports") && sql.includes("status='generated'")) {
+        const id = String(params[0]);
+        const current = storedReports.get(id);
+        if (current) {
+          storedReports.set(id, {
+            ...current,
+            title: params[2],
+            content_markdown: params[3],
+            source_count: params[4],
+            document_count: params[5],
+            status: "generated",
+            model: params[6],
+            error: null,
+          });
+        }
+        return { rowCount: 1, rows: [] };
+      }
+      if (sql.includes("SELECT r.*")) {
+        const id = String(params[0]);
+        const row = storedReports.get(id);
+        return row ? { rowCount: 1, rows: [row] } : { rowCount: 0, rows: [] };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+
+    let resolveAgent!: (value: {
+      contentMarkdown: string;
+      model: string;
+      documentCount: number;
+      sourceCount: number;
+      turns: number;
+    }) => void;
+    const agentPromise = new Promise<{
+      contentMarkdown: string;
+      model: string;
+      documentCount: number;
+      sourceCount: number;
+      turns: number;
+    }>((resolve) => {
+      resolveAgent = resolve;
+    });
+
+    const reportAgent = {
+      generateReport: jest.fn().mockReturnValue(agentPromise),
+    } as unknown as ReportAgentService;
+
+    const settings = {
+      get: jest.fn().mockResolvedValue({ maxDocuments: 40 }),
+      getTenantReportPrompts: jest.fn().mockResolvedValue({
+        profiles: [
+          {
+            id: "rpp_daily_1",
+            name: "益生菌市场日报",
+            description: "",
+            reportType: "daily",
+            groupIds: [],
+            mode: "fulltext",
+            fulltext: "你是益生菌市场分析师。",
+            templateId: null,
+            templateValues: {},
+            renderedPrompt: "你是益生菌市场分析师。",
+          },
+        ],
+        templates: [...BUILTIN_REPORT_PROMPT_TEMPLATES],
+        defaults: DEFAULT_REPORT_SYSTEM_PROMPTS,
+        prompts: { daily: "", weekly: "", monthly: "", quarterly: "", yearly: "" },
+        effective: DEFAULT_REPORT_SYSTEM_PROMPTS,
+        customized: { daily: false, weekly: false, monthly: false, quarterly: false, yearly: false },
+      }),
+    } as unknown as SettingsService;
+
+    const service = new ReportsService(
+      { query: dbQuery } as unknown as PostgresService,
+      makeDocumentsMock(),
+      { complete: jest.fn() } as unknown as LlmService,
+      { deliver: jest.fn() } as unknown as DeliveryService,
+      settings,
+      reportAgent,
+    );
+
+    const pendingReport = (await service.generateManual(
+      TENANT_A,
+      { reportType: "daily", promptId: "rpp_daily_1" },
+      "usr_1",
+    )) as { id: string; status: string };
+
+    expect(pendingReport.status).toBe("pending");
+    await expect(service.sendReport(TENANT_A, pendingReport.id, ["email"], ["a@example.com"])).rejects.toThrow(
+      "正在后台生成中",
+    );
+
+    expect(reportAgent.generateReport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: TENANT_A,
+        reportId: pendingReport.id,
+        reportType: "daily",
+        systemPrompt: "你是益生菌市场分析师。\n\n报告周期：日报",
+      }),
+    );
+
+    resolveAgent({
+      contentMarkdown: "# 2026年12月07日 益生菌市场日报\n\n## 本期检索说明\n今日暂无新文章，资料库最新文章发布于昨日。",
+      model: "qwen3.8-flash-next",
+      documentCount: 0,
+      sourceCount: 0,
+      turns: 3,
+    });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    const completed = (await service.getReport(TENANT_A, pendingReport.id)) as {
+      status: string;
+      model: string;
+      content_markdown: string;
+    };
+    expect(completed.status).toBe("generated");
+    expect(completed.model).toBe("qwen3.8-flash-next");
+    expect(completed.content_markdown).toContain("今日暂无新文章");
+  });
+
+  it("renders separated platform system prompt and placeholder-based user prompt cleanly", () => {
+    const { systemPrompt, userPrompt } = buildReportAgentPrompts({
+      reportType: "weekly",
+      suggestedTitle: "2026年第49周 益生菌周报",
+      userReportPrompt: "聚焦益生菌赛道，保留原始标记 {{report_label}} 不被二次展开。",
+      startIso: "2026-12-01T00:00:00.000+08:00",
+      endIso: "2026-12-07T18:00:00.000+08:00",
+      currentTimeLabel: "2026-12-07 18:00",
+      groupIds: ["grp_bio"],
+      groupNames: ["生物制造"],
+      maxDocuments: 40,
+    });
+
+    // Platform system prompt stays strictly isolated from user business prompt
+    expect(systemPrompt).toContain("reports/draft.md");
+    expect(systemPrompt).toContain("reports/sources.json");
+    expect(systemPrompt).not.toContain("益生菌赛道");
+
+    // User prompt substitutes all task placeholders cleanly in a single pass
+    expect(userPrompt).toContain("请为当前工作空间生成一份「周报」");
+    expect(userPrompt).toContain("建议标题：2026年第49周 益生菌周报");
+    expect(userPrompt).toContain("覆盖分组：生物制造（grp_bio）");
+    expect(userPrompt).toContain(
+      "intel articles search --after 2026-12-01T00:00:00.000+08:00 --group grp_bio --limit 40",
+    );
+    expect(userPrompt).toContain("聚焦益生菌赛道，保留原始标记 {{report_label}} 不被二次展开。");
+    expect(userPrompt).not.toContain("{{suggested_title}}");
+    expect(userPrompt).not.toContain("{{user_report_prompt}}");
   });
 });

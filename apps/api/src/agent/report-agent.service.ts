@@ -1,0 +1,266 @@
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import { Injectable, Logger } from "@nestjs/common";
+import { PostgresService } from "../data/postgres.service";
+import { ReportType } from "../reports/reports.types";
+import { PiAgentRunner } from "./kernel/pi-agent-runner";
+import type { AssistantMessage } from "./kernel/pi-loader";
+import { buildReportAgentPrompts } from "./prompts/report-agent.prompts";
+import { ContainerSandboxService } from "./tools/container-sandbox.service";
+import { SystemToolsFactory } from "./tools/system-tools.factory";
+import { WorkspaceService } from "./workspace/workspace.service";
+
+export interface ReportAgentGenerateInput {
+  tenantId: string;
+  reportId: string;
+  createdByUserId?: string | null;
+  reportType: ReportType;
+  suggestedTitle: string;
+  systemPrompt: string;
+  startIso: string;
+  endIso: string;
+  currentTimeLabel: string;
+  groupIds: string[];
+  groupNames: string[];
+  maxDocuments: number;
+}
+
+export interface ReportAgentGenerateResult {
+  contentMarkdown: string;
+  model: string;
+  documentCount: number;
+  sourceCount: number;
+  turns: number;
+}
+
+const DEFAULT_REPORT_AGENT_TIMEOUT_MS = Math.max(
+  Number(process.env.REPORT_AGENT_TIMEOUT_MS ?? 600_000),
+  30_000,
+);
+
+function extractAssistantText(message: AssistantMessage | null): string {
+  if (!message) return "";
+  const parts: string[] = [];
+  for (const block of message.content ?? []) {
+    if (block.type === "text" && block.text?.trim()) {
+      parts.push(block.text.trim());
+    }
+  }
+  return parts.join("\n\n").trim();
+}
+
+@Injectable()
+export class ReportAgentService {
+  private readonly logger = new Logger(ReportAgentService.name);
+
+  constructor(
+    private readonly db: PostgresService,
+    private readonly runner: PiAgentRunner,
+    private readonly workspace: WorkspaceService,
+    private readonly systemTools: SystemToolsFactory,
+    private readonly containerSandbox: ContainerSandboxService,
+  ) {}
+
+  async generateReport(input: ReportAgentGenerateInput): Promise<ReportAgentGenerateResult> {
+    const runKey = `rptjob_${input.reportId}`;
+    const sessionWorkspace = await this.workspace.ensureWorkspace({
+      tenantId: input.tenantId,
+      conversationId: runKey,
+      canWriteReports: false,
+      currentTimeLabel: input.currentTimeLabel,
+    });
+
+    let model = "";
+    try {
+      const tools = this.systemTools.create({
+        runContext: {
+          tenantId: input.tenantId,
+          userId: input.createdByUserId ?? undefined,
+          conversationId: runKey,
+          canWriteReports: false,
+          workspaceDir: sessionWorkspace.rootDir,
+          bridgeDir: sessionWorkspace.bridgeDir,
+          guard: sessionWorkspace.guard,
+          getModel: () => model,
+        },
+      });
+
+      const { systemPrompt, userPrompt } = buildReportAgentPrompts({
+        reportType: input.reportType,
+        suggestedTitle: input.suggestedTitle,
+        userReportPrompt: input.systemPrompt,
+        startIso: input.startIso,
+        endIso: input.endIso,
+        currentTimeLabel: input.currentTimeLabel,
+        groupIds: input.groupIds,
+        groupNames: input.groupNames,
+        maxDocuments: input.maxDocuments,
+      });
+
+      const runResult = await this.runner.run({
+        systemPrompt,
+        history: [],
+        userPrompt,
+        tools,
+        preferStreaming: false,
+        timeoutMs: DEFAULT_REPORT_AGENT_TIMEOUT_MS,
+        onEvent: (event) => {
+          if (event.type === "message_end" && event.message.role === "assistant") {
+            const m = event.message.model;
+            if (m && m !== "configured-llm") {
+              model = m;
+            }
+          }
+        },
+      });
+
+      if (runResult.model && runResult.model !== "configured-llm") {
+        model = runResult.model;
+      }
+      if (runResult.timedOut) {
+        throw new Error("报告生成超时，请缩小统计范围或稍后重试");
+      }
+      if (runResult.aborted) {
+        throw new Error("报告生成任务已中止");
+      }
+      if (runResult.errorMessage) {
+        throw new Error(runResult.errorMessage);
+      }
+
+      const draftContent = await this.readDraftMarkdown(sessionWorkspace.rootDir);
+      const fallbackContent = extractAssistantText(runResult.finalAssistantMessage);
+      const contentMarkdown = (draftContent || fallbackContent).trim();
+      if (!contentMarkdown) {
+        throw new Error("Agent 未产出有效报告正文，请检查模型与沙箱配置后重试");
+      }
+
+      const documentIds = await this.resolveUsedDocumentIds(
+        sessionWorkspace.rootDir,
+        contentMarkdown,
+      );
+      const { documentCount, sourceCount } = await this.countVerifiedDocuments(
+        input.tenantId,
+        documentIds,
+      );
+
+      return {
+        contentMarkdown,
+        model: model || "agent",
+        documentCount,
+        sourceCount,
+        turns: runResult.turns,
+      };
+    } finally {
+      await this.containerSandbox
+        .destroyConversationContainer(input.tenantId, runKey)
+        .catch((error) => {
+          this.logger.warn(
+            `Failed to destroy report agent container (${runKey}): ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        });
+      await this.workspace.removeWorkspace(input.tenantId, runKey).catch((error) => {
+        this.logger.warn(
+          `Failed to clean report agent workspace (${runKey}): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
+    }
+  }
+
+  private async readDraftMarkdown(workspaceDir: string): Promise<string> {
+    try {
+      const text = await fs.readFile(path.join(workspaceDir, "reports", "draft.md"), "utf8");
+      return text.trim();
+    } catch {
+      return "";
+    }
+  }
+
+  private async resolveUsedDocumentIds(
+    workspaceDir: string,
+    contentMarkdown: string,
+  ): Promise<string[]> {
+    // 1. Prefer explicit reports/sources.json written by the Agent
+    try {
+      const raw = await fs.readFile(path.join(workspaceDir, "reports", "sources.json"), "utf8");
+      const parsed = JSON.parse(raw) as unknown;
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === "object" && Array.isArray((parsed as { documentIds?: unknown }).documentIds)
+          ? (parsed as { documentIds: unknown[] }).documentIds
+          : [];
+      const ids = Array.from(
+        new Set(
+          list
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.trim())
+            .filter((item) => Boolean(item) && item.length <= 64),
+        ),
+      ).slice(0, 200);
+      return ids;
+    } catch {
+      // Fall through to workspace article frontmatter matching
+    }
+
+    // 2. Fallback: match materialized workspace articles whose id or title appears in the report
+    const articlesDir = path.join(workspaceDir, "articles");
+    let entries: string[] = [];
+    try {
+      entries = await fs.readdir(articlesDir);
+    } catch {
+      return [];
+    }
+
+    const matched: string[] = [];
+    for (const file of entries) {
+      if (!file.endsWith(".md")) continue;
+      try {
+        const text = await fs.readFile(path.join(articlesDir, file), "utf8");
+        const head = text.slice(0, 1200);
+        const idMatch = head.match(/^id:\s*(.+)$/m);
+        const titleMatch = head.match(/^title:\s*(.+)$/m);
+        const docId = idMatch?.[1]?.trim().replace(/^["']|["']$/g, "");
+        const docTitle = titleMatch?.[1]?.trim().replace(/^["']|["']$/g, "");
+        if (!docId) continue;
+        if (
+          contentMarkdown.includes(docId) ||
+          (docTitle && docTitle.length >= 4 && contentMarkdown.includes(docTitle))
+        ) {
+          matched.push(docId);
+        }
+      } catch {
+        // ignore unreadable article file
+      }
+    }
+    return Array.from(new Set(matched)).slice(0, 200);
+  }
+
+  private async countVerifiedDocuments(
+    tenantId: string,
+    documentIds: string[],
+  ): Promise<{ documentCount: number; sourceCount: number }> {
+    if (!documentIds.length) {
+      return { documentCount: 0, sourceCount: 0 };
+    }
+    const result = await this.db.query<{ document_count: number; source_count: number }>(
+      `SELECT count(DISTINCT d.id)::int AS document_count,
+              count(DISTINCT d.source_id)::int AS source_count
+       FROM documents d
+       LEFT JOIN tenant_sources ts ON ts.tenant_id = $1 AND ts.source_id = d.source_id
+       WHERE d.id = ANY($2::varchar[])
+         AND (d.owner_tenant_id = $1 OR (d.owner_tenant_id IS NULL AND ts.id IS NOT NULL))
+         AND NOT EXISTS (
+           SELECT 1 FROM tenant_document_exclusions ex
+           WHERE ex.tenant_id = $1 AND ex.document_id = d.id
+         )`,
+      [tenantId, documentIds],
+    );
+    return {
+      documentCount: result.rows[0]?.document_count ?? 0,
+      sourceCount: result.rows[0]?.source_count ?? 0,
+    };
+  }
+}
