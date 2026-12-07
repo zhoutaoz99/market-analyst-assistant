@@ -243,6 +243,8 @@ export function GenerateReportModal({
       });
       if (report.status === "failed") {
         toast(report.error || "报告生成失败，请检查 LLM 配置", "error");
+      } else if (report.status === "pending") {
+        toast(`已提交后台生成，《${report.title}》正由 Agent 检索撰写中…`);
       } else {
         toast(`《${report.title}》已生成并归档`);
       }
@@ -271,7 +273,7 @@ export function GenerateReportModal({
             disabled={generating}
           >
             <SparkleIcon />
-            <span>{generating ? "正在生成报告…" : "开始生成"}</span>
+            <span>{generating ? "正在提交任务…" : "开始生成"}</span>
           </button>
         </>
       )}

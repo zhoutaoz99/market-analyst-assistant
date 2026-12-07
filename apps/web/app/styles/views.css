@@ -1726,6 +1726,51 @@ table.modern-table td.source-check-col {
   box-shadow: var(--shadow-sm);
 }
 
+.report-card-v2.is-pending {
+  border-color: var(--amber-border);
+  background: linear-gradient(180deg, #fffdf7 0%, var(--surface) 45%);
+}
+
+.badge-dot.is-pulsing {
+  animation: reportPulseDot 1.4s ease-in-out infinite;
+}
+
+@keyframes reportPulseDot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.75);
+  }
+}
+
+.report-pending-box {
+  padding: 40px 24px;
+  border-radius: 12px;
+  border: 1px dashed var(--amber-border);
+  background: var(--amber-bg);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.report-pending-box strong {
+  font-size: 15.5px;
+  color: var(--ink);
+}
+
+.report-pending-box p {
+  margin: 0;
+  max-width: 480px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+
 .report-card-top {
   display: flex;
   align-items: center;

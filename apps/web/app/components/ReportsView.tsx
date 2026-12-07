@@ -201,6 +201,19 @@ export function ReportsView() {
     void load();
   }, [load]);
 
+  const hasPendingReports = useMemo(
+    () => reports.some((item) => item.status === "pending"),
+    [reports],
+  );
+
+  useEffect(() => {
+    if (!hasPendingReports) return;
+    const timer = window.setInterval(() => {
+      void load();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [hasPendingReports, load]);
+
   function selectTab(nextTab: ReportsTabId) {
     setActiveTab(nextTab);
     if (typeof window !== "undefined") {
@@ -557,10 +570,12 @@ export function ReportsView() {
                 };
                 const typeTone = REPORT_TYPE_BADGE_CLASS[report.report_type] ?? "badge-neutral";
 
+                const isPending = report.status === "pending";
+
                 return (
                   <article
                     key={report.id}
-                    className="report-card-v2"
+                    className={`report-card-v2 ${isPending ? "is-pending" : ""}`}
                     onClick={() => setSelectedReport(report)}
                   >
                     <div className="report-card-top">
@@ -571,22 +586,14 @@ export function ReportsView() {
                         {report.prompt_name && (
                           <span
                             className="badge badge-emerald"
-                            style={{ maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis" }}
+                            style={{ maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis" }}
                           >
                             {report.prompt_name}
                           </span>
                         )}
-                        {report.model && (
-                          <span
-                            className="badge badge-neutral"
-                            style={{ maxWidth: 130, overflow: "hidden", textOverflow: "ellipsis" }}
-                          >
-                            {report.model}
-                          </span>
-                        )}
                       </div>
                       <span className={`badge badge-${statusMeta.tone}`}>
-                        <i className="badge-dot" />
+                        <i className={`badge-dot ${isPending ? "is-pulsing" : ""}`} />
                         {statusMeta.label}
                       </span>
                     </div>
@@ -594,17 +601,21 @@ export function ReportsView() {
                     <h3>{report.title}</h3>
 
                     <p className="report-excerpt">
-                      {report.error
-                        ? `异常说明：${report.error}`
-                        : extractMarkdownExcerpt(report.content_markdown)}
+                      {isPending
+                        ? "Agent 正在容器沙箱中检索文章并撰写报告，完成后自动更新…"
+                        : report.error
+                          ? `异常说明：${report.error}`
+                          : extractMarkdownExcerpt(report.content_markdown)}
                     </p>
 
                     <div className="report-card-foot">
                       <span className="num">
-                        {report.document_count} 篇 · {report.source_count} 源 · {formatDate(report.created_at)}
+                        {isPending
+                          ? `后台生成中 · ${formatDate(report.created_at)}`
+                          : `${report.document_count} 篇 · ${report.source_count} 源 · ${formatDate(report.created_at)}`}
                       </span>
                       <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                        {report.status !== "failed" && canSendReports && (
+                        {!isPending && report.status !== "failed" && canSendReports && (
                           <button
                             type="button"
                             className="btn btn-soft btn-xs"
@@ -616,19 +627,21 @@ export function ReportsView() {
                             {report.status === "delivery_failed" ? "补发" : "投递"}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title="下载 Markdown"
-                          aria-label={`下载 ${report.title}`}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            downloadMarkdownFile(report.title, report.content_markdown);
-                            toast("已开始下载 Markdown 文件");
-                          }}
-                        >
-                          <DownloadIcon width={15} height={15} />
-                        </button>
+                        {!isPending && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="下载 Markdown"
+                            aria-label={`下载 ${report.title}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              downloadMarkdownFile(report.title, report.content_markdown);
+                              toast("已开始下载 Markdown 文件");
+                            }}
+                          >
+                            <DownloadIcon width={15} height={15} />
+                          </button>
+                        )}
                         {canWriteReports && (
                           <button
                             type="button"
@@ -1184,7 +1197,12 @@ export function ReportsView() {
           onClose={() => setGenerateModal({ open: false })}
           onGenerated={(report) => {
             setGenerateModal({ open: false });
-            setSelectedReport(report);
+            if (report.status === "pending") {
+              setReports((current) => [report, ...current.filter((item) => item.id !== report.id)]);
+              selectTab("archive");
+            } else {
+              setSelectedReport(report);
+            }
             void load();
             refreshShell();
           }}

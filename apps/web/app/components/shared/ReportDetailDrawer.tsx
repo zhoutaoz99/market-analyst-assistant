@@ -57,20 +57,26 @@ export function ReportCanvas({
   const [deleting, setDeleting] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
 
-  const loadFull = useCallback(async (id: string) => {
-    try {
-      const [detail, versionRes] = await Promise.all([
-        api<Report>(`/v1/reports/${id}`),
-        api<{ items: ReportVersion[] }>(`/v1/reports/${id}/versions`).catch(() => ({ items: [] })),
-      ]);
-      setReport(detail);
-      setDraftMarkdown(detail.content_markdown);
-      setVersions(versionRes.items);
-      setSelectedVersion("current");
-    } catch {
-      // Keep initial report view if secondary fetch fails
-    }
-  }, []);
+  const loadFull = useCallback(
+    async (id: string, notifyIfDone = false) => {
+      try {
+        const [detail, versionRes] = await Promise.all([
+          api<Report>(`/v1/reports/${id}`),
+          api<{ items: ReportVersion[] }>(`/v1/reports/${id}/versions`).catch(() => ({ items: [] })),
+        ]);
+        setReport(detail);
+        setDraftMarkdown(detail.content_markdown);
+        setVersions(versionRes.items);
+        setSelectedVersion("current");
+        if (notifyIfDone && detail.status !== "pending") {
+          onUpdated?.(detail);
+        }
+      } catch {
+        // Keep initial report view if secondary fetch fails
+      }
+    },
+    [onUpdated],
+  );
 
   useEffect(() => {
     setReport(initialReport);
@@ -79,6 +85,16 @@ export function ReportCanvas({
     setSelectedVersion("current");
     void loadFull(initialReport.id);
   }, [initialReport, loadFull]);
+
+  const isPending = report.status === "pending";
+
+  useEffect(() => {
+    if (!isPending) return;
+    const timer = window.setInterval(() => {
+      void loadFull(report.id, true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [isPending, loadFull, report.id]);
 
   const activeVersionRecord =
     selectedVersion === "current"
@@ -171,6 +187,7 @@ export function ReportCanvas({
                 type="button"
                 style={{ padding: "4px 10px", fontSize: 12.5 }}
                 className={editMode ? "active" : ""}
+                disabled={isPending}
                 onClick={() => {
                   setSelectedVersion("current");
                   setDraftMarkdown(report.content_markdown);
@@ -218,7 +235,7 @@ export function ReportCanvas({
         </div>
 
         <div className="reader-head-actions">
-          {!embedded && canUseAgent && (
+          {!embedded && canUseAgent && !isPending && (
             <button
               type="button"
               className="btn btn-soft btn-sm"
@@ -231,28 +248,32 @@ export function ReportCanvas({
               <span>在助手中精修</span>
             </button>
           )}
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void handleCopy()}>
-            <CopyIcon />
-            <span>复制</span>
-          </button>
-          {report.status !== "failed" && canSendReports && (
+          {!isPending && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void handleCopy()}>
+              <CopyIcon />
+              <span>复制</span>
+            </button>
+          )}
+          {!isPending && report.status !== "failed" && canSendReports && (
             <button type="button" className="btn btn-soft btn-sm" onClick={() => setSendOpen(true)}>
               <SendIcon />
               <span>投递</span>
             </button>
           )}
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => {
-              downloadMarkdownFile(displayedTitle, displayedMarkdown);
-              toast("已开始下载 Markdown 文件");
-            }}
-            title="下载 Markdown"
-            aria-label="下载 Markdown"
-          >
-            <DownloadIcon />
-          </button>
+          {!isPending && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => {
+                downloadMarkdownFile(displayedTitle, displayedMarkdown);
+                toast("已开始下载 Markdown 文件");
+              }}
+              title="下载 Markdown"
+              aria-label="下载 Markdown"
+            >
+              <DownloadIcon />
+            </button>
+          )}
           {!embedded && canWriteReports && (
             <button
               type="button"
@@ -281,12 +302,11 @@ export function ReportCanvas({
           <span className="badge badge-emerald">{report.prompt_name}</span>
         )}
         <span className={`badge badge-${statusMeta.tone}`}>
-          <i className="badge-dot" />
+          <i className={`badge-dot ${isPending ? "is-pulsing" : ""}`} />
           {statusMeta.label}
         </span>
         <span className="badge badge-neutral num">{report.document_count} 篇文章</span>
         <span className="badge badge-neutral num">{report.source_count} 个来源</span>
-        {report.model && <span className="badge badge-indigo">{report.model}</span>}
         <span style={{ marginLeft: "auto", fontSize: 12, color: "var(--ink-3)" }}>
           {formatDate(report.updated_at ?? report.created_at)}
         </span>
@@ -315,7 +335,18 @@ export function ReportCanvas({
           </div>
         )}
 
-        {editMode ? (
+        {isPending ? (
+          <div className="report-pending-box">
+            <span className="badge badge-amber">
+              <i className="badge-dot is-pulsing" />
+              Agent 后台生成中
+            </span>
+            <strong>正在检索资料库并按方案撰写《{report.title}》</strong>
+            <p>
+              Agent 正在隔离容器沙箱中查询目标周期文章、阅读关键内容并生成结构化研报。完成后本页面会自动刷新，您也可以先关闭抽屉继续其他操作。
+            </p>
+          </div>
+        ) : editMode ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div>
               <label className="field-label" htmlFor="report-edit-md">
