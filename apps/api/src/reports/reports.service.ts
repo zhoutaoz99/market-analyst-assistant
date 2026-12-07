@@ -7,20 +7,35 @@ import { SettingsService } from "../settings/settings.service";
 import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
 import { DeliveryService } from "./delivery.service";
 import { LlmService } from "./llm.service";
+import { renderReportPromptTemplate, ReportPromptMode } from "./report-prompt-templates";
 import { normalizeReportDocument } from "./report-document";
 import {
+  CreateReportPromptProfileDto,
+  CreateReportPromptTemplateDto,
   CreateReportScheduleDto,
   GenerateReportDto,
   UpdateReportContentDto,
+  UpdateReportPromptProfileDto,
+  UpdateReportPromptsDto,
+  UpdateReportPromptTemplateDto,
   UpdateReportScheduleDto,
 } from "./reports.dto";
-import { REPORT_PERIOD_UNITS, REPORT_TYPE_LABELS, ReportType } from "./reports.types";
+import {
+  buildDefaultReportSystemPrompt,
+  normalizeCustomSystemPrompt,
+  REPORT_PERIOD_UNITS,
+  REPORT_TYPE_LABELS,
+  ReportType,
+} from "./reports.types";
 
 interface GenerateOptions {
   tenantId: string;
   createdByUserId?: string | null;
   reportType: ReportType;
   groupIds: string[];
+  promptId?: string | null;
+  promptMode?: ReportPromptMode;
+  systemPrompt?: string | null;
   scheduleId?: string;
   periodKey?: string;
   timezone?: string;
@@ -42,6 +57,70 @@ export class ReportsService {
     private readonly settings: SettingsService,
   ) {}
 
+  getReportPrompts(tenantId = DEFAULT_TENANT_ID) {
+    return this.settings.getTenantReportPrompts(tenantId);
+  }
+
+  updateReportPrompts(tenantId: string, dto: UpdateReportPromptsDto, updatedByUserId?: string) {
+    return this.settings.updateTenantReportPrompts(tenantId, dto, updatedByUserId);
+  }
+
+  async createReportPromptProfile(
+    tenantId: string,
+    dto: CreateReportPromptProfileDto,
+    updatedByUserId?: string,
+  ) {
+    if (dto.groupIds?.length) {
+      await this.assertGroupsBelongToTenant(tenantId, dto.groupIds);
+    }
+    return this.settings.createTenantReportPromptProfile(tenantId, dto, updatedByUserId);
+  }
+
+  async updateReportPromptProfile(
+    tenantId: string,
+    profileId: string,
+    dto: UpdateReportPromptProfileDto,
+    updatedByUserId?: string,
+  ) {
+    if (dto.groupIds?.length) {
+      await this.assertGroupsBelongToTenant(tenantId, dto.groupIds);
+    }
+    return this.settings.updateTenantReportPromptProfile(tenantId, profileId, dto, updatedByUserId);
+  }
+
+  deleteReportPromptProfile(
+    tenantId: string,
+    profileId: string,
+    updatedByUserId?: string,
+  ) {
+    return this.settings.deleteTenantReportPromptProfile(tenantId, profileId, updatedByUserId);
+  }
+
+  createReportPromptTemplate(
+    tenantId: string,
+    dto: CreateReportPromptTemplateDto,
+    updatedByUserId?: string,
+  ) {
+    return this.settings.createTenantReportPromptTemplate(tenantId, dto, updatedByUserId);
+  }
+
+  updateReportPromptTemplate(
+    tenantId: string,
+    templateId: string,
+    dto: UpdateReportPromptTemplateDto,
+    updatedByUserId?: string,
+  ) {
+    return this.settings.updateTenantReportPromptTemplate(tenantId, templateId, dto, updatedByUserId);
+  }
+
+  deleteReportPromptTemplate(
+    tenantId: string,
+    templateId: string,
+    updatedByUserId?: string,
+  ) {
+    return this.settings.deleteTenantReportPromptTemplate(tenantId, templateId, updatedByUserId);
+  }
+
   async listSchedules(tenantId = DEFAULT_TENANT_ID) {
     return (
       await this.db.query(
@@ -55,25 +134,35 @@ export class ReportsService {
     if (dto.groupIds?.length) {
       await this.assertGroupsBelongToTenant(tenantId, dto.groupIds);
     }
+    const promptId = dto.promptId?.trim() || "";
+    if (!promptId) {
+      throw new BadRequestException("创建定时推送计划前，请先选择关联的报告方案");
+    }
+    const profileName = await this.assertPromptProfileBelongsToTenant(tenantId, promptId);
+    const scheduleName = dto.name?.trim() || profileName || `${REPORT_TYPE_LABELS[dto.reportType]}定时推送`;
     const result = await this.db.query(
       `INSERT INTO report_schedules(
          id, tenant_id, created_by_user_id, name, report_type, group_ids, timezone,
-         send_time, week_day, month_day, channels, recipients, enabled
+         send_time, week_day, month_day, quarter_month, year_month, channels, recipients, prompt_id, system_prompt, enabled
        )
-       VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13) RETURNING *`,
+       VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17) RETURNING *`,
       [
         createId("sch"),
         tenantId,
         createdByUserId ?? null,
-        dto.name.trim(),
+        scheduleName,
         dto.reportType,
         JSON.stringify(dto.groupIds ?? []),
         dto.timezone ?? "Asia/Shanghai",
         dto.sendTime,
         dto.weekDay ?? 5,
         dto.monthDay ?? 31,
+        dto.quarterMonth ?? 3,
+        dto.yearMonth ?? 12,
         JSON.stringify(dto.channels),
         JSON.stringify(dto.recipients ?? []),
+        promptId,
+        normalizeCustomSystemPrompt(dto.systemPrompt),
         dto.enabled ?? true,
       ],
     );
@@ -84,24 +173,45 @@ export class ReportsService {
     if (dto.groupIds?.length) {
       await this.assertGroupsBelongToTenant(tenantId, dto.groupIds);
     }
+    const shouldUpdatePromptId = dto.promptId !== undefined;
+    const normalizedPromptId = shouldUpdatePromptId ? dto.promptId?.trim() || "" : null;
+    let profileName: string | null = null;
+    if (shouldUpdatePromptId) {
+      if (!normalizedPromptId) {
+        throw new BadRequestException("定时推送计划必须关联到具体的报告方案");
+      }
+      profileName = await this.assertPromptProfileBelongsToTenant(tenantId, normalizedPromptId);
+    }
+    const scheduleName = dto.name?.trim() || profileName || `${REPORT_TYPE_LABELS[dto.reportType]}定时推送`;
+    const shouldUpdatePrompt = dto.systemPrompt !== undefined;
     const result = await this.db.query(
       `UPDATE report_schedules
        SET name=$3, report_type=$4, group_ids=$5::jsonb, timezone=$6, send_time=$7,
-           week_day=$8, month_day=$9, channels=$10::jsonb, recipients=$11::jsonb, enabled=$12, updated_at=now()
+           week_day=$8, month_day=$9, quarter_month=$10, year_month=$11,
+           channels=$12::jsonb, recipients=$13::jsonb, enabled=$14,
+           prompt_id = CASE WHEN $15::boolean THEN $16 ELSE prompt_id END,
+           system_prompt = CASE WHEN $17::boolean THEN $18 ELSE system_prompt END,
+           updated_at=now()
        WHERE id=$1 AND tenant_id=$2 RETURNING *`,
       [
         id,
         tenantId,
-        dto.name.trim(),
+        scheduleName,
         dto.reportType,
         JSON.stringify(dto.groupIds ?? []),
         dto.timezone ?? "Asia/Shanghai",
         dto.sendTime,
         dto.weekDay ?? 5,
         dto.monthDay ?? 31,
+        dto.quarterMonth ?? 3,
+        dto.yearMonth ?? 12,
         JSON.stringify(dto.channels),
         JSON.stringify(dto.recipients ?? []),
         dto.enabled ?? true,
+        shouldUpdatePromptId,
+        normalizedPromptId,
+        shouldUpdatePrompt,
+        shouldUpdatePrompt ? normalizeCustomSystemPrompt(dto.systemPrompt) : null,
       ],
     );
     if (!result.rowCount) throw new NotFoundException("报告计划不存在");
@@ -271,12 +381,57 @@ export class ReportsService {
     return { items: result.rows };
   }
 
-  generateManual(tenantId: string, dto: GenerateReportDto, createdByUserId?: string) {
+  async generateManual(tenantId: string, dto: GenerateReportDto, createdByUserId?: string) {
+    let resolvedOverridePrompt = dto.systemPrompt;
+    if (dto.saveAsDefaultPrompt) {
+      if (dto.promptConfig) {
+        const updated = await this.settings.updateTenantReportPrompts(
+          tenantId,
+          { configs: { [dto.reportType]: dto.promptConfig } },
+          createdByUserId,
+        );
+        if (!normalizeCustomSystemPrompt(resolvedOverridePrompt)) {
+          resolvedOverridePrompt = updated.effective[dto.reportType];
+        }
+      } else if (dto.systemPrompt !== undefined) {
+        await this.settings.updateTenantReportPrompts(
+          tenantId,
+          { [dto.reportType]: dto.systemPrompt },
+          createdByUserId,
+        );
+      }
+    } else if (
+      !normalizeCustomSystemPrompt(resolvedOverridePrompt) &&
+      dto.promptConfig?.mode === "template" &&
+      dto.promptConfig.templateId
+    ) {
+      const current = await this.settings.getTenantReportPrompts(tenantId);
+      const template = current.templates.find((item) => item.id === dto.promptConfig?.templateId);
+      if (!template) {
+        throw new BadRequestException("指定的提示词模板不存在");
+      }
+      resolvedOverridePrompt = renderReportPromptTemplate(
+        template,
+        dto.reportType,
+        dto.promptConfig.templateValues,
+      );
+    }
+    let effectiveGroupIds = dto.groupIds;
+    if (effectiveGroupIds === undefined && dto.promptId?.trim() && typeof this.settings.getTenantReportPrompts === "function") {
+      const current = await this.settings.getTenantReportPrompts(tenantId);
+      const profile = (current.profiles ?? []).find((item) => item.id === dto.promptId?.trim());
+      if (profile?.groupIds?.length) {
+        effectiveGroupIds = profile.groupIds;
+      }
+    }
     return this.generate({
       tenantId,
       createdByUserId,
       reportType: dto.reportType,
-      groupIds: dto.groupIds ?? [],
+      groupIds: effectiveGroupIds ?? [],
+      promptId: dto.promptId ?? null,
+      promptMode: dto.promptConfig?.mode,
+      systemPrompt: resolvedOverridePrompt,
       send: dto.send,
       channels: dto.channels ?? [],
       recipients: dto.recipients ?? [],
@@ -311,9 +466,7 @@ export class ReportsService {
 
     const reportId = createId("rpt");
     const reportLabel = REPORT_TYPE_LABELS[options.reportType];
-    const titleDate = options.reportType === "monthly"
-      ? now.toFormat("yyyy年LL月")
-      : now.toFormat("yyyy年LL月dd日");
+    const titleDate = formatReportTitleDate(options.reportType, now);
     const defaultTitle = `${titleDate} 市场情报${reportLabel}`;
     const llmConfig = await this.settings.get("llm");
     let sourceCount = 0;
@@ -323,7 +476,24 @@ export class ReportsService {
     let model = "rule-based";
     let status = "generated";
     let failure: string | null = null;
+    let usedSystemPrompt: string | null = null;
+    let usedPromptId: string | null = null;
+    let usedPromptName: string | null = null;
     try {
+      const resolvedPromptMeta = await this.resolveSystemPrompt(
+        tenantId,
+        options.reportType,
+        options.promptId,
+        options.systemPrompt,
+        options.promptMode,
+      );
+      usedPromptId = resolvedPromptMeta.promptId;
+      usedPromptName = resolvedPromptMeta.promptName;
+      const effectiveDefaultTitle = usedPromptName
+        ? `${titleDate} ${usedPromptName}`
+        : defaultTitle;
+      title = effectiveDefaultTitle;
+
       const documents = await this.documents.listForReport(
         tenantId,
         start.toUTC().toISO()!,
@@ -335,22 +505,27 @@ export class ReportsService {
       if (!documents.length) {
         const normalized = normalizeReportDocument({
           contentMarkdown: "本期暂无符合条件的新文章。",
-          title: defaultTitle,
+          title: effectiveDefaultTitle,
         });
         title = normalized.title;
         content = normalized.contentMarkdown;
       } else {
+        const systemPrompt = resolvedPromptMeta.systemPrompt;
+        usedSystemPrompt = systemPrompt;
+        const llmSystemPrompt =
+          resolvedPromptMeta.mode === "fulltext"
+            ? `${systemPrompt}\n\n报告周期：${reportLabel}`
+            : systemPrompt;
         const input = documents.map((document, index) =>
           `## ${index + 1}. ${document.title}\n来源：${document.source_name}\n发布时间：${document.published_at}\n链接：${document.canonical_url}\n正文：${String(document.content_markdown ?? "").slice(0, 3500)}`,
         ).join("\n\n");
         const completion = await this.llm.complete(
-          `你是一名严谨的中文市场情报分析师。请基于给定文章形成${reportLabel}。` +
-          "只使用输入中的事实，不杜撰；区分事实与判断；保留关键数字、公司、行业和时间；每条重要结论附文章标题作为来源。输出 Markdown：首行使用一级标题（# 报告标题），各章节使用二级标题（## 章节名）。结构应包含：核心摘要、公司与行业动态、供需/价格/订单/资本开支信号、风险与不确定性、值得持续跟踪的事项、文章索引。",
-          `建议标题：${defaultTitle}\n统计周期：${start.toISO()} 至 ${now.toISO()}\n文章共 ${documentCount} 篇，来源 ${sourceCount} 个。\n\n${input}`,
+          llmSystemPrompt,
+          `建议标题：${effectiveDefaultTitle}\n统计周期：${start.toISO()} 至 ${now.toISO()}\n文章共 ${documentCount} 篇，来源 ${sourceCount} 个。\n\n${input}`,
         );
         const normalized = normalizeReportDocument({
           contentMarkdown: completion.content,
-          fallbackTitle: defaultTitle,
+          fallbackTitle: effectiveDefaultTitle,
         });
         title = normalized.title;
         content = normalized.contentMarkdown;
@@ -359,7 +534,7 @@ export class ReportsService {
     } catch (error) {
       const normalized = normalizeReportDocument({
         contentMarkdown: "报告生成失败，请检查文章数据与 LLM 配置后重试。",
-        title: defaultTitle,
+        title,
       });
       title = normalized.title;
       content = normalized.contentMarkdown;
@@ -370,8 +545,8 @@ export class ReportsService {
     try {
       await this.db.query(
         `INSERT INTO reports(id,tenant_id,created_by_user_id,schedule_id,report_type,period_key,title,content_markdown,source_count,
-           document_count,status,model,error,generated_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::varchar(24),$12,$13,
+           document_count,status,model,error,prompt_id,prompt_name,system_prompt,generated_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::varchar(24),$12,$13,$14,$15,$16,
            CASE WHEN $11::text='generated' THEN now() ELSE NULL END)`,
         [
           reportId,
@@ -387,6 +562,9 @@ export class ReportsService {
           status,
           model,
           failure,
+          usedPromptId,
+          usedPromptName,
+          usedSystemPrompt,
         ],
       );
     } catch (error) {
@@ -407,6 +585,72 @@ export class ReportsService {
     return this.delivery.deliver(report as never, channels ?? ["email"], recipients ?? [], tenantId);
   }
 
+  private async resolveSystemPrompt(
+    tenantId: string,
+    reportType: ReportType,
+    promptId?: string | null,
+    overridePrompt?: string | null,
+    overrideMode?: ReportPromptMode,
+  ): Promise<{ systemPrompt: string; promptId: string | null; promptName: string | null; mode: ReportPromptMode }> {
+    const explicit = normalizeCustomSystemPrompt(overridePrompt);
+    const cleanPromptId = promptId?.trim() || null;
+
+    if (typeof this.settings.getTenantReportPrompts === "function") {
+      const configured = await this.settings.getTenantReportPrompts(tenantId);
+      if (cleanPromptId) {
+        const profile = (configured.profiles ?? []).find((item) => item.id === cleanPromptId);
+        if (profile) {
+          return {
+            systemPrompt: explicit ?? profile.renderedPrompt,
+            promptId: profile.id,
+            promptName: profile.name,
+            mode: explicit ? (overrideMode ?? "fulltext") : profile.mode,
+          };
+        }
+        const builtinPlain = (configured.templates ?? []).find(
+          (item) => item.id === cleanPromptId && item.builtin && item.kind === "fulltext",
+        );
+        if (builtinPlain) {
+          return {
+            systemPrompt: explicit ?? builtinPlain.content,
+            promptId: builtinPlain.id,
+            promptName: builtinPlain.name,
+            mode: overrideMode ?? "fulltext",
+          };
+        }
+      }
+      if (explicit) {
+        return { systemPrompt: explicit, promptId: null, promptName: null, mode: overrideMode ?? "fulltext" };
+      }
+      const effective = normalizeCustomSystemPrompt(configured.effective?.[reportType]);
+      if (effective) {
+        return {
+          systemPrompt: effective,
+          promptId: null,
+          promptName: null,
+          mode: configured.configs?.[reportType]?.mode === "template" ? "template" : "fulltext",
+        };
+      }
+    }
+
+    return {
+      systemPrompt: explicit ?? buildDefaultReportSystemPrompt(reportType),
+      promptId: null,
+      promptName: null,
+      mode: overrideMode ?? "fulltext",
+    };
+  }
+
+  private async assertPromptProfileBelongsToTenant(tenantId: string, promptId: string): Promise<string | null> {
+    if (typeof this.settings.getTenantReportPrompts !== "function") return null;
+    const configured = await this.settings.getTenantReportPrompts(tenantId);
+    const profile = (configured.profiles ?? []).find((item) => item.id === promptId);
+    if (!profile) {
+      throw new BadRequestException("所选的报告方案不存在或不属于当前工作空间");
+    }
+    return profile.name;
+  }
+
   private async assertGroupsBelongToTenant(tenantId: string, groupIds: string[]) {
     const unique = [...new Set(groupIds)];
     const res = await this.db.query<{ count: number }>(
@@ -417,4 +661,11 @@ export class ReportsService {
       throw new BadRequestException("包含不存在或不属于当前工作空间的分组");
     }
   }
+}
+
+function formatReportTitleDate(reportType: ReportType, now: DateTime): string {
+  if (reportType === "monthly") return now.toFormat("yyyy年LL月");
+  if (reportType === "quarterly") return `${now.year}年第${now.quarter}季度`;
+  if (reportType === "yearly") return `${now.year}年`;
+  return now.toFormat("yyyy年LL月dd日");
 }

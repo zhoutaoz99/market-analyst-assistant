@@ -559,7 +559,7 @@ export class IntelBridgeService {
     const title = optionalString(params.title, 300);
     const reportType = requireString(params, "reportType") as ReportType;
     if (!(REPORT_TYPES as readonly string[]).includes(reportType)) {
-      throw new Error(`不支持的报告类型：${reportType}，仅支持 daily、weekly、monthly`);
+      throw new Error(`不支持的报告类型：${reportType}，仅支持 ${REPORT_TYPES.join("、")}`);
     }
     const documentIds = stringArray(params.documentIds, 100);
 

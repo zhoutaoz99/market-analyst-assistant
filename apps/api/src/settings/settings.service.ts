@@ -1,13 +1,78 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
+import {
+  BUILTIN_REPORT_PROMPT_TEMPLATES,
+  DEFAULT_BUILTIN_TEMPLATE_ID,
+  MAX_CUSTOM_PROMPT_TEMPLATES,
+  MAX_REPORT_PROMPT_PROFILES,
+  normalizeTemplateFields,
+  renderReportPromptTemplate,
+  ReportPromptEntryConfig,
+  ReportPromptMode,
+  ReportPromptProfile,
+  ReportPromptTemplate,
+  ReportPromptTemplateField,
+  sanitizeTemplateValues,
+} from "../reports/report-prompt-templates";
+import {
+  buildDefaultReportSystemPrompt,
+  DEFAULT_REPORT_SYSTEM_PROMPTS,
+  normalizeCustomSystemPrompt,
+  REPORT_SYSTEM_PROMPT_MAX_LENGTH,
+  REPORT_TYPE_LABELS,
+  REPORT_TYPES,
+  ReportType,
+} from "../reports/reports.types";
 import {
   DeliverySettings,
   LlmSettings,
   Mp2RssSettings,
   OidcSettings,
   OidcTokenAuthMethod,
+  ReportPromptSettings,
+  ReportPromptSettingsView,
 } from "./settings.types";
+
+interface StoredReportPromptSettings {
+  daily?: string;
+  weekly?: string;
+  monthly?: string;
+  quarterly?: string;
+  yearly?: string;
+  configs?: Partial<Record<ReportType, Partial<ReportPromptEntryConfig>>>;
+  profiles?: ReportPromptProfile[];
+  customTemplates?: ReportPromptTemplate[];
+}
+
+export interface UpdateTenantReportPromptsPatch {
+  daily?: string;
+  weekly?: string;
+  monthly?: string;
+  quarterly?: string;
+  yearly?: string;
+  configs?: Partial<Record<ReportType, Partial<ReportPromptEntryConfig>>>;
+}
+
+export interface UpsertReportPromptProfileInput {
+  name: string;
+  description?: string;
+  reportType: ReportType;
+  groupIds?: string[];
+  mode: ReportPromptMode;
+  fulltext?: string;
+  templateId?: string | null;
+  templateValues?: Record<string, string>;
+}
+
+export interface UpsertReportPromptTemplateInput {
+  name: string;
+  description?: string;
+  kind?: ReportPromptMode;
+  content: string;
+  fields?: Array<Partial<ReportPromptTemplateField>>;
+}
 
 export const DEFAULT_MP2RSS_BASE_URL = "https://mp2rss.bugcode.dev";
 export const DEFAULT_MP2RSS_POLL_INTERVAL_SEC = 1800;
@@ -254,6 +319,622 @@ export class SettingsService {
       [tenantId, JSON.stringify({ sealed }), updatedByUserId ?? null],
     );
     return next;
+  }
+
+  async getTenantReportPrompts(tenantId: string): Promise<ReportPromptSettingsView> {
+    const raw = await this.loadRawTenantReportPrompts(tenantId);
+    return this.buildReportPromptView(raw);
+  }
+
+  async updateTenantReportPrompts(
+    tenantId: string,
+    patch: UpdateTenantReportPromptsPatch,
+    updatedByUserId?: string | null,
+  ): Promise<ReportPromptSettingsView> {
+    const raw = await this.loadRawTenantReportPrompts(tenantId);
+    const currentView = this.buildReportPromptView(raw);
+    const customTemplates = currentView.templates.filter((item) => !item.builtin);
+    const templateById = new Map(currentView.templates.map((item) => [item.id, item]));
+    const nextConfigs = this.cloneConfigsMap(currentView.configs);
+
+    for (const reportType of REPORT_TYPES) {
+      const configPatch = patch.configs?.[reportType];
+      if (configPatch) {
+        const currentEntry = nextConfigs[reportType];
+        const nextMode = configPatch.mode === "template" ? "template" : "fulltext";
+        const nextTemplateValues =
+          configPatch.templateValues !== undefined
+            ? sanitizeTemplateValues(configPatch.templateValues)
+            : currentEntry.templateValues;
+        const nextFulltext =
+          configPatch.fulltext !== undefined
+            ? this.sanitizeReportPromptValue(reportType, configPatch.fulltext)
+            : patch[reportType] !== undefined
+              ? this.sanitizeReportPromptValue(reportType, patch[reportType])
+              : currentEntry.fulltext;
+
+        if (nextMode === "template") {
+          const requestedTemplateId =
+            typeof configPatch.templateId === "string" && configPatch.templateId.trim()
+              ? configPatch.templateId.trim()
+              : currentEntry.templateId || DEFAULT_BUILTIN_TEMPLATE_ID;
+          if (!templateById.has(requestedTemplateId)) {
+            throw new BadRequestException("指定的提示词模板不存在");
+          }
+          nextConfigs[reportType] = {
+            mode: "template",
+            fulltext: nextFulltext,
+            templateId: requestedTemplateId,
+            templateValues: nextTemplateValues,
+          };
+        } else {
+          const nextTemplateId =
+            configPatch.templateId !== undefined
+              ? configPatch.templateId && templateById.has(configPatch.templateId)
+                ? configPatch.templateId
+                : null
+              : currentEntry.templateId;
+          nextConfigs[reportType] = {
+            mode: "fulltext",
+            fulltext: nextFulltext,
+            templateId: nextTemplateId,
+            templateValues: nextTemplateValues,
+          };
+        }
+      } else if (patch[reportType] !== undefined) {
+        nextConfigs[reportType] = {
+          ...nextConfigs[reportType],
+          mode: "fulltext",
+          fulltext: this.sanitizeReportPromptValue(reportType, patch[reportType]),
+        };
+      }
+    }
+
+    const persisted = this.buildStoredReportPrompts(nextConfigs, currentView.profiles, customTemplates);
+    await this.saveRawTenantReportPrompts(tenantId, persisted, updatedByUserId);
+    return this.buildReportPromptView(persisted);
+  }
+
+  async createTenantReportPromptProfile(
+    tenantId: string,
+    input: UpsertReportPromptProfileInput,
+    updatedByUserId?: string | null,
+  ): Promise<{ profile: ReportPromptProfile; settings: ReportPromptSettingsView }> {
+    const raw = await this.loadRawTenantReportPrompts(tenantId);
+    const currentView = this.buildReportPromptView(raw);
+    const customTemplates = currentView.templates.filter((item) => !item.builtin);
+    if (currentView.profiles.length >= MAX_REPORT_PROMPT_PROFILES) {
+      throw new BadRequestException(`每个工作空间最多创建 ${MAX_REPORT_PROMPT_PROFILES} 个报告系统提示词`);
+    }
+
+    const templateById = new Map(currentView.templates.map((item) => [item.id, item]));
+    const nowIso = new Date().toISOString();
+    const profile = this.buildValidatedProfile(createId("rpp"), input, templateById, nowIso, nowIso);
+    const nextProfiles = [...currentView.profiles, profile];
+    const persisted = this.buildStoredReportPrompts(currentView.configs, nextProfiles, customTemplates);
+    await this.saveRawTenantReportPrompts(tenantId, persisted, updatedByUserId);
+    const settings = this.buildReportPromptView(persisted);
+    return {
+      profile: settings.profiles.find((item) => item.id === profile.id) ?? profile,
+      settings,
+    };
+  }
+
+  async updateTenantReportPromptProfile(
+    tenantId: string,
+    profileId: string,
+    input: UpsertReportPromptProfileInput,
+    updatedByUserId?: string | null,
+  ): Promise<{ profile: ReportPromptProfile; settings: ReportPromptSettingsView }> {
+    const raw = await this.loadRawTenantReportPrompts(tenantId);
+    const currentView = this.buildReportPromptView(raw);
+    const customTemplates = currentView.templates.filter((item) => !item.builtin);
+    const index = currentView.profiles.findIndex((item) => item.id === profileId);
+    if (index === -1) {
+      throw new NotFoundException("报告系统提示词不存在");
+    }
+
+    const templateById = new Map(currentView.templates.map((item) => [item.id, item]));
+    const existing = currentView.profiles[index];
+    const nowIso = new Date().toISOString();
+    const profile = this.buildValidatedProfile(
+      profileId,
+      input,
+      templateById,
+      existing.createdAt ?? nowIso,
+      nowIso,
+    );
+    const nextProfiles = currentView.profiles.map((item, idx) => (idx === index ? profile : item));
+    const persisted = this.buildStoredReportPrompts(currentView.configs, nextProfiles, customTemplates);
+    await this.saveRawTenantReportPrompts(tenantId, persisted, updatedByUserId);
+    const settings = this.buildReportPromptView(persisted);
+    return {
+      profile: settings.profiles.find((item) => item.id === profileId) ?? profile,
+      settings,
+    };
+  }
+
+  async deleteTenantReportPromptProfile(
+    tenantId: string,
+    profileId: string,
+    updatedByUserId?: string | null,
+  ): Promise<{ deleted: true; settings: ReportPromptSettingsView }> {
+    const raw = await this.loadRawTenantReportPrompts(tenantId);
+    const currentView = this.buildReportPromptView(raw);
+    const customTemplates = currentView.templates.filter((item) => !item.builtin);
+    const target = currentView.profiles.find((item) => item.id === profileId);
+    if (!target) {
+      throw new NotFoundException("报告系统提示词不存在");
+    }
+
+    await this.db.query(
+      `DELETE FROM report_schedules
+       WHERE tenant_id = $1 AND prompt_id = $2`,
+      [tenantId, profileId],
+    );
+
+    const nextProfiles = currentView.profiles.filter((item) => item.id !== profileId);
+    const persisted = this.buildStoredReportPrompts(currentView.configs, nextProfiles, customTemplates);
+    await this.saveRawTenantReportPrompts(tenantId, persisted, updatedByUserId);
+    return {
+      deleted: true,
+      settings: this.buildReportPromptView(persisted),
+    };
+  }
+
+  async createTenantReportPromptTemplate(
+    tenantId: string,
+    input: UpsertReportPromptTemplateInput,
+    updatedByUserId?: string | null,
+  ): Promise<{ template: ReportPromptTemplate; settings: ReportPromptSettingsView }> {
+    const raw = await this.loadRawTenantReportPrompts(tenantId);
+    const currentView = this.buildReportPromptView(raw);
+    const customTemplates = currentView.templates.filter((item) => !item.builtin);
+    if (customTemplates.length >= MAX_CUSTOM_PROMPT_TEMPLATES) {
+      throw new BadRequestException(`每个工作空间最多创建 ${MAX_CUSTOM_PROMPT_TEMPLATES} 个自定义提示词模板`);
+    }
+
+    const template = this.buildValidatedCustomTemplate(createId("ptpl"), input);
+    const nextCustomTemplates = [...customTemplates, template];
+    const persisted = this.buildStoredReportPrompts(
+      currentView.configs,
+      currentView.profiles,
+      nextCustomTemplates,
+    );
+    await this.saveRawTenantReportPrompts(tenantId, persisted, updatedByUserId);
+    return {
+      template,
+      settings: this.buildReportPromptView(persisted),
+    };
+  }
+
+  async updateTenantReportPromptTemplate(
+    tenantId: string,
+    templateId: string,
+    input: UpsertReportPromptTemplateInput,
+    updatedByUserId?: string | null,
+  ): Promise<{ template: ReportPromptTemplate; settings: ReportPromptSettingsView }> {
+    if (BUILTIN_REPORT_PROMPT_TEMPLATES.some((item) => item.id === templateId)) {
+      throw new BadRequestException("系统预置模板不可直接修改，请复制为自定义模板后再编辑");
+    }
+    const raw = await this.loadRawTenantReportPrompts(tenantId);
+    const currentView = this.buildReportPromptView(raw);
+    const customTemplates = currentView.templates.filter((item) => !item.builtin);
+    const index = customTemplates.findIndex((item) => item.id === templateId);
+    if (index === -1) {
+      throw new NotFoundException("提示词模板不存在");
+    }
+
+    const template = this.buildValidatedCustomTemplate(templateId, input);
+    const nextCustomTemplates = customTemplates.map((item, idx) => (idx === index ? template : item));
+    const persisted = this.buildStoredReportPrompts(
+      currentView.configs,
+      currentView.profiles,
+      nextCustomTemplates,
+    );
+    await this.saveRawTenantReportPrompts(tenantId, persisted, updatedByUserId);
+    return {
+      template,
+      settings: this.buildReportPromptView(persisted),
+    };
+  }
+
+  async deleteTenantReportPromptTemplate(
+    tenantId: string,
+    templateId: string,
+    updatedByUserId?: string | null,
+  ): Promise<{ deleted: true; settings: ReportPromptSettingsView }> {
+    if (BUILTIN_REPORT_PROMPT_TEMPLATES.some((item) => item.id === templateId)) {
+      throw new BadRequestException("系统预置模板不可删除");
+    }
+    const raw = await this.loadRawTenantReportPrompts(tenantId);
+    const currentView = this.buildReportPromptView(raw);
+    const customTemplates = currentView.templates.filter((item) => !item.builtin);
+    const target = customTemplates.find((item) => item.id === templateId);
+    if (!target) {
+      throw new NotFoundException("提示词模板不存在");
+    }
+
+    const nextConfigs = this.cloneConfigsMap(currentView.configs);
+    for (const reportType of REPORT_TYPES) {
+      if (nextConfigs[reportType].templateId === templateId) {
+        if (nextConfigs[reportType].mode === "template") {
+          const snapshot = renderReportPromptTemplate(target, reportType, nextConfigs[reportType].templateValues);
+          nextConfigs[reportType] = {
+            mode: "fulltext",
+            fulltext: this.sanitizeReportPromptValue(reportType, snapshot),
+            templateId: null,
+            templateValues: {},
+          };
+        } else {
+          nextConfigs[reportType] = {
+            ...nextConfigs[reportType],
+            templateId: null,
+            templateValues: {},
+          };
+        }
+      }
+    }
+
+    const nextProfiles: ReportPromptProfile[] = currentView.profiles.map((profile) => {
+      if (profile.templateId !== templateId) return profile;
+      if (profile.mode === "template") {
+        const snapshot = renderReportPromptTemplate(target, profile.reportType, profile.templateValues);
+        return {
+          ...profile,
+          mode: "fulltext",
+          fulltext: snapshot || buildDefaultReportSystemPrompt(profile.reportType),
+          templateId: null,
+          templateValues: {},
+          renderedPrompt: snapshot || buildDefaultReportSystemPrompt(profile.reportType),
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      return {
+        ...profile,
+        templateId: null,
+        templateValues: {},
+      };
+    });
+
+    const nextCustomTemplates = customTemplates.filter((item) => item.id !== templateId);
+    const persisted = this.buildStoredReportPrompts(nextConfigs, nextProfiles, nextCustomTemplates);
+    await this.saveRawTenantReportPrompts(tenantId, persisted, updatedByUserId);
+    return {
+      deleted: true,
+      settings: this.buildReportPromptView(persisted),
+    };
+  }
+
+  private cloneConfigsMap(configs: Record<ReportType, ReportPromptEntryConfig>): Record<ReportType, ReportPromptEntryConfig> {
+    const out = {} as Record<ReportType, ReportPromptEntryConfig>;
+    for (const reportType of REPORT_TYPES) {
+      out[reportType] = {
+        ...configs[reportType],
+        templateValues: { ...configs[reportType].templateValues },
+      };
+    }
+    return out;
+  }
+
+  private async loadRawTenantReportPrompts(tenantId: string): Promise<StoredReportPromptSettings | null> {
+    const result = await this.db.query<{ value: StoredReportPromptSettings | null }>(
+      "SELECT value FROM tenant_settings WHERE tenant_id = $1 AND key = 'report_prompts'",
+      [tenantId],
+    );
+    return result.rowCount ? result.rows[0]?.value ?? null : null;
+  }
+
+  private async saveRawTenantReportPrompts(
+    tenantId: string,
+    payload: StoredReportPromptSettings,
+    updatedByUserId?: string | null,
+  ) {
+    await this.db.query(
+      `INSERT INTO tenant_settings(tenant_id, key, value, updated_by_user_id, updated_at)
+       VALUES ($1, 'report_prompts', $2::jsonb, $3, now())
+       ON CONFLICT(tenant_id, key)
+       DO UPDATE SET value = EXCLUDED.value, updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = now()`,
+      [tenantId, JSON.stringify(payload), updatedByUserId ?? null],
+    );
+  }
+
+  private buildValidatedProfile(
+    id: string,
+    input: UpsertReportPromptProfileInput,
+    templateById: Map<string, ReportPromptTemplate>,
+    createdAt: string,
+    updatedAt: string,
+  ): ReportPromptProfile {
+    const name = input.name?.trim().slice(0, 80) ?? "";
+    if (!name) throw new BadRequestException("请填写报告提示词名称");
+    const reportType: ReportType = (REPORT_TYPES as readonly string[]).includes(input.reportType)
+      ? input.reportType
+      : "daily";
+    const groupIds = this.sanitizeGroupIds(input.groupIds);
+    const description = input.description?.trim().slice(0, 240) ?? "";
+    const mode: ReportPromptMode = input.mode === "template" ? "template" : "fulltext";
+    const templateValues = sanitizeTemplateValues(input.templateValues);
+    const cleanedFulltext = normalizeCustomSystemPrompt(input.fulltext)?.slice(0, REPORT_SYSTEM_PROMPT_MAX_LENGTH) ?? "";
+
+    if (mode === "template") {
+      const templateId = input.templateId?.trim() || DEFAULT_BUILTIN_TEMPLATE_ID;
+      const template = templateById.get(templateId);
+      if (!template) throw new BadRequestException("指定的提示词模板不存在");
+      const renderedPrompt =
+        renderReportPromptTemplate(template, reportType, templateValues) ||
+        buildDefaultReportSystemPrompt(reportType);
+      return {
+        id,
+        name,
+        description,
+        reportType,
+        groupIds,
+        mode: "template",
+        fulltext: cleanedFulltext,
+        templateId,
+        templateValues,
+        renderedPrompt,
+        createdAt,
+        updatedAt,
+      };
+    }
+
+    const fulltext = cleanedFulltext || buildDefaultReportSystemPrompt(reportType);
+    const optionalTemplateId =
+      input.templateId?.trim() && templateById.has(input.templateId.trim()) ? input.templateId.trim() : null;
+    return {
+      id,
+      name,
+      description,
+      reportType,
+      groupIds,
+      mode: "fulltext",
+      fulltext,
+      templateId: optionalTemplateId,
+      templateValues,
+      renderedPrompt: fulltext,
+      createdAt,
+      updatedAt,
+    };
+  }
+
+  private sanitizeGroupIds(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== "string") continue;
+      const cleaned = item.trim().slice(0, 40);
+      if (!cleaned || seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      out.push(cleaned);
+      if (out.length >= 50) break;
+    }
+    return out;
+  }
+
+  private buildValidatedCustomTemplate(id: string, input: UpsertReportPromptTemplateInput): ReportPromptTemplate {
+    const name = input.name?.trim().slice(0, 80) ?? "";
+    if (!name) throw new BadRequestException("请填写报告提示词名称");
+    const content = input.content?.trim().slice(0, REPORT_SYSTEM_PROMPT_MAX_LENGTH) ?? "";
+    if (!content) throw new BadRequestException("请填写提示词正文内容");
+    const description = input.description?.trim().slice(0, 240) ?? "";
+    const kind: ReportPromptMode = input.kind === "fulltext" ? "fulltext" : "template";
+    return {
+      id,
+      name,
+      description,
+      kind,
+      content,
+      fields: kind === "fulltext" ? [] : normalizeTemplateFields(content, input.fields),
+      builtin: false,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  private buildStoredReportPrompts(
+    configs: Record<ReportType, ReportPromptEntryConfig>,
+    profiles: ReportPromptProfile[],
+    customTemplates: ReportPromptTemplate[],
+  ): StoredReportPromptSettings {
+    const preview = this.buildReportPromptView({ configs, profiles, customTemplates });
+    return {
+      daily: preview.prompts.daily,
+      weekly: preview.prompts.weekly,
+      monthly: preview.prompts.monthly,
+      quarterly: preview.prompts.quarterly,
+      yearly: preview.prompts.yearly,
+      configs: preview.configs,
+      profiles: preview.profiles,
+      customTemplates,
+    };
+  }
+
+  private sanitizeStoredProfiles(
+    raw: unknown,
+    templateById: Map<string, ReportPromptTemplate>,
+  ): ReportPromptProfile[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const list: ReportPromptProfile[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const candidate = item as Partial<ReportPromptProfile>;
+      const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
+      const name = typeof candidate.name === "string" ? candidate.name.trim().slice(0, 80) : "";
+      if (!id || !name || seen.has(id)) continue;
+      seen.add(id);
+      const reportType: ReportType = (REPORT_TYPES as readonly string[]).includes(String(candidate.reportType))
+        ? (candidate.reportType as ReportType)
+        : "daily";
+      const description =
+        typeof candidate.description === "string" ? candidate.description.trim().slice(0, 240) : "";
+      const candidateTemplateId =
+        typeof candidate.templateId === "string" && templateById.has(candidate.templateId)
+          ? candidate.templateId
+          : null;
+      const templateValues = sanitizeTemplateValues(candidate.templateValues);
+      const mode: ReportPromptMode =
+        candidate.mode === "template" && candidateTemplateId ? "template" : "fulltext";
+      const fulltext =
+        normalizeCustomSystemPrompt(candidate.fulltext)?.slice(0, REPORT_SYSTEM_PROMPT_MAX_LENGTH) ?? "";
+      const renderedPrompt =
+        mode === "template" && candidateTemplateId
+          ? renderReportPromptTemplate(templateById.get(candidateTemplateId)!, reportType, templateValues) ||
+            buildDefaultReportSystemPrompt(reportType)
+          : fulltext || buildDefaultReportSystemPrompt(reportType);
+      list.push({
+        id,
+        name,
+        description,
+        reportType,
+        groupIds: this.sanitizeGroupIds(candidate.groupIds),
+        mode,
+        fulltext: mode === "fulltext" ? renderedPrompt : fulltext,
+        templateId: candidateTemplateId,
+        templateValues,
+        renderedPrompt,
+        ...(typeof candidate.createdAt === "string" ? { createdAt: candidate.createdAt } : {}),
+        ...(typeof candidate.updatedAt === "string" ? { updatedAt: candidate.updatedAt } : {}),
+      });
+      if (list.length >= MAX_REPORT_PROMPT_PROFILES) break;
+    }
+    return list;
+  }
+
+  private sanitizeStoredCustomTemplates(raw: unknown): ReportPromptTemplate[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>(BUILTIN_REPORT_PROMPT_TEMPLATES.map((item) => item.id));
+    const list: ReportPromptTemplate[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const candidate = item as Partial<ReportPromptTemplate>;
+      const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
+      const name = typeof candidate.name === "string" ? candidate.name.trim().slice(0, 80) : "";
+      const content =
+        typeof candidate.content === "string"
+          ? candidate.content.trim().slice(0, REPORT_SYSTEM_PROMPT_MAX_LENGTH)
+          : "";
+      if (!id || !name || !content || seen.has(id)) continue;
+      seen.add(id);
+      const kind: ReportPromptMode = candidate.kind === "fulltext" ? "fulltext" : "template";
+      list.push({
+        id,
+        name,
+        description: typeof candidate.description === "string" ? candidate.description.trim().slice(0, 240) : "",
+        kind,
+        content,
+        fields:
+          kind === "fulltext"
+            ? []
+            : normalizeTemplateFields(content, Array.isArray(candidate.fields) ? candidate.fields : undefined),
+        builtin: false,
+        ...(typeof candidate.updatedAt === "string" ? { updatedAt: candidate.updatedAt } : {}),
+      });
+      if (list.length >= MAX_CUSTOM_PROMPT_TEMPLATES) break;
+    }
+    return list;
+  }
+
+  private sanitizeReportPromptValue(reportType: ReportType, raw: unknown): string {
+    const cleaned = normalizeCustomSystemPrompt(raw);
+    if (!cleaned) return "";
+    const trimmed = cleaned.slice(0, REPORT_SYSTEM_PROMPT_MAX_LENGTH);
+    return trimmed === DEFAULT_REPORT_SYSTEM_PROMPTS[reportType] ? "" : trimmed;
+  }
+
+  private buildReportPromptView(raw: StoredReportPromptSettings | null | undefined): ReportPromptSettingsView {
+    const source = raw && typeof raw === "object" ? raw : {};
+    const customTemplates = this.sanitizeStoredCustomTemplates(source.customTemplates);
+    const templates: ReportPromptTemplate[] = [
+      ...BUILTIN_REPORT_PROMPT_TEMPLATES.map((item) => ({
+        ...item,
+        fields: item.fields.map((field) => ({
+          ...field,
+          ...(field.options ? { options: [...field.options] } : {}),
+        })),
+      })),
+      ...customTemplates,
+    ];
+    const templateById = new Map(templates.map((item) => [item.id, item]));
+
+    const configs = {} as Record<ReportType, ReportPromptEntryConfig>;
+    const prompts = {} as ReportPromptSettings;
+    const effective = {} as ReportPromptSettings;
+    const customized = {} as Record<ReportType, boolean>;
+
+    for (const reportType of REPORT_TYPES) {
+      const rawEntry = source.configs?.[reportType];
+      const fallbackFulltext = this.sanitizeReportPromptValue(reportType, source[reportType]);
+      const fulltext =
+        rawEntry?.fulltext !== undefined
+          ? this.sanitizeReportPromptValue(reportType, rawEntry.fulltext)
+          : fallbackFulltext;
+      const candidateTemplateId =
+        typeof rawEntry?.templateId === "string" && templateById.has(rawEntry.templateId)
+          ? rawEntry.templateId
+          : null;
+      const templateValues = sanitizeTemplateValues(rawEntry?.templateValues);
+      const mode = rawEntry?.mode === "template" && candidateTemplateId ? "template" : "fulltext";
+
+      configs[reportType] = {
+        mode,
+        fulltext,
+        templateId: candidateTemplateId,
+        templateValues,
+      };
+
+      if (mode === "template" && candidateTemplateId) {
+        const rendered = renderReportPromptTemplate(
+          templateById.get(candidateTemplateId)!,
+          reportType,
+          templateValues,
+        );
+        const resolved = rendered || DEFAULT_REPORT_SYSTEM_PROMPTS[reportType];
+        effective[reportType] = resolved;
+        prompts[reportType] = resolved === DEFAULT_REPORT_SYSTEM_PROMPTS[reportType] ? "" : resolved;
+        customized[reportType] = true;
+      } else {
+        prompts[reportType] = fulltext;
+        effective[reportType] = fulltext || DEFAULT_REPORT_SYSTEM_PROMPTS[reportType];
+        customized[reportType] = Boolean(fulltext);
+      }
+    }
+
+    let profiles: ReportPromptProfile[];
+    if (Array.isArray(source.profiles)) {
+      profiles = this.sanitizeStoredProfiles(source.profiles, templateById);
+    } else {
+      // One-time seamless migration for workspaces that configured legacy per-type slots before multi-profiles
+      profiles = [];
+      for (const reportType of REPORT_TYPES) {
+        if (!customized[reportType]) continue;
+        const entry = configs[reportType];
+        profiles.push({
+          id: `rpp_legacy_${reportType}`,
+          name: `自定义${REPORT_TYPE_LABELS[reportType]}`,
+          description: "由原工作空间默认提示词自动迁移",
+          reportType,
+          groupIds: [],
+          mode: entry.mode,
+          fulltext: entry.mode === "fulltext" ? effective[reportType] : entry.fulltext,
+          templateId: entry.templateId,
+          templateValues: { ...entry.templateValues },
+          renderedPrompt: effective[reportType],
+        });
+      }
+    }
+
+    return {
+      profiles,
+      templates,
+      defaults: { ...DEFAULT_REPORT_SYSTEM_PROMPTS },
+      prompts,
+      effective,
+      customized,
+      configs,
+    };
   }
 
   async updateMp2RssPollInterval(pollIntervalSec: number): Promise<Mp2RssSettings> {

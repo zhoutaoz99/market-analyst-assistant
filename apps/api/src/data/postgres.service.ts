@@ -200,15 +200,21 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         id VARCHAR(40) PRIMARY KEY,
         name TEXT NOT NULL,
         report_type VARCHAR(16) NOT NULL CONSTRAINT report_schedules_report_type_check
-          CHECK (report_type IN ('daily', 'weekly', 'monthly')),
+          CHECK (report_type IN ('daily', 'weekly', 'monthly', 'quarterly', 'yearly')),
         group_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
         timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai',
         send_time VARCHAR(5) NOT NULL DEFAULT '18:00',
         week_day INTEGER NOT NULL DEFAULT 5 CHECK (week_day BETWEEN 1 AND 7),
         month_day INTEGER NOT NULL DEFAULT 31 CONSTRAINT report_schedules_month_day_check
           CHECK (month_day BETWEEN 1 AND 31),
+        quarter_month INTEGER NOT NULL DEFAULT 3 CONSTRAINT report_schedules_quarter_month_check
+          CHECK (quarter_month BETWEEN 1 AND 3),
+        year_month INTEGER NOT NULL DEFAULT 12 CONSTRAINT report_schedules_year_month_check
+          CHECK (year_month BETWEEN 1 AND 12),
         channels JSONB NOT NULL DEFAULT '["email"]'::jsonb,
         recipients JSONB NOT NULL DEFAULT '[]'::jsonb,
+        prompt_id VARCHAR(64),
+        system_prompt TEXT,
         enabled BOOLEAN NOT NULL DEFAULT TRUE,
         last_run_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -216,12 +222,22 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       );
 
       ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS month_day INTEGER NOT NULL DEFAULT 31;
+      ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS quarter_month INTEGER NOT NULL DEFAULT 3;
+      ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS year_month INTEGER NOT NULL DEFAULT 12;
+      ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS prompt_id VARCHAR(64);
+      ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS system_prompt TEXT;
       ALTER TABLE report_schedules DROP CONSTRAINT IF EXISTS report_schedules_report_type_check;
       ALTER TABLE report_schedules ADD CONSTRAINT report_schedules_report_type_check
-        CHECK (report_type IN ('daily', 'weekly', 'monthly'));
+        CHECK (report_type IN ('daily', 'weekly', 'monthly', 'quarterly', 'yearly'));
       ALTER TABLE report_schedules DROP CONSTRAINT IF EXISTS report_schedules_month_day_check;
       ALTER TABLE report_schedules ADD CONSTRAINT report_schedules_month_day_check
         CHECK (month_day BETWEEN 1 AND 31);
+      ALTER TABLE report_schedules DROP CONSTRAINT IF EXISTS report_schedules_quarter_month_check;
+      ALTER TABLE report_schedules ADD CONSTRAINT report_schedules_quarter_month_check
+        CHECK (quarter_month BETWEEN 1 AND 3);
+      ALTER TABLE report_schedules DROP CONSTRAINT IF EXISTS report_schedules_year_month_check;
+      ALTER TABLE report_schedules ADD CONSTRAINT report_schedules_year_month_check
+        CHECK (year_month BETWEEN 1 AND 12);
 
       CREATE TABLE IF NOT EXISTS reports (
         id VARCHAR(40) PRIMARY KEY,
@@ -235,11 +251,17 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         status VARCHAR(24) NOT NULL DEFAULT 'generated',
         model TEXT,
         error TEXT,
+        prompt_id VARCHAR(64),
+        prompt_name TEXT,
+        system_prompt TEXT,
         generated_at TIMESTAMPTZ,
         sent_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
+      ALTER TABLE reports ADD COLUMN IF NOT EXISTS prompt_id VARCHAR(64);
+      ALTER TABLE reports ADD COLUMN IF NOT EXISTS prompt_name TEXT;
+      ALTER TABLE reports ADD COLUMN IF NOT EXISTS system_prompt TEXT;
       CREATE UNIQUE INDEX IF NOT EXISTS ux_reports_schedule_period
         ON reports(schedule_id, period_key) WHERE schedule_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS ix_reports_created ON reports(created_at DESC);
@@ -438,12 +460,38 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
 
       CREATE TABLE IF NOT EXISTS tenant_settings (
         tenant_id VARCHAR(40) NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-        key VARCHAR(64) NOT NULL CHECK (key IN ('delivery')),
+        key VARCHAR(64) NOT NULL CONSTRAINT tenant_settings_key_check
+          CHECK (key IN ('delivery', 'report_prompts')),
         value JSONB NOT NULL DEFAULT '{}'::jsonb,
         updated_by_user_id VARCHAR(40) REFERENCES users(id) ON DELETE SET NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY (tenant_id, key)
       );
+      DO $tenant_settings_key_migration$
+      DECLARE
+        v_con RECORD;
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1
+          FROM pg_constraint
+          WHERE conrelid = 'tenant_settings'::regclass
+            AND conname = 'tenant_settings_key_check'
+            AND pg_get_constraintdef(oid) LIKE '%report_prompts%'
+        ) THEN
+          FOR v_con IN
+            SELECT conname
+            FROM pg_constraint
+            WHERE conrelid = 'tenant_settings'::regclass
+              AND contype = 'c'
+              AND pg_get_constraintdef(oid) LIKE '%key%'
+          LOOP
+            EXECUTE format('ALTER TABLE tenant_settings DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+          END LOOP;
+          ALTER TABLE tenant_settings ADD CONSTRAINT tenant_settings_key_check
+            CHECK (key IN ('delivery', 'report_prompts'));
+        END IF;
+      END
+      $tenant_settings_key_migration$;
 
       -- Incremental multi-tenant columns on legacy tables
       ALTER TABLE users ADD COLUMN IF NOT EXISTS is_platform_admin BOOLEAN NOT NULL DEFAULT FALSE;

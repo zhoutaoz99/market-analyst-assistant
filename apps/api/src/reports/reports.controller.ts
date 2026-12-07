@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from "@nestjs/common";
 import {
   CurrentTenantId,
   CurrentUser,
@@ -9,9 +9,14 @@ import {
 import { PublicUser } from "../auth/auth.types";
 import { LlmService } from "./llm.service";
 import {
+  CreateReportPromptProfileDto,
+  CreateReportPromptTemplateDto,
   CreateReportScheduleDto,
   GenerateReportDto,
   UpdateReportContentDto,
+  UpdateReportPromptProfileDto,
+  UpdateReportPromptsDto,
+  UpdateReportPromptTemplateDto,
   UpdateReportScheduleDto,
 } from "./reports.dto";
 import { ReportsService } from "./reports.service";
@@ -56,6 +61,84 @@ export class ReportsController {
   @Get("reports")
   list(@CurrentTenantId() tenantId: string, @Query("limit") limit?: string) {
     return this.reports.listReports(tenantId, Number(limit ?? 50));
+  }
+
+  @RequirePermissions("reports:read")
+  @Get("reports/prompts")
+  getPrompts(@CurrentTenantId() tenantId: string) {
+    return this.reports.getReportPrompts(tenantId);
+  }
+
+  @RequirePermissions("reports:write")
+  @Put("reports/prompts")
+  updatePrompts(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Body() dto: UpdateReportPromptsDto,
+  ) {
+    return this.reports.updateReportPrompts(tenantId, dto, actor?.id);
+  }
+
+  @RequirePermissions("reports:write")
+  @Post("reports/prompt-profiles")
+  createPromptProfile(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Body() dto: CreateReportPromptProfileDto,
+  ) {
+    return this.reports.createReportPromptProfile(tenantId, dto, actor?.id);
+  }
+
+  @RequirePermissions("reports:write")
+  @Patch("reports/prompt-profiles/:id")
+  updatePromptProfile(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Param("id") id: string,
+    @Body() dto: UpdateReportPromptProfileDto,
+  ) {
+    return this.reports.updateReportPromptProfile(tenantId, id, dto, actor?.id);
+  }
+
+  @RequirePermissions("reports:write")
+  @Delete("reports/prompt-profiles/:id")
+  deletePromptProfile(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Param("id") id: string,
+  ) {
+    return this.reports.deleteReportPromptProfile(tenantId, id, actor?.id);
+  }
+
+  @RequirePermissions("reports:write")
+  @Post("reports/prompt-templates")
+  createPromptTemplate(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Body() dto: CreateReportPromptTemplateDto,
+  ) {
+    return this.reports.createReportPromptTemplate(tenantId, dto, actor?.id);
+  }
+
+  @RequirePermissions("reports:write")
+  @Patch("reports/prompt-templates/:id")
+  updatePromptTemplate(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Param("id") id: string,
+    @Body() dto: UpdateReportPromptTemplateDto,
+  ) {
+    return this.reports.updateReportPromptTemplate(tenantId, id, dto, actor?.id);
+  }
+
+  @RequirePermissions("reports:write")
+  @Delete("reports/prompt-templates/:id")
+  deletePromptTemplate(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Param("id") id: string,
+  ) {
+    return this.reports.deleteReportPromptTemplate(tenantId, id, actor?.id);
   }
 
   @RequirePermissions("reports:read")

@@ -1,3 +1,10 @@
+import type {
+  ReportPromptEntryConfig,
+  ReportPromptProfile,
+  ReportPromptTemplate,
+} from "../reports/report-prompt-templates";
+import type { ReportType } from "../reports/reports.types";
+
 export interface LlmSettings {
   baseUrl: string;
   apiKey: string;
@@ -21,6 +28,18 @@ export interface DeliverySettings {
   mailFrom: string;
   webhookUrl: string;
   webhookBearerToken: string;
+}
+
+export type ReportPromptSettings = Record<ReportType, string>;
+
+export interface ReportPromptSettingsView {
+  profiles: ReportPromptProfile[];
+  templates: ReportPromptTemplate[];
+  defaults: ReportPromptSettings;
+  prompts: ReportPromptSettings;
+  effective: ReportPromptSettings;
+  customized: Record<ReportType, boolean>;
+  configs: Record<ReportType, ReportPromptEntryConfig>;
 }
 
 export type OidcTokenAuthMethod = "client_secret_basic" | "client_secret_post" | "none";

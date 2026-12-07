@@ -50,7 +50,7 @@ intel reports create --file reports/draft.md --type daily --docs doc_1,doc_2
 intel reports update <reportId> --file reports/<reportId>.md --instruction "压缩核心摘要为3条"
 \`\`\`
 
-- \`reportType\`（\`--type\`）仅支持：\`daily\`、\`weekly\`、\`monthly\`。
+- \`reportType\`（\`--type\`）支持：\`daily\`（日报）、\`weekly\`（周报）、\`monthly\`（月报）、\`quarterly\`（季报）、\`yearly\`（年报）。
 - \`--file\` 必须是 \`reports/\` 或 \`scratch/\` 下的相对路径；报告标题直接取自文件首行一级标题（\`# 标题\`），无需重复传 \`--title\`。
 - \`--docs\` 填写本次报告实际引用过的文章 ID（逗号分隔）。
 `,
@@ -66,6 +66,8 @@ intel reports update <reportId> --file reports/<reportId>.md --instruction "压�
 - **日报（daily）**：默认当天 00:00:00 至当前时间。
 - **周报（weekly）**：默认本周一 00:00:00 至当前时间。
 - **月报（monthly）**：默认本月 1 日 00:00:00 至当前时间。
+- **季报（quarterly）**：默认本季度首日 00:00:00 至当前时间。
+- **年报（yearly）**：默认本年 1 月 1 日 00:00:00 至当前时间。
 - 若用户明确指定时间范围（例如「昨天」「最近 7 天」「8 月份」），严格以用户要求为准。
 
 ## 2. 标准执行流程
@@ -73,7 +75,7 @@ intel reports update <reportId> --file reports/<reportId>.md --instruction "压�
 2. 执行 \`intel articles search ...\` 检索真实文章；必要时用 \`grep\` / \`read\` / \`intel articles get\` 核实核心数字与原文细节。
 3. 若检索结果为 0 篇，如实告知当前范围暂无入库文章，绝不杜撰内容。
 4. 使用 \`write\` 工具将完整 Markdown 报告写入 \`reports/draft.md\`（首行必须为一级标题 \`# 报告标题\`，各章节用二级标题 \`##\`；长报告可用 \`write\` 起草后再用 \`edit\` 打磨校对）。
-5. 执行 \`intel reports create --file reports/draft.md --type <daily|weekly|monthly> --docs <id1,id2,...>\` 将报告保存到报告中心（系统自动以首行 \`# 标题\` 作为报告标题）。
+5. 执行 \`intel reports create --file reports/draft.md --type <daily|weekly|monthly|quarterly|yearly> --docs <id1,id2,...>\` 将报告保存到报告中心（系统自动以首行 \`# 标题\` 作为报告标题）。
 6. 最终给用户的回复保持简洁：概括核心结论与保存状态，提示用户可在右侧预览、下载或继续对话微调。
 
 ## 3. 报告内容结构要求

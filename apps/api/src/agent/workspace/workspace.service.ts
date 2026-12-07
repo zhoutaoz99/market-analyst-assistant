@@ -2,6 +2,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { ReportPromptProfile } from "../../reports/report-prompt-templates";
+import { REPORT_TYPE_LABELS, REPORT_TYPES, ReportType } from "../../reports/reports.types";
 import { BUILTIN_AGENT_SKILLS } from "./skills.registry";
 import { sanitizeWorkspaceSegment, WorkspacePathGuard } from "./workspace-guard";
 
@@ -11,6 +13,8 @@ export interface WorkspacePrepareOptions {
   canWriteReports: boolean;
   currentTimeLabel: string;
   activeReport?: { id: string; title: string } | null;
+  customReportPrompts?: Partial<Record<ReportType, string>>;
+  reportPromptProfiles?: ReportPromptProfile[];
 }
 
 export interface WorkspaceSession {
@@ -83,9 +87,17 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
     ]);
 
     await Promise.all([
-      ...BUILTIN_AGENT_SKILLS.map((skill) =>
-        fs.writeFile(path.join(rootDir, skill.relativePath), skill.content, "utf8"),
-      ),
+      ...BUILTIN_AGENT_SKILLS.map((skill) => {
+        const content =
+          skill.id === "report-writing"
+            ? appendCustomReportPromptsToSkill(
+                skill.content,
+                options.customReportPrompts,
+                options.reportPromptProfiles,
+              )
+            : skill.content;
+        return fs.writeFile(path.join(rootDir, skill.relativePath), content, "utf8");
+      }),
       fs.writeFile(
         path.join(rootDir, "WORKSPACE.md"),
         renderWorkspaceGuide(options),
@@ -180,6 +192,36 @@ async function emptyDirectory(dirPath: string): Promise<void> {
   await Promise.all(
     entries.map((entry) => fs.rm(path.join(dirPath, entry), { recursive: true, force: true })),
   );
+}
+
+function appendCustomReportPromptsToSkill(
+  baseContent: string,
+  customReportPrompts?: Partial<Record<ReportType, string>>,
+  reportPromptProfiles?: ReportPromptProfile[],
+): string {
+  const sections: string[] = [];
+  for (const profile of reportPromptProfiles ?? []) {
+    const prompt = profile.renderedPrompt?.trim();
+    if (!prompt) continue;
+    sections.push(
+      `### ${profile.name}（${REPORT_TYPE_LABELS[profile.reportType]} / ${profile.reportType}）\n${prompt}`,
+    );
+  }
+  if (!sections.length && customReportPrompts) {
+    for (const type of REPORT_TYPES) {
+      const prompt = customReportPrompts[type]?.trim();
+      if (!prompt) continue;
+      sections.push(`### ${REPORT_TYPE_LABELS[type]}（${type}）\n${prompt}`);
+    }
+  }
+  if (!sections.length) return baseContent;
+  return `${baseContent.trimEnd()}
+
+## 5. 当前工作空间自定义报告系统提示词
+若用户未在本次对话中另行指定报告侧重方向或章节结构，撰写对应报告时应优先遵循以下工作空间配置的报告系统提示词：
+
+${sections.join("\n\n")}
+`;
 }
 
 function renderWorkspaceGuide(options: WorkspacePrepareOptions): string {

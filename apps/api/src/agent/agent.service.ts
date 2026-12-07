@@ -9,7 +9,9 @@ import {
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import { LlmToolCall } from "../llm/llm.service";
+import { ReportPromptProfile } from "../reports/report-prompt-templates";
 import { ReportsService } from "../reports/reports.service";
+import { REPORT_TYPE_LABELS, REPORT_TYPES, ReportType } from "../reports/reports.types";
 import { PiAgentRunner } from "./kernel/pi-agent-runner";
 import type {
   AgentEvent,
@@ -315,12 +317,21 @@ export class AgentService {
         ? { id: existingActiveReport.id, title: existingActiveReport.title }
         : null;
 
+    const promptView =
+      typeof this.reports.getReportPrompts === "function"
+        ? await this.reports.getReportPrompts(scope.tenantId).catch(() => undefined)
+        : undefined;
+    const customReportPrompts = promptView?.prompts;
+    const reportPromptProfiles = promptView?.profiles;
+
     const sessionWorkspace = await this.workspace.ensureWorkspace({
       tenantId: scope.tenantId,
       conversationId,
       canWriteReports: scope.canWriteReports,
       currentTimeLabel: timeLabel,
       activeReport: initialActiveReport,
+      customReportPrompts,
+      reportPromptProfiles,
     });
 
     let activeReportId: string | undefined;
@@ -350,6 +361,8 @@ export class AgentService {
       currentTimeLabel: timeLabel,
       canWriteReports: scope.canWriteReports,
       activeReport: initialActiveReport,
+      customReportPrompts,
+      reportPromptProfiles,
     });
 
     const historyMessages = storedHistory.rows.map((row) => storedToPiMessage(row));
@@ -570,6 +583,8 @@ function buildSystemPrompt(params: {
   currentTimeLabel: string;
   canWriteReports: boolean;
   activeReport: { id: string; title: string } | null;
+  customReportPrompts?: Partial<Record<ReportType, string>>;
+  reportPromptProfiles?: ReportPromptProfile[];
 }): string {
   const skillHints = BUILTIN_AGENT_SKILLS.map(
     (skill) => `- \`${skill.relativePath}\`：${skill.summary}`,
@@ -577,13 +592,20 @@ function buildSystemPrompt(params: {
   const activeReportHint = params.activeReport
     ? `当前会话已关联报告：\`${params.activeReport.id}\`（《${params.activeReport.title}》）。`
     : "当前会话尚未关联报告。";
+  const profileNames = (params.reportPromptProfiles ?? []).map((item) => item.name).filter(Boolean);
+  const customizedTypes = REPORT_TYPES.filter((type) => Boolean(params.customReportPrompts?.[type]?.trim()));
+  const customPromptHint = profileNames.length
+    ? `\n- 工作空间自定义报告提示词：已配置「${profileNames.slice(0, 6).join("、")}${profileNames.length > 6 ? "等" : ""}」（详见 \`skills/report-writing/SKILL.md\`）。`
+    : customizedTypes.length
+      ? `\n- 工作空间自定义报告提示词：已为${customizedTypes.map((type) => REPORT_TYPE_LABELS[type]).join("、")}配置专属侧重方向（详见 \`skills/report-writing/SKILL.md\`）。`
+      : "";
 
   return `你是“Wec-Work”市场情报分析 Agent，运行在隔离会话工作区中，使用最小系统工具完成情报检索、交叉分析与研报撰写/修订。
 
 运行时上下文：
 - 当前时间（Asia/Shanghai）：${params.currentTimeLabel}
 - 报告写入权限：${params.canWriteReports ? "可创建与更新报告" : "只读（禁止创建/更新报告，仅支持检索问答）"}
-- ${activeReportHint}
+- ${activeReportHint}${customPromptHint}
 
 事实底线：
 - 只能依据 \`intel\` 命令查到的已入库数据和工作区文件内容陈述事实，严禁编造文章、数字、公司动作或来源链接。
