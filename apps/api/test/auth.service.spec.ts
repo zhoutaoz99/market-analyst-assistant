@@ -1,7 +1,8 @@
-import { ConflictException, ForbiddenException, UnauthorizedException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, UnauthorizedException } from "@nestjs/common";
 import { AuthAuditService } from "../src/auth/auth.audit.service";
 import { hashPassword, sanitizeReturnTo, verifyPassword } from "../src/auth/auth.crypto";
 import { AuthService } from "../src/auth/auth.service";
+import { UsersService } from "../src/auth/users.service";
 import { PostgresService } from "../src/data/postgres.service";
 import { SettingsService } from "../src/settings/settings.service";
 
@@ -233,5 +234,143 @@ describe("AuthService & auth.crypto", () => {
       expect.stringContaining("UPDATE user_sessions SET revoked_at = now()"),
       ["ses_1"],
     );
+  });
+
+  it("keeps built-in admin without employee_no on setup and protects unique admin account", async () => {
+    let insertedParams: unknown[] = [];
+    const clientQuery = jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes("pg_advisory_xact_lock")) return { rowCount: 1, rows: [] };
+      if (sql.includes("SELECT count(*)::int")) return { rowCount: 1, rows: [{ count: 0 }] };
+      if (sql.includes("INSERT INTO users")) {
+        insertedParams = params;
+        return {
+          rowCount: 1,
+          rows: [
+            {
+              id: params[0],
+              username: params[1],
+              employee_no: params[2],
+              display_name: params[3],
+              email: params[4],
+              department: null,
+              department_id: null,
+              leader: null,
+              role: "admin",
+              is_platform_admin: true,
+              disabled: false,
+              password_hash: params[5],
+              oidc_sub: null,
+              auth_source: "local",
+              last_login_at: new Date(),
+              created_at: new Date(),
+              updated_at: new Date(),
+            },
+          ],
+        };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+    const db = {
+      transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        cb({ query: clientQuery })),
+      query: jest.fn(async (sql: string, params: unknown[] = []) => {
+        if (sql.includes("SELECT * FROM users WHERE id = $1")) {
+          if (params[0] === "usr_admin") {
+            return {
+              rowCount: 1,
+              rows: [
+                {
+                  id: "usr_admin",
+                  username: "admin",
+                  employee_no: null,
+                  display_name: "系统管理员",
+                  email: null,
+                  department: null,
+                  department_id: null,
+                  leader: null,
+                  role: "admin",
+                  is_platform_admin: true,
+                  disabled: false,
+                  password_hash: "scrypt$...",
+                  oidc_sub: null,
+                  auth_source: "local",
+                  last_login_at: null,
+                  created_at: new Date(),
+                  updated_at: new Date(),
+                },
+              ],
+            };
+          }
+          return {
+            rowCount: 1,
+            rows: [
+              {
+                id: "usr_member",
+                username: "alice",
+                employee_no: "W00100",
+                display_name: "Alice",
+                email: null,
+                department: null,
+                department_id: null,
+                leader: null,
+                role: "user",
+                is_platform_admin: false,
+                disabled: false,
+                password_hash: null,
+                oidc_sub: null,
+                auth_source: "wec_work",
+                last_login_at: null,
+                created_at: new Date(),
+                updated_at: new Date(),
+              },
+            ],
+          };
+        }
+        if (sql.includes("SELECT count(*)::int AS count FROM users WHERE role = 'admin'")) {
+          return { rowCount: 1, rows: [{ count: 2 }] };
+        }
+        return { rowCount: 1, rows: [] };
+      }),
+    } as unknown as PostgresService;
+    const settings = { get: jest.fn().mockResolvedValue(mockOidcSettings()) } as unknown as SettingsService;
+    const authService = new AuthService(db, settings, audit);
+    const usersService = new UsersService(db, authService, audit);
+
+    const setupRes = await authService.setupInitialAdmin(
+      { username: "admin", displayName: "系统管理员", password: "Password123!" },
+      { ipAddress: "127.0.0.1", userAgent: "jest" },
+    );
+    expect(insertedParams[2]).toBeNull();
+    expect(setupRes.user.employeeNo).toBeNull();
+
+    await expect(
+      usersService.createUser(
+        { username: "admin", displayName: "重复管理员", role: "admin" },
+        "usr_admin",
+        { ipAddress: null, userAgent: null },
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      usersService.updateUser(
+        "usr_admin",
+        { employeeNo: "W00001" },
+        "usr_admin",
+        { ipAddress: null, userAgent: null },
+      ),
+    ).rejects.toThrow("不绑定 OA 工号");
+
+    await expect(
+      usersService.updateUser(
+        "usr_admin",
+        { role: "user" },
+        "usr_other_admin",
+        { ipAddress: null, userAgent: null },
+      ),
+    ).rejects.toThrow("不能降级为普通成员");
+
+    await expect(
+      usersService.deleteUser("usr_admin", "usr_other_admin", { ipAddress: null, userAgent: null }),
+    ).rejects.toThrow("不能删除");
   });
 });

@@ -566,6 +566,63 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       END
       $mt_migration$;
 
+      -- Idempotent cleanup & invariant for unique built-in system administrator ('admin' has no employee_no)
+      DO $system_admin_binding$
+      DECLARE
+        v_admin_id VARCHAR(40);
+        v_dup_id VARCHAR(40);
+        v_dup_has_data BOOLEAN;
+      BEGIN
+        SELECT id INTO v_admin_id
+        FROM users
+        WHERE username = 'admin'
+        LIMIT 1;
+
+        IF v_admin_id IS NOT NULL THEN
+          -- Built-in admin is always a platform admin and does not carry synthetic employee_no='ADMIN'
+          UPDATE users
+          SET role = 'admin',
+              is_platform_admin = TRUE,
+              employee_no = CASE WHEN employee_no = 'ADMIN' THEN NULL ELSE employee_no END,
+              updated_at = now()
+          WHERE id = v_admin_id
+            AND (role <> 'admin' OR is_platform_admin = FALSE OR employee_no = 'ADMIN');
+
+          UPDATE user_sessions
+          SET employee_no = NULL
+          WHERE user_id = v_admin_id
+            AND employee_no = 'ADMIN';
+
+          -- Clean up any empty accidental JIT duplicate (e.g. admin_xxxx) that previously claimed 'ADMIN'
+          SELECT id INTO v_dup_id
+          FROM users
+          WHERE employee_no = 'ADMIN'
+            AND id <> v_admin_id
+            AND auth_source = 'wec_work'
+            AND role = 'user'
+            AND is_platform_admin = FALSE
+          LIMIT 1;
+
+          IF v_dup_id IS NOT NULL THEN
+            SELECT (
+              EXISTS (SELECT 1 FROM tenants WHERE owner_user_id = v_dup_id AND type = 'team')
+              OR EXISTS (SELECT 1 FROM tenant_members tm JOIN tenants t ON t.id = tm.tenant_id WHERE tm.user_id = v_dup_id AND t.type = 'team')
+              OR EXISTS (SELECT 1 FROM tenant_sources ts JOIN tenants t ON t.id = ts.tenant_id WHERE t.owner_user_id = v_dup_id)
+              OR EXISTS (SELECT 1 FROM reports r JOIN tenants t ON t.id = r.tenant_id WHERE t.owner_user_id = v_dup_id)
+              OR EXISTS (SELECT 1 FROM report_schedules rs JOIN tenants t ON t.id = rs.tenant_id WHERE t.owner_user_id = v_dup_id)
+              OR EXISTS (SELECT 1 FROM agent_conversations c WHERE c.user_id = v_dup_id OR c.tenant_id IN (SELECT id FROM tenants WHERE owner_user_id = v_dup_id))
+            ) INTO v_dup_has_data;
+
+            IF NOT v_dup_has_data THEN
+              UPDATE user_sessions SET revoked_at = now() WHERE user_id = v_dup_id AND revoked_at IS NULL;
+              DELETE FROM tenants WHERE owner_user_id = v_dup_id AND type = 'personal';
+              DELETE FROM users WHERE id = v_dup_id;
+            END IF;
+          END IF;
+        END IF;
+      END
+      $system_admin_binding$;
+
       -- ================= MCP SERVICE TOKENS, LEASES & AUDIT =================
       CREATE TABLE IF NOT EXISTS service_tokens (
         id VARCHAR(40) PRIMARY KEY,

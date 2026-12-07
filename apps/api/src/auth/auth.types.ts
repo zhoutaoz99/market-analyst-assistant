@@ -3,6 +3,9 @@ import type { TenantRequestContext } from "../tenants/tenant.types";
 export type UserRole = "admin" | "user";
 export type AuthSource = "local" | "wec_work";
 
+export const SYSTEM_ADMIN_USERNAME = "admin";
+export const SYSTEM_ADMIN_ACCOUNT_TYPE = "system_admin";
+
 export interface UserRow {
   id: string;
   username: string;

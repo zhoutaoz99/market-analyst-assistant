@@ -17,7 +17,16 @@ import {
   unsealAuthSecret,
 } from "./auth.crypto";
 import { AuthService } from "./auth.service";
-import { normalizeEmployeeNo, normalizeUsername, PublicUser, RequestMeta, toPublicUser, UserRow } from "./auth.types";
+import {
+  normalizeEmployeeNo,
+  normalizeUsername,
+  PublicUser,
+  RequestMeta,
+  SYSTEM_ADMIN_ACCOUNT_TYPE,
+  SYSTEM_ADMIN_USERNAME,
+  toPublicUser,
+  UserRow,
+} from "./auth.types";
 
 const DISCOVERY_TTL_MS = 5 * 60_000;
 const JWKS_TTL_MS = 5 * 60_000;
@@ -601,6 +610,7 @@ export class OidcService {
   }): Promise<{
     sub: string;
     employeeNo: string | null;
+    accountType: string | null;
     name: string | null;
     email: string | null;
     department: string | null;
@@ -704,6 +714,7 @@ export class OidcService {
       employeeNo: normalizeEmployeeNo(
         typeof verifiedPayload.employee_no === "string" ? verifiedPayload.employee_no : null,
       ),
+      accountType: cleanOptionalString(verifiedPayload.account_type),
       name: cleanOptionalString(verifiedPayload.name),
       email: cleanOptionalString(verifiedPayload.email),
       department: cleanOptionalString(verifiedPayload.department),
@@ -720,6 +731,7 @@ export class OidcService {
     claims: {
       sub: string;
       employeeNo: string | null;
+      accountType: string | null;
       name: string | null;
       email: string | null;
       department: string | null;
@@ -729,7 +741,11 @@ export class OidcService {
     config: OidcSettings,
     meta: RequestMeta,
   ): Promise<PublicUser> {
-    if (!claims.employeeNo && config.requireEmployeeNo) {
+    // Only trust the IdP-signed account_type='system_admin' claim (never preferred_username) for built-in admin.
+    const isSystemAdminLogin =
+      !claims.employeeNo && claims.accountType === SYSTEM_ADMIN_ACCOUNT_TYPE;
+
+    if (!claims.employeeNo && config.requireEmployeeNo && !isSystemAdminLogin) {
       await this.audit.record({
         eventType: "login.oidc.denied",
         oidcSub: claims.sub,
@@ -739,9 +755,15 @@ export class OidcService {
       throw new OidcFlowError("missing_employee_no", "该账号没有 OA 工号，无法登录");
     }
 
-    // Strict lookup by employee_no first (never email, name, or preferred_username)
+    // System admin maps strictly to the sole built-in 'admin' account; regular users map strictly by employee_no.
     let existing: UserRow | null = null;
-    if (claims.employeeNo) {
+    if (isSystemAdminLogin) {
+      const res = await this.db.query<UserRow>(
+        "SELECT * FROM users WHERE username = $1 LIMIT 1",
+        [SYSTEM_ADMIN_USERNAME],
+      );
+      existing = res.rows[0] ?? null;
+    } else if (claims.employeeNo) {
       const res = await this.db.query<UserRow>(
         "SELECT * FROM users WHERE employee_no = $1 LIMIT 1",
         [claims.employeeNo],
@@ -769,12 +791,17 @@ export class OidcService {
       }
 
       const role =
-        claims.employeeNo && config.adminEmployeeNos.includes(claims.employeeNo)
+        isSystemAdminLogin || (claims.employeeNo && config.adminEmployeeNos.includes(claims.employeeNo))
           ? "admin"
           : "user";
       const id = createId("usr");
-      const username = await this.allocateUniqueUsername(claims.employeeNo ?? claims.sub);
-      const displayName = claims.name || claims.employeeNo || username;
+      const username = isSystemAdminLogin
+        ? SYSTEM_ADMIN_USERNAME
+        : await this.allocateUniqueUsername(claims.employeeNo ?? claims.sub);
+      const displayName =
+        isSystemAdminLogin && (!claims.name || claims.name.toLowerCase() === SYSTEM_ADMIN_USERNAME)
+          ? "系统管理员"
+          : claims.name || claims.employeeNo || username;
 
       const created = await this.db.query<UserRow>(
         `INSERT INTO users
@@ -785,7 +812,7 @@ export class OidcService {
         [
           id,
           username,
-          claims.employeeNo,
+          isSystemAdminLogin ? null : claims.employeeNo,
           displayName,
           claims.email,
           claims.department,
@@ -820,29 +847,63 @@ export class OidcService {
       throw new OidcFlowError("user_disabled", "账号已停用，请联系管理员");
     }
 
-    // Sync non-authoritative profile attributes only; preserve downstream role & disabled state
-    const updated = await this.db.query<UserRow>(
-      `UPDATE users
-       SET display_name = COALESCE($2, display_name),
-           email = COALESCE($3, email),
-           department = COALESCE($4, department),
-           department_id = COALESCE($5, department_id),
-           leader = COALESCE($6, leader),
-           oidc_sub = $7,
-           last_login_at = now(),
-           updated_at = now()
-       WHERE id = $1
-       RETURNING *`,
-      [
-        existing.id,
-        claims.name,
-        claims.email,
-        claims.department,
-        claims.departmentId,
-        claims.leader,
-        claims.sub,
-      ],
-    );
+    const syncedDisplayName =
+      isSystemAdminLogin &&
+      existing.display_name &&
+      claims.name &&
+      claims.name.toLowerCase() === SYSTEM_ADMIN_USERNAME
+        ? existing.display_name
+        : claims.name;
+
+    // Sync non-authoritative profile attributes; enforce system-admin invariant (no employee_no) for 'admin'
+    const updated = isSystemAdminLogin
+      ? await this.db.query<UserRow>(
+          `UPDATE users
+           SET display_name = COALESCE($2, display_name),
+               email = COALESCE($3, email),
+               department = COALESCE($4, department),
+               department_id = COALESCE($5, department_id),
+               leader = COALESCE($6, leader),
+               oidc_sub = $7,
+               employee_no = NULL,
+               role = 'admin',
+               is_platform_admin = TRUE,
+               last_login_at = now(),
+               updated_at = now()
+           WHERE id = $1
+           RETURNING *`,
+          [
+            existing.id,
+            syncedDisplayName,
+            claims.email,
+            claims.department,
+            claims.departmentId,
+            claims.leader,
+            claims.sub,
+          ],
+        )
+      : await this.db.query<UserRow>(
+          `UPDATE users
+           SET display_name = COALESCE($2, display_name),
+               email = COALESCE($3, email),
+               department = COALESCE($4, department),
+               department_id = COALESCE($5, department_id),
+               leader = COALESCE($6, leader),
+               oidc_sub = $7,
+               last_login_at = now(),
+               updated_at = now()
+           WHERE id = $1
+           RETURNING *`,
+          [
+            existing.id,
+            claims.name,
+            claims.email,
+            claims.department,
+            claims.departmentId,
+            claims.leader,
+            claims.sub,
+          ],
+        );
     return toPublicUser(updated.rows[0] ?? existing);
   }
 

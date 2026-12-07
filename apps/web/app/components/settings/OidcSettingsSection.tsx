@@ -355,7 +355,7 @@ export function OidcSettingsSection({
               onChange={(event) => onChangeAdminEmpInput(event.target.value)}
               placeholder="如 W00001, W00002"
             />
-            <small className="field-hint">首次 JIT 登录自动授予管理员角色；已有账号请在「用户与权限」调整。</small>
+            <small className="field-hint">wec-work 内置唯一系统管理员 admin（经身份中心签发 account_type=system_admin）免工号直接映射为本平台系统管理员；此处可额外配置其他 OA 工号在首次 JIT 登录时授予管理员角色，已有账号请在「用户与权限」调整。</small>
           </div>
 
           <div className="span-2 oidc-checks-grid">
@@ -382,7 +382,7 @@ export function OidcSettingsSection({
               <span>
                 <strong>强制要求 OA 工号（employee_no）</strong>
                 <small style={{ display: "block", color: "var(--ink-3)", fontSize: 12 }}>
-                  推荐开启：没有 OA 工号的账号拒绝登录，避免身份漂移
+                  推荐开启：没有 OA 工号的普通账号拒绝登录（内置系统管理员 admin 除外），避免身份漂移
                 </small>
               </span>
             </label>

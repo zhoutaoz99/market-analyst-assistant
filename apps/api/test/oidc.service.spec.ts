@@ -425,4 +425,225 @@ describe("OidcService (wec-work OIDC Authorization Code + PKCE S256)", () => {
       }),
     ).rejects.toThrow("浏览器登录会话校验失败");
   });
+
+  it("maps built-in admin strictly via IdP-signed account_type=system_admin and ignores bare preferred_username=admin", async () => {
+    const key = await generateKeyPair("RS256");
+    const jwk = { ...(await exportJWK(key.publicKey)), kid: "k-admin", use: "sig", alg: "RS256" };
+    let currentConfig = baseConfig({ adminEmployeeNos: [], allowJit: false, requireEmployeeNo: true });
+    let issuedIdToken = "";
+    const stateStore = new Map<string, Record<string, unknown>>();
+    const users = new Map<string, Record<string, unknown>>([
+      [
+        "usr_local_admin",
+        {
+          id: "usr_local_admin",
+          username: "admin",
+          employee_no: null,
+          display_name: "系统管理员",
+          email: null,
+          department: null,
+          department_id: null,
+          leader: null,
+          role: "admin",
+          is_platform_admin: true,
+          disabled: false,
+          password_hash: "scrypt$...",
+          oidc_sub: null,
+          auth_source: "local",
+          last_login_at: null,
+          created_at: new Date(),
+          updated_at: new Date(),
+        },
+      ],
+    ]);
+
+    const db = {
+      query: jest.fn(async (sql: string, params: unknown[] = []) => {
+        if (sql.includes("INSERT INTO oidc_auth_states")) {
+          stateStore.set(String(params[0]), {
+            state_hash: params[0],
+            nonce: params[1],
+            code_verifier_enc: params[2],
+            redirect_uri: params[3],
+            return_to: params[4],
+            browser_nonce_hash: params[5],
+            expires_at: params[6],
+            consumed_at: null,
+          });
+          return { rowCount: 1, rows: [] };
+        }
+        if (sql.includes("UPDATE oidc_auth_states")) {
+          const row = stateStore.get(String(params[0]));
+          if (row && !row.consumed_at) {
+            row.consumed_at = new Date();
+            return { rowCount: 1, rows: [row] };
+          }
+          return { rowCount: 0, rows: [] };
+        }
+        if (sql.includes("SELECT * FROM users WHERE employee_no = $1")) {
+          const match = [...users.values()].find((u) => u.employee_no === params[0]);
+          return match ? { rowCount: 1, rows: [match] } : { rowCount: 0, rows: [] };
+        }
+        if (sql.includes("SELECT * FROM users WHERE username = $1")) {
+          const match = [...users.values()].find((u) => u.username === params[0]);
+          return match ? { rowCount: 1, rows: [match] } : { rowCount: 0, rows: [] };
+        }
+        if (sql.includes("UPDATE users") && sql.includes("employee_no = NULL")) {
+          const row = users.get(String(params[0]))!;
+          row.display_name = params[1] ?? row.display_name;
+          row.email = params[2] ?? row.email;
+          row.department = params[3] ?? row.department;
+          row.department_id = params[4] ?? row.department_id;
+          row.leader = params[5] ?? row.leader;
+          row.oidc_sub = params[6];
+          row.employee_no = null;
+          row.role = "admin";
+          row.is_platform_admin = true;
+          return { rowCount: 1, rows: [row] };
+        }
+        if (sql.includes("INSERT INTO users")) {
+          const created = {
+            id: params[0],
+            username: params[1],
+            employee_no: params[2],
+            display_name: params[3],
+            email: params[4],
+            department: params[5],
+            department_id: params[6],
+            leader: params[7],
+            role: params[8],
+            is_platform_admin: params[9],
+            disabled: false,
+            password_hash: null,
+            oidc_sub: params[10],
+            auth_source: "wec_work",
+            last_login_at: new Date(),
+            created_at: new Date(),
+            updated_at: new Date(),
+          };
+          users.set(String(params[0]), created);
+          return { rowCount: 1, rows: [created] };
+        }
+        return { rowCount: 0, rows: [] };
+      }),
+    } as unknown as PostgresService;
+
+    const settings = { get: jest.fn(async () => currentConfig) } as unknown as SettingsService;
+    const auth = {
+      createSession: jest.fn().mockResolvedValue({
+        sessionId: "ses_admin_1",
+        token: "tok_admin_1",
+        ttlSeconds: 28800,
+        expiresAt: new Date(Date.now() + 28800_000).toISOString(),
+      }),
+    } as unknown as AuthService;
+    const audit = { record: jest.fn().mockResolvedValue(undefined) } as unknown as AuthAuditService;
+    const service = new OidcService(db, settings, auth, audit);
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        return new Response(
+          JSON.stringify({
+            issuer: ISSUER,
+            authorization_endpoint: `${ISSUER}/authorize`,
+            token_endpoint: `${ISSUER}/token`,
+            jwks_uri: `${ISSUER}/jwks.json`,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/jwks.json")) {
+        return new Response(JSON.stringify({ keys: [jwk] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ id_token: issuedIdToken, access_token: "a" }), { status: 200 });
+    }) as typeof fetch;
+
+    // Case 1: Built-in local admin logs in via account_type="system_admin" WITHOUT profile/preferred_username or employee_no
+    const s1 = await service.startAuthorization("/dashboard", { ipAddress: null, userAgent: null });
+    const u1 = new URL(s1.authorizeUrl);
+    issuedIdToken = await new SignJWT({
+      sub: "u:1",
+      nonce: u1.searchParams.get("nonce")!,
+      account_type: "system_admin",
+      amr: ["pwd"],
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "k-admin" })
+      .setIssuer(ISSUER)
+      .setAudience(CLIENT_ID)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(key.privateKey);
+    const r1 = await service.handleCallback({
+      code: "c-admin-link",
+      state: u1.searchParams.get("state")!,
+      browserNonce: s1.browserNonce,
+      meta: { ipAddress: null, userAgent: null },
+    });
+    expect(users.size).toBe(1);
+    expect(r1.user.id).toBe("usr_local_admin");
+    expect(r1.user.username).toBe("admin");
+    expect(r1.user.employeeNo).toBeNull();
+    expect(r1.user.displayName).toBe("系统管理员");
+    expect(r1.user.role).toBe("admin");
+    expect(r1.user.isPlatformAdmin).toBe(true);
+
+    // Case 2: Bare preferred_username="admin" WITHOUT account_type="system_admin" is DENIED (closes privilege escalation)
+    for (const payload of [
+      { preferred_username: "admin", name: "admin" },
+      { preferred_username: "admin", account_type: "user", name: "admin" },
+      { preferred_username: "tutorial", name: "tutorial" },
+    ]) {
+      const sBad = await service.startAuthorization("/dashboard", { ipAddress: null, userAgent: null });
+      const uBad = new URL(sBad.authorizeUrl);
+      issuedIdToken = await new SignJWT({
+        sub: "u:9",
+        nonce: uBad.searchParams.get("nonce")!,
+        ...payload,
+      })
+        .setProtectedHeader({ alg: "RS256", kid: "k-admin" })
+        .setIssuer(ISSUER)
+        .setAudience(CLIENT_ID)
+        .setIssuedAt()
+        .setExpirationTime("5m")
+        .sign(key.privateKey);
+      await expect(
+        service.handleCallback({
+          code: "c-bad",
+          state: uBad.searchParams.get("state")!,
+          browserNonce: sBad.browserNonce,
+          meta: { ipAddress: null, userAgent: null },
+        }),
+      ).rejects.toThrow("没有 OA 工号");
+    }
+
+    // Case 3: Clean database with allowJit=true creates sole 'admin' via account_type="system_admin"
+    users.clear();
+    currentConfig = baseConfig({ adminEmployeeNos: [], allowJit: true, requireEmployeeNo: true });
+    const s3 = await service.startAuthorization("/dashboard", { ipAddress: null, userAgent: null });
+    const u3 = new URL(s3.authorizeUrl);
+    issuedIdToken = await new SignJWT({
+      sub: "u:1",
+      nonce: u3.searchParams.get("nonce")!,
+      account_type: "system_admin",
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "k-admin" })
+      .setIssuer(ISSUER)
+      .setAudience(CLIENT_ID)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(key.privateKey);
+    const r3 = await service.handleCallback({
+      code: "c-admin-jit",
+      state: u3.searchParams.get("state")!,
+      browserNonce: s3.browserNonce,
+      meta: { ipAddress: null, userAgent: null },
+    });
+    expect(users.size).toBe(1);
+    expect(r3.user.username).toBe("admin");
+    expect(r3.user.employeeNo).toBeNull();
+    expect(r3.user.displayName).toBe("系统管理员");
+    expect(r3.user.role).toBe("admin");
+    expect(r3.user.isPlatformAdmin).toBe(true);
+  });
 });

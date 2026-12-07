@@ -14,6 +14,7 @@ import {
   normalizeEmployeeNo,
   normalizeUsername,
   RequestMeta,
+  SYSTEM_ADMIN_USERNAME,
   toPublicUser,
   UserRole,
   UserRow,
@@ -102,6 +103,9 @@ export class UsersService {
     if (!USERNAME_PATTERN.test(username)) {
       throw new BadRequestException("用户名仅支持 2-64 位字母、数字、点、下划线或短横线，且须以字母或数字开头");
     }
+    if (username === SYSTEM_ADMIN_USERNAME) {
+      throw new BadRequestException("用户名 admin 为系统唯一内置管理员账号，不能手动创建");
+    }
     const displayName = dto.displayName.trim();
     if (!displayName) {
       throw new BadRequestException("请输入显示名称");
@@ -171,6 +175,13 @@ export class UsersService {
     if (nextEmployeeNo && !EMPLOYEE_NO_PATTERN.test(nextEmployeeNo)) {
       throw new BadRequestException("OA 工号仅支持字母、数字、点、下划线或短横线");
     }
+    if (
+      existing.username === SYSTEM_ADMIN_USERNAME &&
+      dto.employeeNo !== undefined &&
+      nextEmployeeNo !== null
+    ) {
+      throw new BadRequestException("内置系统管理员账号 admin 不绑定 OA 工号");
+    }
 
     const nextEmail = dto.email !== undefined ? dto.email.trim() || null : existing.email;
     const nextDepartment = dto.department !== undefined ? dto.department.trim() || null : existing.department;
@@ -188,6 +199,10 @@ export class UsersService {
       if (activeAdmins <= 1) {
         throw new BadRequestException("系统至少需要保留一名启用状态的管理员");
       }
+    }
+
+    if (existing.username === SYSTEM_ADMIN_USERNAME && nextRole !== "admin") {
+      throw new BadRequestException("内置系统管理员账号 admin 不能降级为普通成员");
     }
 
     let updated: UserRow;
@@ -281,6 +296,9 @@ export class UsersService {
       throw new NotFoundException("用户不存在");
     }
     const existing = existingRes.rows[0];
+    if (existing.username === SYSTEM_ADMIN_USERNAME) {
+      throw new BadRequestException("内置系统管理员账号 admin 不能删除");
+    }
     if (existing.role === "admin" && !existing.disabled) {
       const activeAdmins = await this.countActiveAdmins();
       if (activeAdmins <= 1) {
