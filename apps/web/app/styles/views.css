@@ -2665,6 +2665,27 @@ table.modern-table td.source-check-col {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
+.token-connector-head {
+  flex-wrap: wrap;
+}
+
+.token-connector-intro {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.token-connector-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.token-connector-select {
+  max-width: 240px;
+}
+
 /* ================= VIEW 8: USERS & AUDIT ================= */
 .users-toolbar {
   flex-wrap: wrap;
@@ -3206,6 +3227,17 @@ table.modern-table td.source-check-col {
   .settings-foot-actions {
     width: 100%;
     justify-content: flex-end;
+  }
+
+  .token-connector-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .token-connector-select {
+    flex: 1 1 180px;
+    max-width: none;
+    min-width: 0;
   }
 
   .sources-toolbar-meta {

@@ -23,7 +23,11 @@ interface RevealedTokenState {
   expires_at: string | null;
   rotated_from_id?: string;
   fromReveal?: boolean;
+  revealIntent?: "token" | "connector_json";
 }
+
+const CONNECTOR_PLACEHOLDER_TOKEN = "mcp_请替换为刚创建的服务令牌";
+const CONNECTOR_PLACEHOLDER_VALUE = "__placeholder__";
 
 function formatExpiryDate(value: string | null): string {
   if (!value) return "永不过期";
@@ -121,6 +125,9 @@ export function ServiceTokensSettingsSection({
   // Secret reveal modal
   const [revealedToken, setRevealedToken] = useState<RevealedTokenState | null>(null);
 
+  // Connector JSON target token
+  const [selectedConnectorTokenId, setSelectedConnectorTokenId] = useState<string>("");
+
   // Usage modal
   const [usageTarget, setUsageTarget] = useState<ServiceTokenItem | null>(null);
   const [usageData, setUsageData] = useState<ServiceTokenUsageResult | null>(null);
@@ -149,6 +156,32 @@ export function ServiceTokensSettingsSection({
     [tokens],
   );
 
+  const copyableTokens = useMemo(
+    () => tokens.filter((item) => item.status === "active" && item.can_copy !== false),
+    [tokens],
+  );
+
+  const effectiveConnectorTokenId = useMemo(() => {
+    if (selectedConnectorTokenId === CONNECTOR_PLACEHOLDER_VALUE) {
+      return CONNECTOR_PLACEHOLDER_VALUE;
+    }
+    if (
+      selectedConnectorTokenId &&
+      copyableTokens.some((item) => item.id === selectedConnectorTokenId)
+    ) {
+      return selectedConnectorTokenId;
+    }
+    return copyableTokens[0]?.id ?? CONNECTOR_PLACEHOLDER_VALUE;
+  }, [copyableTokens, selectedConnectorTokenId]);
+
+  const selectedConnectorToken = useMemo(
+    () =>
+      effectiveConnectorTokenId === CONNECTOR_PLACEHOLDER_VALUE
+        ? null
+        : (copyableTokens.find((item) => item.id === effectiveConnectorTokenId) ?? null),
+    [copyableTokens, effectiveConnectorTokenId],
+  );
+
   const mcpEndpointHint = useMemo(() => {
     if (!siteOrigin || siteOrigin.includes("localhost:3030") || siteOrigin.includes("127.0.0.1:3030")) {
       return "http://127.0.0.1:3031/v1/mcp";
@@ -156,10 +189,17 @@ export function ServiceTokensSettingsSection({
     return `${siteOrigin.replace(/\/$/, "")}/backend/v1/mcp`;
   }, [siteOrigin]);
 
-  const octopConnectorJson = useMemo(
-    () => buildOctopConnectorJson(mcpEndpointHint, "mcp_请替换为刚创建的服务令牌"),
+  const octopConnectorTemplateJson = useMemo(
+    () => buildOctopConnectorJson(mcpEndpointHint, CONNECTOR_PLACEHOLDER_TOKEN),
     [mcpEndpointHint],
   );
+
+  const octopConnectorPreviewJson = useMemo(() => {
+    const bearerToken = selectedConnectorToken
+      ? `${selectedConnectorToken.token_prefix}…（复制时自动填入完整令牌）`
+      : CONNECTOR_PLACEHOLDER_TOKEN;
+    return buildOctopConnectorJson(mcpEndpointHint, bearerToken);
+  }, [mcpEndpointHint, selectedConnectorToken]);
 
   function toggleScope(code: ServiceTokenScope) {
     setScopes((curr) =>
@@ -193,6 +233,7 @@ export function ServiceTokensSettingsSection({
       setScopes([...SCOPE_PRESETS[0].scopes]);
       setExpiresInDays(90);
       setRevealedToken(created);
+      setSelectedConnectorTokenId(created.id);
       toast("服务令牌已创建，可直接复制使用");
       await load();
     } catch (error) {
@@ -216,6 +257,7 @@ export function ServiceTokensSettingsSection({
         method: "POST",
       });
       setRevealedToken(rotated);
+      setSelectedConnectorTokenId(rotated.id);
       toast("令牌已轮换，旧令牌已移除，请同步更新 Octop 连接配置");
       await load();
     } catch (error) {
@@ -246,23 +288,104 @@ export function ServiceTokensSettingsSection({
     }
   }
 
-  async function handleCopyExisting(item: ServiceTokenItem) {
-    setBusy(`copy:${item.id}`);
+  async function revealAndCopy(
+    item: ServiceTokenItem,
+    options: {
+      busyKey: string;
+      intent: "token" | "connector_json";
+      buildText: (revealed: RevealServiceTokenResult) => string;
+      successMessage: string;
+      fallbackMessage: string;
+    },
+  ) {
+    setBusy(options.busyKey);
     try {
-      const revealed = await api<RevealServiceTokenResult>(`/v1/service-tokens/${item.id}/reveal`, {
+      let revealed: RevealServiceTokenResult | null = null;
+      let apiError: unknown = null;
+      const revealPromise = api<RevealServiceTokenResult>(`/v1/service-tokens/${item.id}/reveal`, {
         method: "POST",
-      });
-      try {
-        await copyTextToClipboard(revealed.token);
-        toast(`已复制服务令牌「${item.name}」`);
-      } catch {
-        setRevealedToken({ ...revealed, fromReveal: true });
-        toast("浏览器拦截了自动复制，请在弹窗中点击「复制令牌」", "warn");
+      }).then(
+        (res) => {
+          revealed = res;
+          return res;
+        },
+        (err) => {
+          apiError = err;
+          throw err;
+        },
+      );
+      void revealPromise.catch(() => {});
+
+      let copied = false;
+      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        try {
+          const textBlobPromise = revealPromise.then(
+            (res) => new Blob([options.buildText(res)], { type: "text/plain" }),
+          );
+          void textBlobPromise.catch(() => {});
+          const clipboardItem = new ClipboardItem({ "text/plain": textBlobPromise });
+          await navigator.clipboard.write([clipboardItem]);
+          copied = true;
+        } catch {
+          // Fall back below after awaiting revealPromise
+        }
       }
+
+      const resolved = revealed ?? (await revealPromise);
+      if (apiError) throw apiError;
+
+      if (!copied) {
+        try {
+          await copyTextToClipboard(options.buildText(resolved));
+          copied = true;
+        } catch {
+          setRevealedToken({ ...resolved, fromReveal: true, revealIntent: options.intent });
+          toast(options.fallbackMessage, "warn");
+          return;
+        }
+      }
+
+      toast(options.successMessage);
     } catch (error) {
       toast((error as Error).message, "error");
     } finally {
       setBusy("");
+    }
+  }
+
+  async function handleCopyExisting(item: ServiceTokenItem) {
+    await revealAndCopy(item, {
+      busyKey: `copy:${item.id}`,
+      intent: "token",
+      buildText: (revealed) => revealed.token,
+      successMessage: `已复制服务令牌「${item.name}」`,
+      fallbackMessage: "浏览器拦截了自动复制，请在弹窗中点击「复制令牌」",
+    });
+  }
+
+  async function handleCopyConnectorJson() {
+    if (selectedConnectorToken) {
+      await revealAndCopy(selectedConnectorToken, {
+        busyKey: "copy-connector-json",
+        intent: "connector_json",
+        buildText: (revealed) => buildOctopConnectorJson(mcpEndpointHint, revealed.token),
+        successMessage: `已复制含服务令牌「${selectedConnectorToken.name}」的连接 JSON`,
+        fallbackMessage: "浏览器拦截了自动复制，请在弹窗中点击「复制 Octop 连接 JSON」",
+      });
+      return;
+    }
+
+    try {
+      await copyTextToClipboard(octopConnectorTemplateJson);
+      if (copyableTokens.length > 0) {
+        toast("已复制连接 JSON 模板（不含令牌）");
+      } else if (activeCount > 0) {
+        toast("已复制连接 JSON 模板（现有旧版令牌无加密副本，轮换后即可一并复制）", "warn");
+      } else {
+        toast("已复制连接 JSON 模板（请先创建服务令牌后再一并复制）");
+      }
+    } catch {
+      toast("浏览器拒绝访问剪贴板，请手动复制", "error");
     }
   }
 
@@ -441,24 +564,59 @@ export function ServiceTokensSettingsSection({
       </div>
 
       <div className="settings-section">
-        <div className="settings-section-head">
-          <div>
+        <div className="settings-section-head token-connector-head">
+          <div className="token-connector-intro">
             <h4>Octop 数字员工接入参考</h4>
             <p>
               在 Octop / wec-work「连接器 → 自定义 MCP → JSON 模式」直接粘贴下方配置（若直接调用 <code>PUT /api/connectors/custom-mcp</code> 接口，请再外包一层 <code>{"{\"servers\": ...}"}</code>），并将 9 个核心 MCP 工具设为自动允许。
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => onCopy(octopConnectorJson, " Octop MCP 连接示例")}
-          >
-            <CopyIcon width={14} height={14} />
-            <span>复制连接 JSON</span>
-          </button>
+          <div className="token-connector-actions">
+            {copyableTokens.length > 0 && (
+              <select
+                className="inline-select token-connector-select"
+                aria-label="选择要嵌入连接 JSON 的服务令牌"
+                title={
+                  selectedConnectorToken
+                    ? `复制连接 JSON 时将自动填入「${selectedConnectorToken.name}」的完整服务令牌`
+                    : "当前仅复制含占位符的连接 JSON 模板"
+                }
+                value={effectiveConnectorTokenId}
+                disabled={Boolean(busy)}
+                onChange={(event) => setSelectedConnectorTokenId(event.target.value)}
+              >
+                {copyableTokens.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}（{item.token_prefix}…）
+                  </option>
+                ))}
+                <option value={CONNECTOR_PLACEHOLDER_VALUE}>仅占位符（不含令牌）</option>
+              </select>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={Boolean(busy)}
+              title={
+                selectedConnectorToken
+                  ? `复制包含服务令牌「${selectedConnectorToken.name}」的完整连接 JSON（将写入审计日志）`
+                  : "复制含占位符的连接 JSON 模板"
+              }
+              onClick={() => void handleCopyConnectorJson()}
+            >
+              <CopyIcon width={14} height={14} />
+              <span>{busy === "copy-connector-json" ? "复制中…" : "复制连接 JSON"}</span>
+            </button>
+          </div>
         </div>
 
-        <pre className="token-code-block">{octopConnectorJson}</pre>
+        <pre className="token-code-block">{octopConnectorPreviewJson}</pre>
+
+        {!loading && activeCount > 0 && copyableTokens.length === 0 && (
+          <small className="field-hint" style={{ display: "block", marginTop: 8 }}>
+            当前有效令牌未保存加密副本，在上方列表「轮换」后即可随连接 JSON 一并复制完整令牌。
+          </small>
+        )}
 
         <div className="token-hint-row">
           <span>
@@ -586,16 +744,18 @@ export function ServiceTokensSettingsSection({
           title={
             revealedToken.rotated_from_id
               ? "新服务令牌已生成（旧令牌已移除）"
-              : revealedToken.fromReveal
-                ? `服务令牌明文 · ${revealedToken.name}`
-                : "服务令牌已创建"
+              : revealedToken.fromReveal && revealedToken.revealIntent === "connector_json"
+                ? `Octop 连接 JSON · ${revealedToken.name}`
+                : revealedToken.fromReveal
+                  ? `服务令牌明文 · ${revealedToken.name}`
+                  : "服务令牌已创建"
           }
           onClose={() => setRevealedToken(null)}
           footer={(
             <>
               <button
                 type="button"
-                className="btn btn-secondary"
+                className={revealedToken.revealIntent === "connector_json" ? "btn btn-primary" : "btn btn-secondary"}
                 onClick={() =>
                   onCopy(
                     buildOctopConnectorJson(mcpEndpointHint, revealedToken.token),
@@ -608,7 +768,7 @@ export function ServiceTokensSettingsSection({
               </button>
               <button
                 type="button"
-                className="btn btn-primary"
+                className={revealedToken.revealIntent === "connector_json" ? "btn btn-secondary" : "btn btn-primary"}
                 onClick={() => setRevealedToken(null)}
               >
                 完成
@@ -623,6 +783,15 @@ export function ServiceTokensSettingsSection({
                 请妥善保管该令牌，勿提交至代码仓库或公开渠道；后续也可在令牌列表中点击「复制」随时重新获取当前有效令牌。
               </span>
             </div>
+
+            {revealedToken.revealIntent === "connector_json" && (
+              <div>
+                <label className="field-label">Octop 连接 JSON（含完整服务令牌）</label>
+                <pre className="token-code-block">
+                  {buildOctopConnectorJson(mcpEndpointHint, revealedToken.token)}
+                </pre>
+              </div>
+            )}
 
             <div>
               <label className="field-label">令牌明文（{revealedToken.name}）</label>
