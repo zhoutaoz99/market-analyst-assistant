@@ -8,6 +8,7 @@ import {
   copyTextToClipboard,
   downloadMarkdownFile,
   REPORT_STATUS_META,
+  REPORT_TYPE_BADGE_CLASS,
   REPORT_TYPE_LABELS,
 } from "../../lib/markdown";
 import type { Report, ReportVersion } from "../../lib/types";
@@ -273,17 +274,12 @@ export function ReportCanvas({
       </header>
 
       <div className="report-canvas-meta">
-        <span
-          className={`badge ${
-            report.report_type === "daily"
-              ? "badge-emerald"
-              : report.report_type === "weekly"
-                ? "badge-amber"
-                : "badge-purple"
-          }`}
-        >
-          {REPORT_TYPE_LABELS[report.report_type]}
+        <span className={`badge ${REPORT_TYPE_BADGE_CLASS[report.report_type] ?? "badge-neutral"}`}>
+          {REPORT_TYPE_LABELS[report.report_type] ?? report.report_type}
         </span>
+        {report.prompt_name && (
+          <span className="badge badge-emerald">{report.prompt_name}</span>
+        )}
         <span className={`badge badge-${statusMeta.tone}`}>
           <i className="badge-dot" />
           {statusMeta.label}
@@ -363,6 +359,29 @@ export function ReportCanvas({
                 {displayedMarkdown || "暂无报告正文。"}
               </ReactMarkdown>
             </article>
+
+            {report.system_prompt?.trim() && (
+              <details className="report-prompt-details">
+                <summary>
+                  <span>本次生成使用的系统提示词</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      void copyTextToClipboard(report.system_prompt ?? "")
+                        .then(() => toast("已复制本次系统提示词"))
+                        .catch((err: Error) => toast(err.message, "error"));
+                    }}
+                  >
+                    <CopyIcon />
+                    <span>复制</span>
+                  </button>
+                </summary>
+                <pre className="prompt-default-preview">{report.system_prompt}</pre>
+              </details>
+            )}
 
             {report.deliveries && report.deliveries.length > 0 && (
               <div style={{ marginTop: 28, paddingTop: 16, borderTop: "1px solid var(--border)" }}>

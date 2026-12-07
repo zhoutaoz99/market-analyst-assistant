@@ -338,7 +338,7 @@ export interface TimelineSource {
   document_count: number;
 }
 
-export type ReportType = "daily" | "weekly" | "monthly";
+export type ReportType = "daily" | "weekly" | "monthly" | "quarterly" | "yearly";
 
 export interface ReportDelivery {
   id: string;
@@ -377,6 +377,9 @@ export interface Report {
   updated_at?: string;
   sent_at?: string;
   error?: string;
+  prompt_id?: string | null;
+  prompt_name?: string | null;
+  system_prompt?: string | null;
 }
 
 export interface ReportSchedule {
@@ -388,10 +391,72 @@ export interface ReportSchedule {
   send_time: string;
   week_day: number;
   month_day: number;
+  quarter_month?: number;
+  year_month?: number;
   channels: string[];
   recipients: string[];
+  prompt_id?: string | null;
+  system_prompt?: string | null;
   enabled: boolean;
   last_run_at?: string;
+}
+
+export type ReportPromptMode = "fulltext" | "template";
+
+export interface ReportPromptTemplateField {
+  key: string;
+  label: string;
+  placeholder?: string;
+  defaultValue?: string;
+  multiline?: boolean;
+  options?: string[];
+}
+
+export interface ReportPromptTemplate {
+  id: string;
+  name: string;
+  description: string;
+  kind?: ReportPromptMode;
+  content: string;
+  fields: ReportPromptTemplateField[];
+  builtin: boolean;
+  updatedAt?: string;
+}
+
+export interface ReportPromptEntryConfig {
+  mode: ReportPromptMode;
+  fulltext: string;
+  templateId: string | null;
+  templateValues: Record<string, string>;
+}
+
+export interface ReportPromptProfile {
+  id: string;
+  name: string;
+  description: string;
+  reportType: ReportType;
+  groupIds?: string[];
+  mode: ReportPromptMode;
+  fulltext: string;
+  templateId: string | null;
+  templateValues: Record<string, string>;
+  renderedPrompt: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type ReportPromptConfigsMap = Record<ReportType, ReportPromptEntryConfig>;
+
+export type ReportPromptMap = Record<ReportType, string>;
+
+export interface ReportPromptConfig {
+  profiles: ReportPromptProfile[];
+  templates: ReportPromptTemplate[];
+  defaults: ReportPromptMap;
+  prompts: ReportPromptMap;
+  effective: ReportPromptMap;
+  customized: Record<ReportType, boolean>;
+  configs: ReportPromptConfigsMap;
 }
 
 export interface DashboardRecentDoc {

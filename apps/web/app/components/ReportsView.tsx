@@ -1,49 +1,124 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, formatDate, relativeTime } from "../lib/api";
 import {
   downloadMarkdownFile,
   extractMarkdownExcerpt,
   REPORT_STATUS_META,
+  REPORT_TYPE_BADGE_CLASS,
   REPORT_TYPE_LABELS,
   REPORT_TYPE_SHORT,
+  REPORT_TYPES,
 } from "../lib/markdown";
-import type { Group, Report, ReportSchedule, ReportType } from "../lib/types";
+import { getPromptItemKind, isPeriodPlaceholderKey } from "../lib/report-prompt-templates";
+import type {
+  Group,
+  Report,
+  ReportPromptConfig,
+  ReportPromptProfile,
+  ReportPromptTemplate,
+  ReportSchedule,
+  ReportType,
+} from "../lib/types";
 import { useAppShell } from "./layout/AppContext";
+import { GenerateReportModal } from "./reports/GenerateReportModal";
+import { ReportSchemeDrawer, type ReportSchemeStarter } from "./reports/ReportSchemeDrawer";
+import { ScheduleEditorDrawer } from "./reports/ScheduleEditorDrawer";
+import { ReportTemplateLibrary } from "./settings/ReportPromptsSettingsSection";
 import { ReportDetailDrawer } from "./shared/ReportDetailDrawer";
 import { SendReportModal } from "./shared/SendReportModal";
 import { useConfirm } from "./ui/ConfirmDialog";
 import {
+  CopyIcon,
   DownloadIcon,
   EditIcon,
   PlusIcon,
+  SearchIcon,
   SparkleIcon,
   TrashIcon,
 } from "./ui/Icons";
-import { Modal } from "./ui/Modal";
 import { useToast } from "./ui/ToastProvider";
 
-const weekDays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+type ReportsTabId = "archive" | "schemes" | "prompts";
+
+const WEEK_DAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
 function scheduleTiming(schedule: ReportSchedule) {
-  if (schedule.report_type === "weekly") return `每${weekDays[schedule.week_day - 1] ?? "周五"} `;
-  if (schedule.report_type === "monthly") return `每月 ${schedule.month_day} 日（短月按月末） `;
+  if (schedule.report_type === "weekly") return `每${WEEK_DAYS[schedule.week_day - 1] ?? "周五"} `;
+  if (schedule.report_type === "monthly") return `每月 ${schedule.month_day} 日 `;
+  if (schedule.report_type === "quarterly") {
+    const qm = schedule.quarter_month ?? 3;
+    const qLabel = qm === 3 ? "每季末月" : `每季第 ${qm} 月`;
+    return `${qLabel} ${schedule.month_day} 日 `;
+  }
+  if (schedule.report_type === "yearly") {
+    return `每年 ${schedule.year_month ?? 12} 月 ${schedule.month_day} 日 `;
+  }
   return "每天 ";
 }
 
-const defaultScheduleForm = {
-  name: "每日市场情报",
-  reportType: "daily" as ReportType,
-  groupIds: [] as string[],
-  timezone: "Asia/Shanghai",
-  sendTime: "18:00",
-  weekDay: 5,
-  monthDay: 31,
-  channels: ["email"] as string[],
-  recipients: "",
-  enabled: true,
-};
+function readInitialTab(): ReportsTabId {
+  if (typeof window === "undefined") return "archive";
+  const raw = new URLSearchParams(window.location.search).get("tab");
+  if (raw === "schemes" || raw === "archive") return raw;
+  if (raw === "prompts" || raw === "templates") return "prompts";
+  return "archive";
+}
+
+interface QuickStartCardDef {
+  id: string;
+  badge: string;
+  reportType: ReportType;
+  title: string;
+  description: string;
+  starter: ReportSchemeStarter;
+}
+
+const QUICK_START_CARDS: QuickStartCardDef[] = [
+  {
+    id: "industry-daily",
+    badge: "最常用",
+    reportType: "daily",
+    title: "行业侧重日报",
+    description: "按目标赛道、重点公司与核心指标，每日自动提炼行业情报与经营启示。",
+    starter: {
+      name: "行业市场日报",
+      description: "聚焦重点赛道与核心公司的每日情报摘要",
+      reportType: "daily",
+      templateId: "builtin_industry_focus",
+      templateValues: { 报告周期: "日报" },
+    },
+  },
+  {
+    id: "competitor-weekly",
+    badge: "竞品追踪",
+    reportType: "weekly",
+    title: "竞品动态周报",
+    description: "每周汇总重点竞争对手的新品发布、价格调整、渠道扩张与市场动作。",
+    starter: {
+      name: "竞品动态周报",
+      description: "持续跟踪核心竞品周度动向与应对建议",
+      reportType: "weekly",
+      templateId: "builtin_competitor_watch",
+      templateValues: { 报告周期: "周报" },
+    },
+  },
+  {
+    id: "industry-quarterly",
+    badge: "周期复盘",
+    reportType: "quarterly",
+    title: "行业季报 / 年报",
+    description: "跨月度沉淀行业格局演变、法规标准与中长期趋势，支持季报与年报定时推送。",
+    starter: {
+      name: "行业趋势季报",
+      description: "面向管理层的季度行业复盘与战略研判",
+      reportType: "quarterly",
+      templateId: "builtin_industry_focus",
+      templateValues: { 报告周期: "季报" },
+    },
+  },
+];
 
 export function ReportsView() {
   const { refreshShell, hasPermission } = useAppShell();
@@ -58,35 +133,63 @@ export function ReportsView() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [schedules, setSchedules] = useState<ReportSchedule[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
+  const [promptConfig, setPromptConfig] = useState<ReportPromptConfig | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const [activeTab, setActiveTab] = useState<"archive" | "schedules">("archive");
+  const [activeTab, setActiveTab] = useState<ReportsTabId>(readInitialTab);
+
+  // Archive filters
+  const [archiveSearch, setArchiveSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | ReportType>("all");
+  const [schemeFilter, setSchemeFilter] = useState<string>("all");
+
+  // Schemes filters
+  const [schemeTypeFilter, setSchemeTypeFilter] = useState<"all" | ReportType>("all");
+
+  // Drawers & Modals
   const [selectedReport, setSelectedReport] = useState<Report | null>(null);
   const [sendTarget, setSendTarget] = useState<Report | null>(null);
+  const [generateModal, setGenerateModal] = useState<{
+    open: boolean;
+    initialProfileId?: string | null;
+  }>({ open: false });
 
-  // Generate report modal
-  const [generateOpen, setGenerateOpen] = useState(false);
-  const [genType, setGenType] = useState<ReportType>("daily");
-  const [genGroupIds, setGenGroupIds] = useState<string[]>([]);
-  const [generating, setGenerating] = useState(false);
+  const [schemeDrawer, setSchemeDrawer] = useState<{
+    open: boolean;
+    editing: ReportPromptProfile | null;
+    copySource: ReportPromptProfile | null;
+    starter: ReportSchemeStarter | null;
+    autoFocusSchedule: boolean;
+  }>({
+    open: false,
+    editing: null,
+    copySource: null,
+    starter: null,
+    autoFocusSchedule: false,
+  });
 
-  // Schedule modal (create & edit)
-  const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
-  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
-  const [scheduleForm, setScheduleForm] = useState(defaultScheduleForm);
-  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [scheduleDrawer, setScheduleDrawer] = useState<{
+    open: boolean;
+    editing: ReportSchedule | null;
+    boundProfileId: string | null;
+  }>({
+    open: false,
+    editing: null,
+    boundProfileId: null,
+  });
 
   const load = useCallback(async () => {
     try {
-      const [nextGroups, nextSchedules, reportResult] = await Promise.all([
+      const [nextGroups, nextSchedules, reportResult, nextPrompts] = await Promise.all([
         api<Group[]>("/v1/groups").catch(() => []),
         canReadSchedules ? api<ReportSchedule[]>("/v1/report-schedules") : Promise.resolve([]),
         api<{ items: Report[] }>("/v1/reports?limit=100"),
+        api<ReportPromptConfig>("/v1/reports/prompts").catch(() => null),
       ]);
       setGroups(nextGroups);
       setSchedules(nextSchedules);
       setReports(reportResult.items);
+      if (nextPrompts) setPromptConfig(nextPrompts);
     } catch (error) {
       toast((error as Error).message, "error");
     } finally {
@@ -98,117 +201,162 @@ export function ReportsView() {
     void load();
   }, [load]);
 
-  const groupMap = useMemo(() => new Map(groups.map((g) => [g.id, g.name])), [groups]);
+  function selectTab(nextTab: ReportsTabId) {
+    setActiveTab(nextTab);
+    if (typeof window !== "undefined") {
+      const nextUrl = nextTab === "archive" ? "/reports" : `/reports?tab=${nextTab}`;
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }
 
-  const filteredReports = useMemo(
-    () => reports.filter((r) => typeFilter === "all" || r.report_type === typeFilter),
-    [reports, typeFilter],
+  const groupMap = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups]);
+  const profiles = useMemo(() => promptConfig?.profiles ?? [], [promptConfig]);
+  const templates = useMemo(() => promptConfig?.templates ?? [], [promptConfig]);
+
+  const templateMap = useMemo(
+    () => new Map(templates.map((tpl) => [tpl.id, tpl])),
+    [templates],
+  );
+  const profileIds = useMemo(() => new Set(profiles.map((p) => p.id)), [profiles]);
+
+  const schedulesByProfile = useMemo(() => {
+    const map = new Map<string, ReportSchedule[]>();
+    for (const schedule of schedules) {
+      if (schedule.prompt_id && profileIds.has(schedule.prompt_id)) {
+        const list = map.get(schedule.prompt_id) ?? [];
+        list.push(schedule);
+        map.set(schedule.prompt_id, list);
+      }
+    }
+    return map;
+  }, [profileIds, schedules]);
+
+  const standaloneSchedules = useMemo(
+    () => schedules.filter((s) => !s.prompt_id || !profileIds.has(s.prompt_id)),
+    [profileIds, schedules],
   );
 
-  async function handleGenerateReport(event: FormEvent) {
-    event.preventDefault();
-    setGenerating(true);
-    try {
-      const report = await api<Report>("/v1/reports/generate", {
-        method: "POST",
-        body: JSON.stringify({
-          reportType: genType,
-          groupIds: genGroupIds,
-        }),
-      });
-      setGenerateOpen(false);
-      setSelectedReport(report);
-      if (report.status === "failed") {
-        toast(report.error || "报告生成失败，请检查 LLM 配置", "error");
-      } else {
-        toast(`《${report.title}》已生成并归档`);
+  const activeScheduleCount = useMemo(
+    () => schedules.filter((s) => s.enabled).length,
+    [schedules],
+  );
+
+  const filteredReports = useMemo(() => {
+    const keyword = archiveSearch.trim().toLowerCase();
+    return reports.filter((r) => {
+      if (typeFilter !== "all" && r.report_type !== typeFilter) return false;
+      if (schemeFilter !== "all" && r.prompt_id !== schemeFilter) {
+        return false;
       }
-      await load();
-      refreshShell();
-    } catch (error) {
-      toast((error as Error).message, "error");
-    } finally {
-      setGenerating(false);
-    }
-  }
-
-  function openNewSchedule() {
-    setEditingScheduleId(null);
-    setScheduleForm(defaultScheduleForm);
-    setScheduleModalOpen(true);
-  }
-
-  function openEditSchedule(schedule: ReportSchedule) {
-    setEditingScheduleId(schedule.id);
-    setScheduleForm({
-      name: schedule.name,
-      reportType: schedule.report_type,
-      groupIds: schedule.group_ids ?? [],
-      timezone: schedule.timezone || "Asia/Shanghai",
-      sendTime: schedule.send_time || "18:00",
-      weekDay: schedule.week_day ?? 5,
-      monthDay: schedule.month_day ?? 31,
-      channels: schedule.channels?.length ? schedule.channels : ["email"],
-      recipients: (schedule.recipients ?? []).join(", "),
-      enabled: schedule.enabled,
+      if (keyword) {
+        const hay = `${r.title} ${r.prompt_name ?? ""} ${r.content_markdown ?? ""}`.toLowerCase();
+        if (!hay.includes(keyword)) return false;
+      }
+      return true;
     });
-    setScheduleModalOpen(true);
+  }, [archiveSearch, reports, schemeFilter, typeFilter]);
+
+  const filteredProfiles = useMemo(
+    () =>
+      profiles.filter((profile) =>
+        schemeTypeFilter === "all" ? true : profile.reportType === schemeTypeFilter,
+      ),
+    [profiles, schemeTypeFilter],
+  );
+
+  function openNewSchemeDrawer(starter?: ReportSchemeStarter) {
+    if (!promptConfig) {
+      toast("配置正在加载，请稍候重试", "warn");
+      return;
+    }
+    setSchemeDrawer({
+      open: true,
+      editing: null,
+      copySource: null,
+      starter: starter ?? null,
+      autoFocusSchedule: false,
+    });
   }
 
-  async function handleSaveSchedule(event: FormEvent) {
-    event.preventDefault();
-    if (!scheduleForm.name.trim()) {
-      toast("请填写定时计划名称", "warn");
-      return;
-    }
-    if (!scheduleForm.channels.length) {
-      toast("请至少选择一个投递渠道", "warn");
-      return;
-    }
+  function openEditSchemeDrawer(profile: ReportPromptProfile, autoFocusSchedule = false) {
+    if (!promptConfig) return;
+    setSchemeDrawer({
+      open: true,
+      editing: profile,
+      copySource: null,
+      starter: null,
+      autoFocusSchedule,
+    });
+  }
 
-    setSavingSchedule(true);
-    const payload = {
-      name: scheduleForm.name.trim(),
-      reportType: scheduleForm.reportType,
-      groupIds: scheduleForm.groupIds,
-      timezone: scheduleForm.timezone,
-      sendTime: scheduleForm.sendTime,
-      weekDay: scheduleForm.weekDay,
-      monthDay: scheduleForm.monthDay,
-      channels: scheduleForm.channels,
-      recipients: scheduleForm.recipients
-        .split(/[,，;；\n]/)
-        .map((item) => item.trim())
-        .filter(Boolean),
-      enabled: scheduleForm.enabled,
-    };
+  function openCopySchemeDrawer(profile: ReportPromptProfile) {
+    if (!promptConfig) return;
+    setSchemeDrawer({
+      open: true,
+      editing: null,
+      copySource: profile,
+      starter: null,
+      autoFocusSchedule: false,
+    });
+  }
+
+  function openSchemeFromTemplate(template: ReportPromptTemplate) {
+    const inferredType: ReportType =
+      template.id.includes("weekly") || template.name.includes("周报")
+        ? "weekly"
+        : template.id.includes("monthly") || template.name.includes("月报")
+          ? "monthly"
+          : template.id.includes("quarterly") || template.name.includes("季报")
+            ? "quarterly"
+            : template.id.includes("yearly") || template.name.includes("年报")
+              ? "yearly"
+              : "daily";
+    if (getPromptItemKind(template) === "fulltext") {
+      openNewSchemeDrawer({
+        mode: "fulltext",
+        fulltext: template.content,
+        name: template.name.replace(/提示词$/, ""),
+        description: template.description,
+        reportType: inferredType,
+      });
+      return;
+    }
+    openNewSchemeDrawer({
+      mode: "template",
+      templateId: template.id,
+      reportType: inferredType,
+      templateValues: { 报告周期: REPORT_TYPE_LABELS[inferredType] },
+    });
+  }
+
+  async function handleDeleteProfile(profile: ReportPromptProfile) {
+    const linked = schedulesByProfile.get(profile.id) ?? [];
+    const ok = await confirm({
+      title: "删除报告方案",
+      description:
+        linked.length > 0
+          ? `确定删除报告方案「${profile.name}」吗？该方案关联的 ${linked.length} 个定时推送计划也会一并删除，历史已生成的报告仍会保留在报告归档中。`
+          : `确定删除报告方案「${profile.name}」吗？已生成的历史报告仍会保留在报告归档中。`,
+      danger: true,
+    });
+    if (!ok) return;
 
     try {
-      if (editingScheduleId) {
-        await api(`/v1/report-schedules/${editingScheduleId}`, {
-          method: "PATCH",
-          body: JSON.stringify(payload),
-        });
-        toast("定时推送计划已更新");
-      } else {
-        await api("/v1/report-schedules", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
-        toast("定时推送计划已创建并启用");
-      }
-      setScheduleModalOpen(false);
-      setActiveTab("schedules");
+      const result = await api<{ deleted: true; settings: ReportPromptConfig }>(
+        `/v1/reports/prompt-profiles/${profile.id}`,
+        { method: "DELETE" },
+      );
+      setPromptConfig(result.settings);
+      toast(`已删除报告方案「${profile.name}」`, "warn");
       await load();
       refreshShell();
     } catch (error) {
       toast((error as Error).message, "error");
-    } finally {
-      setSavingSchedule(false);
     }
   }
 
   async function handleToggleSchedule(schedule: ReportSchedule) {
+    const hasBoundProfile = Boolean(schedule.prompt_id && profileIds.has(schedule.prompt_id));
     try {
       await api(`/v1/report-schedules/${schedule.id}`, {
         method: "PATCH",
@@ -220,12 +368,16 @@ export function ReportsView() {
           sendTime: schedule.send_time,
           weekDay: schedule.week_day,
           monthDay: schedule.month_day,
+          quarterMonth: schedule.quarter_month ?? 3,
+          yearMonth: schedule.year_month ?? 12,
           channels: schedule.channels,
           recipients: schedule.recipients,
+          ...(hasBoundProfile ? { promptId: schedule.prompt_id } : {}),
+          systemPrompt: schedule.system_prompt ?? "",
           enabled: !schedule.enabled,
         }),
       });
-      toast(schedule.enabled ? `已暂停计划「${schedule.name}」` : `已启用计划「${schedule.name}」`);
+      toast(schedule.enabled ? `已暂停定时推送「${schedule.name}」` : `已启用定时推送「${schedule.name}」`);
       await load();
     } catch (error) {
       toast((error as Error).message, "error");
@@ -235,7 +387,7 @@ export function ReportsView() {
   async function handleDeleteSchedule(schedule: ReportSchedule) {
     const ok = await confirm({
       title: "删除定时推送计划",
-      description: `确定删除计划「${schedule.name}」吗？历史已生成的报告仍会保留在报告归档中。`,
+      description: `确定删除计划「${schedule.name}」吗？报告方案本身及历史已生成的报告都会保留。`,
       danger: true,
     });
     if (!ok) return;
@@ -269,76 +421,72 @@ export function ReportsView() {
     }
   }
 
-  function toggleArrayField<T extends string>(list: T[], value: T): T[] {
-    return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
-  }
+  const editingSchemeSchedules = schemeDrawer.editing
+    ? schedulesByProfile.get(schemeDrawer.editing.id) ?? []
+    : [];
 
   return (
     <div className="container">
       <div className="page-header">
         <div>
           <h2>报告中心</h2>
-          <p>定时沉淀日报、周报与月报，支持在线精修、版本追溯以及邮件 / Webhook 一键投递补发。</p>
+          <p>
+            一站式配置行业报告方案、定时推送与报告提示词（纯文本与模板），沉淀日报、周报、月报、季报与年报。
+          </p>
         </div>
-        {(canWriteSchedules || canWriteReports) && (
+        {canWriteReports && (
           <div className="page-actions">
-            {canWriteSchedules && (
-              <button type="button" className="btn btn-secondary" onClick={openNewSchedule}>
-                <PlusIcon />
-                <span>新建定时计划</span>
-              </button>
-            )}
-            {canWriteReports && (
-              <button type="button" className="btn btn-primary" onClick={() => setGenerateOpen(true)}>
-                <SparkleIcon />
-                <span>立即生成报告</span>
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => openNewSchemeDrawer()}
+            >
+              <PlusIcon />
+              <span>新建报告方案</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setGenerateModal({ open: true })}
+            >
+              <SparkleIcon />
+              <span>立即生成报告</span>
+            </button>
           </div>
         )}
       </div>
 
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-        <div className="segmented">
+      {/* Primary 3-Tab Navigation */}
+      <div className="reports-tab-bar">
+        <div className="segmented" role="tablist" aria-label="报告中心视图">
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "archive"}
             className={activeTab === "archive" ? "active" : ""}
-            onClick={() => setActiveTab("archive")}
+            onClick={() => selectTab("archive")}
           >
             报告归档（{reports.length}）
           </button>
-          {canReadSchedules && (
-            <button
-              type="button"
-              className={activeTab === "schedules" ? "active" : ""}
-              onClick={() => setActiveTab("schedules")}
-            >
-              定时推送计划（{schedules.length}）
-            </button>
-          )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "schemes"}
+            className={activeTab === "schemes" ? "active" : ""}
+            onClick={() => selectTab("schemes")}
+          >
+            报告方案与定时（{profiles.length}）
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "prompts"}
+            className={activeTab === "prompts" ? "active" : ""}
+            onClick={() => selectTab("prompts")}
+          >
+            报告提示词（{templates.length}）
+          </button>
         </div>
-
-        {activeTab === "archive" && (
-          <div className="pill-row">
-            {(
-              [
-                ["all", "全部"],
-                ["daily", "日报"],
-                ["weekly", "周报"],
-                ["monthly", "月报"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={`filter-pill ${typeFilter === key ? "active" : ""}`}
-                onClick={() => setTypeFilter(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
       {loading ? (
@@ -348,454 +496,770 @@ export function ReportsView() {
           <div className="skeleton-box" />
         </div>
       ) : activeTab === "archive" ? (
-        filteredReports.length > 0 ? (
-          <section className="reports-grid-v2">
-            {filteredReports.map((report) => {
-              const statusMeta = REPORT_STATUS_META[report.status] ?? {
-                label: report.status,
-                tone: "neutral" as const,
-              };
-              const typeTone =
-                report.report_type === "daily"
-                  ? "badge-emerald"
-                  : report.report_type === "weekly"
-                    ? "badge-amber"
-                    : "badge-purple";
+        /* ================= TAB 1: REPORT ARCHIVE ================= */
+        <div className="prompt-editor-stack" style={{ gap: 16 }}>
+          <div className="archive-toolbar">
+            <div className="archive-search-wrap">
+              <SearchIcon width={15} height={15} />
+              <input
+                type="search"
+                className="input"
+                value={archiveSearch}
+                onChange={(event) => setArchiveSearch(event.target.value)}
+                placeholder="搜索报告标题、方案名称或正文关键词…"
+                aria-label="搜索报告"
+              />
+            </div>
 
-              return (
-                <article
-                  key={report.id}
-                  className="report-card-v2"
-                  onClick={() => setSelectedReport(report)}
+            <div className="pill-row">
+              <button
+                type="button"
+                className={`filter-pill ${typeFilter === "all" ? "active" : ""}`}
+                onClick={() => setTypeFilter("all")}
+              >
+                全部
+              </button>
+              {REPORT_TYPES.map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`filter-pill ${typeFilter === key ? "active" : ""}`}
+                  onClick={() => setTypeFilter(key)}
                 >
-                  <div className="report-card-top">
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <span className={`badge ${typeTone}`}>{REPORT_TYPE_LABELS[report.report_type]}</span>
-                      {report.model && (
-                        <span className="badge badge-neutral" style={{ maxWidth: 130, overflow: "hidden", textOverflow: "ellipsis" }}>
-                          {report.model}
+                  {REPORT_TYPE_LABELS[key]}
+                </button>
+              ))}
+            </div>
+
+            {profiles.length > 0 && (
+              <select
+                className="select archive-scheme-select"
+                aria-label="按报告方案筛选"
+                value={schemeFilter}
+                onChange={(event) => setSchemeFilter(event.target.value)}
+              >
+                <option value="all">全部方案</option>
+                {profiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {filteredReports.length > 0 ? (
+            <section className="reports-grid-v2">
+              {filteredReports.map((report) => {
+                const statusMeta = REPORT_STATUS_META[report.status] ?? {
+                  label: report.status,
+                  tone: "neutral" as const,
+                };
+                const typeTone = REPORT_TYPE_BADGE_CLASS[report.report_type] ?? "badge-neutral";
+
+                return (
+                  <article
+                    key={report.id}
+                    className="report-card-v2"
+                    onClick={() => setSelectedReport(report)}
+                  >
+                    <div className="report-card-top">
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <span className={`badge ${typeTone}`}>
+                          {REPORT_TYPE_LABELS[report.report_type] ?? report.report_type}
                         </span>
-                      )}
+                        {report.prompt_name && (
+                          <span
+                            className="badge badge-emerald"
+                            style={{ maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis" }}
+                          >
+                            {report.prompt_name}
+                          </span>
+                        )}
+                        {report.model && (
+                          <span
+                            className="badge badge-neutral"
+                            style={{ maxWidth: 130, overflow: "hidden", textOverflow: "ellipsis" }}
+                          >
+                            {report.model}
+                          </span>
+                        )}
+                      </div>
+                      <span className={`badge badge-${statusMeta.tone}`}>
+                        <i className="badge-dot" />
+                        {statusMeta.label}
+                      </span>
                     </div>
-                    <span className={`badge badge-${statusMeta.tone}`}>
-                      <i className="badge-dot" />
-                      {statusMeta.label}
-                    </span>
-                  </div>
 
-                  <h3>{report.title}</h3>
+                    <h3>{report.title}</h3>
 
-                  <p className="report-excerpt">
-                    {report.error ? `异常说明：${report.error}` : extractMarkdownExcerpt(report.content_markdown)}
-                  </p>
+                    <p className="report-excerpt">
+                      {report.error
+                        ? `异常说明：${report.error}`
+                        : extractMarkdownExcerpt(report.content_markdown)}
+                    </p>
 
-                  <div className="report-card-foot">
-                    <span className="num">
-                      {report.document_count} 篇 · {report.source_count} 源 · {formatDate(report.created_at)}
-                    </span>
-                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                      {report.status !== "failed" && canSendReports && (
+                    <div className="report-card-foot">
+                      <span className="num">
+                        {report.document_count} 篇 · {report.source_count} 源 · {formatDate(report.created_at)}
+                      </span>
+                      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                        {report.status !== "failed" && canSendReports && (
+                          <button
+                            type="button"
+                            className="btn btn-soft btn-xs"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setSendTarget(report);
+                            }}
+                          >
+                            {report.status === "delivery_failed" ? "补发" : "投递"}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="btn btn-soft btn-xs"
+                          className="icon-btn"
+                          title="下载 Markdown"
+                          aria-label={`下载 ${report.title}`}
                           onClick={(event) => {
                             event.stopPropagation();
-                            setSendTarget(report);
+                            downloadMarkdownFile(report.title, report.content_markdown);
+                            toast("已开始下载 Markdown 文件");
                           }}
                         >
-                          {report.status === "delivery_failed" ? "补发" : "投递"}
+                          <DownloadIcon width={15} height={15} />
                         </button>
-                      )}
+                        {canWriteReports && (
+                          <button
+                            type="button"
+                            className="icon-btn danger"
+                            title="删除报告"
+                            aria-label={`删除 ${report.title}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void handleDeleteReport(report);
+                            }}
+                          >
+                            <TrashIcon width={15} height={15} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </section>
+          ) : (
+            <div className="empty-state">
+              <strong>
+                {reports.length ? "没有符合筛选条件的报告" : "还没有已生成的市场报告"}
+              </strong>
+              <p>
+                {reports.length
+                  ? "尝试切换周期、方案筛选或清空搜索关键词。"
+                  : "可先在「报告方案与定时」创建贴合行业的报告方案，或直接点击下方按钮生成首份报告。"}
+              </p>
+              <div className="empty-actions">
+                {reports.length > 0 ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setArchiveSearch("");
+                      setTypeFilter("all");
+                      setSchemeFilter("all");
+                    }}
+                  >
+                    重置筛选条件
+                  </button>
+                ) : (
+                  <>
+                    {canWriteReports && (
                       <button
                         type="button"
-                        className="icon-btn"
-                        title="下载 Markdown"
-                        aria-label={`下载 ${report.title}`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          downloadMarkdownFile(report.title, report.content_markdown);
-                          toast("已开始下载 Markdown 文件");
-                        }}
+                        className="btn btn-secondary"
+                        onClick={() => selectTab("schemes")}
                       >
-                        <DownloadIcon width={15} height={15} />
+                        配置报告方案
                       </button>
-                      {canWriteReports && (
-                        <button
-                          type="button"
-                          className="icon-btn danger"
-                          title="删除报告"
-                          aria-label={`删除 ${report.title}`}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void handleDeleteReport(report);
-                          }}
-                        >
-                          <TrashIcon width={15} height={15} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </section>
-        ) : (
-          <div className="empty-state">
-            <strong>{reports.length ? "该周期类型下暂无报告" : "还没有已生成的市场报告"}</strong>
-            <p>配置大语言模型后，可立即手动生成首份日报 / 周报 / 月报，或配置定时自动推送计划。</p>
-            {canWriteReports && (
-              <div className="empty-actions">
-                <button type="button" className="btn btn-primary" onClick={() => setGenerateOpen(true)}>
-                  <SparkleIcon />
-                  <span>立即生成报告</span>
+                    )}
+                    {canWriteReports && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => setGenerateModal({ open: true })}
+                      >
+                        <SparkleIcon />
+                        <span>立即生成报告</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : activeTab === "schemes" ? (
+        /* ================= TAB 2: REPORT SCHEMES & SCHEDULES ================= */
+        <div className="prompt-editor-stack" style={{ gap: 18 }}>
+          <div className="schemes-overview-bar">
+            <div className="schemes-overview-meta">
+              <span>
+                已配置 <strong>{profiles.length}</strong> 套报告方案
+                {canReadSchedules && (
+                  <>
+                    {" "}
+                    · <strong>{activeScheduleCount}</strong> / {schedules.length} 个定时计划运行中
+                  </>
+                )}
+              </span>
+              {profiles.length > 0 && (
+                <div className="pill-row">
+                  <button
+                    type="button"
+                    className={`filter-pill ${schemeTypeFilter === "all" ? "active" : ""}`}
+                    style={{ padding: "3px 10px", fontSize: 12 }}
+                    onClick={() => setSchemeTypeFilter("all")}
+                  >
+                    全部
+                  </button>
+                  {REPORT_TYPES.map((type) => (
+                    <button
+                      key={type}
+                      type="button"
+                      className={`filter-pill ${schemeTypeFilter === type ? "active" : ""}`}
+                      style={{ padding: "3px 10px", fontSize: 12 }}
+                      onClick={() => setSchemeTypeFilter(type)}
+                    >
+                      {REPORT_TYPE_LABELS[type]}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {canWriteReports && profiles.length > 0 && (
+              <div className="prompt-editor-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => openNewSchemeDrawer()}
+                >
+                  <PlusIcon />
+                  <span>新建报告方案</span>
                 </button>
               </div>
             )}
           </div>
-        )
-      ) : (
-        <section className="card">
-          <div className="card-head">
-            <div>
-              <h3>自动化推送计划</h3>
-              <p>按设定周期自动汇总目标分组入库文章并推送至邮箱或群机器人 Webhook</p>
-            </div>
-            {canWriteSchedules && (
-              <button type="button" className="btn btn-primary btn-sm" onClick={openNewSchedule}>
-                <PlusIcon />
-                <span>新建计划</span>
-              </button>
-            )}
-          </div>
 
-          {schedules.length > 0 ? (
-            <div>
-              {schedules.map((schedule) => {
-                const groupLabels = schedule.group_ids?.length
-                  ? schedule.group_ids.map((id) => groupMap.get(id) ?? "已删除分组")
-                  : ["全部分组"];
-                const channelLabels = (schedule.channels ?? []).map((c) => (c === "email" ? "邮件" : "Webhook"));
+          {profiles.length > 0 ? (
+            filteredProfiles.length > 0 ? (
+              <div className="schemes-grid">
+                {filteredProfiles.map((profile) => {
+                  const tpl = profile.templateId ? templateMap.get(profile.templateId) : null;
+                  const linkedSchedules = schedulesByProfile.get(profile.id) ?? [];
+                  const filledTags =
+                    profile.mode === "template" && tpl
+                      ? tpl.fields
+                          .filter((field) => !isPeriodPlaceholderKey(field.key))
+                          .map((field) => ({
+                            label: field.label,
+                            value: profile.templateValues[field.key]?.trim() ?? "",
+                          }))
+                          .filter((item) => item.value)
+                      : [];
+                  const resolvedGroups = (profile.groupIds ?? [])
+                    .map((id) => groupMap.get(id))
+                    .filter((item): item is Group => Boolean(item));
 
-                return (
-                  <div className="schedule-item" key={schedule.id}>
-                    <div className={`sched-badge ${schedule.report_type}`}>
-                      {REPORT_TYPE_SHORT[schedule.report_type]}
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        <strong style={{ fontSize: 15 }}>{schedule.name}</strong>
-                        {groupLabels.map((label) => (
-                          <span key={label} className="badge badge-neutral">
-                            {label}
+                  return (
+                    <article key={profile.id} className="scheme-card">
+                      <div className="scheme-card-head">
+                        <div className="prompt-profile-title-wrap">
+                          <span className={`badge ${REPORT_TYPE_BADGE_CLASS[profile.reportType]}`}>
+                            {REPORT_TYPE_LABELS[profile.reportType]}
+                          </span>
+                          <strong>{profile.name}</strong>
+                          <span className="badge badge-neutral">
+                            {profile.mode === "template"
+                              ? `模板 · ${tpl?.name ?? "自定义"}`
+                              : "纯文本提示词"}
+                          </span>
+                        </div>
+                      </div>
+
+                      {profile.description && (
+                        <p className="prompt-profile-desc">{profile.description}</p>
+                      )}
+
+                      <div className="prompt-profile-tags">
+                        {resolvedGroups.length > 0 ? (
+                          resolvedGroups.map((group) => (
+                            <span key={group.id} className="prompt-field-chip scheme-group-chip">
+                              <i style={{ background: group.color }} />
+                              {group.name}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="prompt-field-chip">覆盖：全部分组</span>
+                        )}
+                        {filledTags.slice(0, 3).map((item) => (
+                          <span key={item.label} className="prompt-field-chip">
+                            {item.label}：{item.value}
                           </span>
                         ))}
+                        {filledTags.length > 3 && (
+                          <span className="prompt-field-chip">+{filledTags.length - 3} 项</span>
+                        )}
                       </div>
-                      <div style={{ fontSize: 13, color: "var(--ink-3)", marginTop: 4 }}>
-                        {scheduleTiming(schedule)}
-                        {schedule.send_time}（{schedule.timezone}） · 通道：{channelLabels.join(" + ") || "未选"} · 上次执行：
-                        {schedule.last_run_at ? relativeTime(schedule.last_run_at) : "尚未执行"}
-                      </div>
-                    </div>
-                    {canWriteSchedules ? (
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => openEditSchedule(schedule)}
-                        >
-                          <EditIcon />
-                          <span>编辑</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn danger"
-                          title="删除计划"
-                          aria-label={`删除计划 ${schedule.name}`}
-                          onClick={() => void handleDeleteSchedule(schedule)}
-                        >
-                          <TrashIcon />
-                        </button>
-                        <button
-                          type="button"
-                          className={`switch-btn ${schedule.enabled ? "on" : ""}`}
-                          aria-label={schedule.enabled ? "暂停定时计划" : "启用定时计划"}
-                          onClick={() => void handleToggleSchedule(schedule)}
-                        >
-                          <i />
-                        </button>
-                      </div>
-                    ) : (
-                      <span className={`badge ${schedule.enabled ? "badge-emerald" : "badge-neutral"}`}>
-                        {schedule.enabled ? "运行中" : "已暂停"}
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div style={{ padding: "48px 24px", textAlign: "center", color: "var(--ink-3)", fontSize: 13.5 }}>
-              {canWriteSchedules
-                ? "尚未建立自动推送计划，点击右上角「新建计划」开启定时研报。"
-                : "当前工作空间尚未建立自动推送计划。"}
-            </div>
-          )}
-        </section>
-      )}
 
-      {/* Generate Report Modal */}
-      {generateOpen && (
-        <Modal
-          title="立即生成市场报告"
-          onClose={() => setGenerateOpen(false)}
-          footer={(
-            <>
-              <button type="button" className="btn btn-secondary" onClick={() => setGenerateOpen(false)}>
-                取消
-              </button>
-              <button
-                type="submit"
-                form="generate-report-form"
-                className="btn btn-primary"
-                disabled={generating}
-              >
-                <SparkleIcon />
-                <span>{generating ? "正在生成报告…" : "开始生成报告"}</span>
-              </button>
-            </>
-          )}
-        >
-          <form
-            id="generate-report-form"
-            onSubmit={(event) => void handleGenerateReport(event)}
-            style={{ display: "flex", flexDirection: "column", gap: 16 }}
-          >
-            <div>
-              <span className="field-label">报告周期类型</span>
-              <div className="pill-row">
-                {(
-                  [
-                    ["daily", "日报（近 24h）"],
-                    ["weekly", "周报（近 7 天）"],
-                    ["monthly", "月报（近 30 天）"],
-                  ] as const
-                ).map(([key, label]) => (
+                      <p className="prompt-profile-excerpt">{profile.renderedPrompt}</p>
+
+                      {/* Embedded Schedule Strip */}
+                      {canReadSchedules && (
+                        <div className="scheme-schedule-strip">
+                          {linkedSchedules.length > 0 ? (
+                            <>
+                              {linkedSchedules.map((schedule) => {
+                                const channelText =
+                                  (schedule.channels ?? [])
+                                    .map((c) => (c === "email" ? "邮件" : "Webhook"))
+                                    .join(" + ") || "未选通道";
+                                return (
+                                  <div key={schedule.id} className="scheme-schedule-row">
+                                    <div className="scheme-schedule-info">
+                                      <span
+                                        className={`scheme-schedule-dot ${
+                                          schedule.enabled ? "on" : "off"
+                                        }`}
+                                      />
+                                      <div className="scheme-schedule-text">
+                                        <strong>
+                                          {scheduleTiming(schedule)}
+                                          {schedule.send_time}
+                                        </strong>
+                                        <span>
+                                          {channelText} ·{" "}
+                                          {schedule.last_run_at
+                                            ? `上次 ${relativeTime(schedule.last_run_at)}`
+                                            : "尚未执行"}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    {canWriteSchedules ? (
+                                      <div className="scheme-schedule-actions">
+                                        <button
+                                          type="button"
+                                          className="icon-btn"
+                                          title="编辑定时推送"
+                                          aria-label={`编辑定时 ${schedule.name}`}
+                                          onClick={() =>
+                                            setScheduleDrawer({
+                                              open: true,
+                                              editing: schedule,
+                                              boundProfileId: profile.id,
+                                            })
+                                          }
+                                        >
+                                          <EditIcon width={14} height={14} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="icon-btn danger"
+                                          title="删除定时推送"
+                                          aria-label={`删除定时 ${schedule.name}`}
+                                          onClick={() => void handleDeleteSchedule(schedule)}
+                                        >
+                                          <TrashIcon width={14} height={14} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className={`switch-btn ${schedule.enabled ? "on" : ""}`}
+                                          aria-label={
+                                            schedule.enabled ? "暂停定时推送" : "启用定时推送"
+                                          }
+                                          onClick={() => void handleToggleSchedule(schedule)}
+                                        >
+                                          <i />
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <span
+                                        className={`badge ${
+                                          schedule.enabled ? "badge-emerald" : "badge-neutral"
+                                        }`}
+                                      >
+                                        {schedule.enabled ? "运行中" : "已暂停"}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                              {canWriteSchedules && (
+                                <div className="scheme-schedule-more">
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-xs"
+                                    onClick={() =>
+                                      setScheduleDrawer({
+                                        open: true,
+                                        editing: null,
+                                        boundProfileId: profile.id,
+                                      })
+                                    }
+                                  >
+                                    <PlusIcon width={12} height={12} />
+                                    <span>再加一条定时推送</span>
+                                  </button>
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <div className="scheme-schedule-empty">
+                              <span>当前仅手动生成，尚未开启定时推送</span>
+                              {canWriteSchedules && canWriteReports && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-xs"
+                                  onClick={() => openEditSchemeDrawer(profile, true)}
+                                >
+                                  <PlusIcon width={12} height={12} />
+                                  <span>开启定时推送</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="scheme-card-foot">
+                        {canWriteReports && (
+                          <button
+                            type="button"
+                            className="btn btn-soft btn-sm"
+                            onClick={() =>
+                              setGenerateModal({ open: true, initialProfileId: profile.id })
+                            }
+                          >
+                            <SparkleIcon width={14} height={14} />
+                            <span>立即生成</span>
+                          </button>
+                        )}
+                        {canWriteReports && (
+                          <div className="prompt-editor-actions" style={{ marginLeft: "auto" }}>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              onClick={() => openEditSchemeDrawer(profile)}
+                            >
+                              <EditIcon width={13} height={13} />
+                              <span>编辑</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              onClick={() => openCopySchemeDrawer(profile)}
+                            >
+                              <CopyIcon width={13} height={13} />
+                              <span>复制</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger-ghost btn-xs"
+                              onClick={() => void handleDeleteProfile(profile)}
+                            >
+                              <TrashIcon width={13} height={13} />
+                              <span>删除</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="prompt-empty-box">
+                <strong>当前周期下暂无报告方案</strong>
+                <p>
+                  {schemeTypeFilter !== "all"
+                    ? `可以新建一套${REPORT_TYPE_LABELS[schemeTypeFilter]}方案，或切换至「全部」查看已有方案。`
+                    : "可以新建一套报告方案。"}
+                </p>
+                {canWriteReports && (
                   <button
-                    key={key}
                     type="button"
-                    className={`filter-pill ${genType === key ? "active" : ""}`}
-                    onClick={() => setGenType(key)}
+                    className="btn btn-primary btn-sm"
+                    onClick={() =>
+                      openNewSchemeDrawer(
+                        schemeTypeFilter !== "all"
+                          ? {
+                              reportType: schemeTypeFilter,
+                              templateValues: { 报告周期: REPORT_TYPE_LABELS[schemeTypeFilter] },
+                            }
+                          : undefined,
+                      )
+                    }
                   >
-                    {label}
+                    <PlusIcon />
+                    <span>
+                      {schemeTypeFilter !== "all"
+                        ? `新建${REPORT_TYPE_LABELS[schemeTypeFilter]}方案`
+                        : "新建报告方案"}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )
+          ) : (
+            /* Quick-start Onboarding Gallery when 0 schemes exist */
+            <section className="card quick-start-panel">
+              <div className="quick-start-head">
+                <div>
+                  <h3>从常用场景快速创建您的第一套报告方案</h3>
+                  <p>
+                    一套报告方案将「报告周期、覆盖分组、提示词侧重方向与定时自动推送」收口在一起。创建后即可一键生成，或开启定时自动送达。
+                  </p>
+                </div>
+                {canWriteReports && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => openNewSchemeDrawer()}
+                  >
+                    <PlusIcon />
+                    <span>从空白新建</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="quick-start-grid">
+                {QUICK_START_CARDS.map((card) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    className="quick-start-card"
+                    disabled={!canWriteReports}
+                    onClick={() => openNewSchemeDrawer(card.starter)}
+                  >
+                    <div className="quick-start-card-top">
+                      <span className={`badge ${REPORT_TYPE_BADGE_CLASS[card.reportType]}`}>
+                        {REPORT_TYPE_LABELS[card.reportType]}
+                      </span>
+                      <span className="badge badge-neutral">{card.badge}</span>
+                    </div>
+                    <strong>{card.title}</strong>
+                    <p>{card.description}</p>
+                    <span className="quick-start-cta">
+                      <SparkleIcon width={13} height={13} />
+                      <span>快速配置此方案</span>
+                    </span>
                   </button>
                 ))}
               </div>
-            </div>
-
-            <div>
-              <span className="field-label">
-                <span>包含研究分组</span>
-                <span style={{ fontWeight: 400, color: "var(--ink-3)" }}>不勾选则默认覆盖全部分组</span>
-              </span>
-              {groups.length > 0 ? (
-                <div className="check-grid">
-                  {groups.map((group) => (
-                    <label key={group.id} className="check-card">
-                      <input
-                        type="checkbox"
-                        checked={genGroupIds.includes(group.id)}
-                        onChange={() => setGenGroupIds((curr) => toggleArrayField(curr, group.id))}
-                      />
-                      <span style={{ width: 8, height: 8, borderRadius: "50%", background: group.color }} />
-                      <span>{group.name}</span>
-                    </label>
-                  ))}
-                </div>
-              ) : (
-                <div style={{ fontSize: 13, color: "var(--ink-3)" }}>当前暂无分组，将汇总全部已入库文章。</div>
-              )}
-            </div>
-          </form>
-        </Modal>
-      )}
-
-      {/* Create / Edit Schedule Modal */}
-      {scheduleModalOpen && (
-        <Modal
-          title={editingScheduleId ? "编辑定时推送计划" : "新建定时推送计划"}
-          wide
-          onClose={() => setScheduleModalOpen(false)}
-          footer={(
-            <>
-              <button type="button" className="btn btn-secondary" onClick={() => setScheduleModalOpen(false)}>
-                取消
-              </button>
-              <button
-                type="submit"
-                form="schedule-form"
-                className="btn btn-primary"
-                disabled={savingSchedule}
-              >
-                {savingSchedule ? "保存中…" : editingScheduleId ? "保存修改" : "保存并启用"}
-              </button>
-            </>
+            </section>
           )}
-        >
-          <form
-            id="schedule-form"
-            onSubmit={(event) => void handleSaveSchedule(event)}
-            className="form-grid-2"
-          >
-            <div className="span-2">
-              <label className="field-label" htmlFor="sched-name">计划名称</label>
-              <input
-                id="sched-name"
-                className="input"
-                required
-                value={scheduleForm.name}
-                onChange={(event) => setScheduleForm({ ...scheduleForm, name: event.target.value })}
-              />
-            </div>
 
-            <div>
-              <label className="field-label" htmlFor="sched-type">报告周期</label>
-              <select
-                id="sched-type"
-                className="select"
-                value={scheduleForm.reportType}
-                onChange={(event) =>
-                  setScheduleForm({ ...scheduleForm, reportType: event.target.value as ReportType })
-                }
-              >
-                <option value="daily">日报</option>
-                <option value="weekly">周报</option>
-                <option value="monthly">月报</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="field-label" htmlFor="sched-time">发送时间（{scheduleForm.timezone}）</label>
-              <input
-                id="sched-time"
-                className="input"
-                type="time"
-                required
-                value={scheduleForm.sendTime}
-                onChange={(event) => setScheduleForm({ ...scheduleForm, sendTime: event.target.value })}
-              />
-            </div>
-
-            {scheduleForm.reportType === "weekly" && (
-              <div className="span-2">
-                <label className="field-label" htmlFor="sched-weekday">每周发送日</label>
-                <select
-                  id="sched-weekday"
-                  className="select"
-                  value={scheduleForm.weekDay}
-                  onChange={(event) => setScheduleForm({ ...scheduleForm, weekDay: Number(event.target.value) })}
-                >
-                  {weekDays.map((day, idx) => (
-                    <option key={day} value={idx + 1}>
-                      {day}
-                    </option>
-                  ))}
-                </select>
+          {/* Legacy unlinked schedules migration strip (disappears once bound or deleted) */}
+          {canReadSchedules && standaloneSchedules.length > 0 && (
+            <section className="card">
+              <div className="card-head">
+                <div>
+                  <h3>待关联方案的历史定时计划（{standaloneSchedules.length}）</h3>
+                  <p>
+                    定时推送计划需归属于具体的报告方案。请将以下历史计划关联到已有方案或直接删除，清理完成后此提示区将自动消失。
+                  </p>
+                </div>
               </div>
-            )}
+              <div>
+                {standaloneSchedules.map((schedule) => {
+                  const groupLabels = schedule.group_ids?.length
+                    ? schedule.group_ids.map((id) => groupMap.get(id)?.name ?? "已删除分组")
+                    : ["全部分组"];
+                  const channelLabels = (schedule.channels ?? []).map((c) =>
+                    c === "email" ? "邮件" : "Webhook",
+                  );
 
-            {scheduleForm.reportType === "monthly" && (
-              <div className="span-2">
-                <label className="field-label" htmlFor="sched-monthday">每月发送日（短月自动按月末执行）</label>
-                <input
-                  id="sched-monthday"
-                  className="input num"
-                  type="number"
-                  min={1}
-                  max={31}
-                  value={scheduleForm.monthDay}
-                  onChange={(event) => setScheduleForm({ ...scheduleForm, monthDay: Number(event.target.value) })}
-                />
+                  const builtinPrompt = schedule.prompt_id ? templateMap.get(schedule.prompt_id) : null;
+
+                  return (
+                    <div className="schedule-item" key={schedule.id}>
+                      <div className={`sched-badge ${schedule.report_type}`}>
+                        {REPORT_TYPE_SHORT[schedule.report_type] ?? "报"}
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <strong style={{ fontSize: 15 }}>{schedule.name}</strong>
+                          <span className="badge badge-amber">待关联方案</span>
+                          {schedule.system_prompt?.trim() ? (
+                            <span className="badge badge-indigo">含自定义提示词</span>
+                          ) : builtinPrompt ? (
+                            <span className="badge badge-neutral">{builtinPrompt.name}</span>
+                          ) : null}
+                          {groupLabels.map((label) => (
+                            <span key={label} className="badge badge-neutral">
+                              {label}
+                            </span>
+                          ))}
+                        </div>
+                        <div style={{ fontSize: 13, color: "var(--ink-3)", marginTop: 4 }}>
+                          {scheduleTiming(schedule)}
+                          {schedule.send_time}（{schedule.timezone}） · 通道：
+                          {channelLabels.join(" + ") || "未选"} · 上次执行：
+                          {schedule.last_run_at ? relativeTime(schedule.last_run_at) : "尚未执行"}
+                        </div>
+                      </div>
+                      {canWriteSchedules ? (
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          {profiles.length > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-soft btn-sm"
+                              onClick={() =>
+                                setScheduleDrawer({
+                                  open: true,
+                                  editing: schedule,
+                                  boundProfileId: profiles[0]?.id ?? null,
+                                })
+                              }
+                            >
+                              <EditIcon />
+                              <span>关联到方案</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="icon-btn danger"
+                            title="删除计划"
+                            aria-label={`删除计划 ${schedule.name}`}
+                            onClick={() => void handleDeleteSchedule(schedule)}
+                          >
+                            <TrashIcon />
+                          </button>
+                          <button
+                            type="button"
+                            className={`switch-btn ${schedule.enabled ? "on" : ""}`}
+                            aria-label={schedule.enabled ? "暂停定时计划" : "启用定时计划"}
+                            onClick={() => void handleToggleSchedule(schedule)}
+                          >
+                            <i />
+                          </button>
+                        </div>
+                      ) : (
+                        <span
+                          className={`badge ${schedule.enabled ? "badge-emerald" : "badge-neutral"}`}
+                        >
+                          {schedule.enabled ? "运行中" : "已暂停"}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            )}
+            </section>
+          )}
 
-            <div className="span-2">
-              <span className="field-label">覆盖研究分组（不勾选则包含全部）</span>
-              <div className="check-grid">
-                {groups.map((group) => (
-                  <label key={group.id} className="check-card">
-                    <input
-                      type="checkbox"
-                      checked={scheduleForm.groupIds.includes(group.id)}
-                      onChange={() =>
-                        setScheduleForm({
-                          ...scheduleForm,
-                          groupIds: toggleArrayField(scheduleForm.groupIds, group.id),
-                        })
-                      }
-                    />
-                    <span style={{ width: 8, height: 8, borderRadius: "50%", background: group.color }} />
-                    <span>{group.name}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-
-            <div className="span-2">
-              <span className="field-label">投递渠道</span>
-              <div style={{ display: "flex", gap: 18 }}>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={scheduleForm.channels.includes("email")}
-                    onChange={() =>
-                      setScheduleForm({
-                        ...scheduleForm,
-                        channels: toggleArrayField(scheduleForm.channels, "email"),
-                      })
-                    }
-                  />
-                  <span>SMTP 邮件</span>
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={scheduleForm.channels.includes("webhook")}
-                    onChange={() =>
-                      setScheduleForm({
-                        ...scheduleForm,
-                        channels: toggleArrayField(scheduleForm.channels, "webhook"),
-                      })
-                    }
-                  />
-                  <span>Webhook 推送</span>
-                </label>
-              </div>
-            </div>
-
-            <div className="span-2">
-              <label className="field-label" htmlFor="sched-recipients">邮件收件人（多个用逗号分隔）</label>
-              <input
-                id="sched-recipients"
-                className="input"
-                value={scheduleForm.recipients}
-                onChange={(event) => setScheduleForm({ ...scheduleForm, recipients: event.target.value })}
-                placeholder="analyst@example.com, partner@example.com"
-              />
-            </div>
-          </form>
-        </Modal>
+        </div>
+      ) : (
+        /* ================= TAB 3: PROMPT TEMPLATE LIBRARY ================= */
+        promptConfig && (
+          <ReportTemplateLibrary
+            config={promptConfig}
+            canWrite={canWriteReports}
+            onConfigChange={(next) => {
+              setPromptConfig(next);
+              refreshShell();
+            }}
+            onUseTemplate={canWriteReports ? openSchemeFromTemplate : undefined}
+          />
+        )
       )}
 
+      {/* Lightweight Generate Report Confirmation Modal */}
+      {generateModal.open && (
+        <GenerateReportModal
+          promptConfig={promptConfig}
+          groups={groups}
+          initialProfileId={generateModal.initialProfileId}
+          onClose={() => setGenerateModal({ open: false })}
+          onGenerated={(report) => {
+            setGenerateModal({ open: false });
+            setSelectedReport(report);
+            void load();
+            refreshShell();
+          }}
+        />
+      )}
+
+      {/* Slide-over Drawer: Create / Edit / Copy Report Scheme (+ Embedded Primary Schedule) */}
+      {schemeDrawer.open && promptConfig && (
+        <ReportSchemeDrawer
+          config={promptConfig}
+          groups={groups}
+          editingProfile={schemeDrawer.editing}
+          copySource={schemeDrawer.copySource}
+          starter={schemeDrawer.starter}
+          primarySchedule={editingSchemeSchedules[0] ?? null}
+          extraScheduleCount={Math.max(0, editingSchemeSchedules.length - 1)}
+          canWriteSchedules={canWriteSchedules}
+          autoFocusSchedule={schemeDrawer.autoFocusSchedule}
+          onClose={() =>
+            setSchemeDrawer({
+              open: false,
+              editing: null,
+              copySource: null,
+              starter: null,
+              autoFocusSchedule: false,
+            })
+          }
+          onConfigReloaded={(nextSettings) => setPromptConfig(nextSettings)}
+          onSaved={(result) => {
+            setPromptConfig(result.settings);
+            setSchemeDrawer({
+              open: false,
+              editing: null,
+              copySource: null,
+              starter: null,
+              autoFocusSchedule: false,
+            });
+            selectTab("schemes");
+            void load();
+            refreshShell();
+          }}
+        />
+      )}
+
+      {/* Slide-over Drawer: Add Extra Schedule or Edit Standalone Schedule */}
+      {scheduleDrawer.open && (
+        <ScheduleEditorDrawer
+          promptConfig={promptConfig}
+          groups={groups}
+          editingSchedule={scheduleDrawer.editing}
+          boundProfileId={scheduleDrawer.boundProfileId}
+          onClose={() =>
+            setScheduleDrawer({ open: false, editing: null, boundProfileId: null })
+          }
+          onSaved={() => {
+            setScheduleDrawer({ open: false, editing: null, boundProfileId: null });
+            selectTab("schemes");
+            void load();
+            refreshShell();
+          }}
+        />
+      )}
+
+      {/* Report Reader & Delivery Drawers */}
       {selectedReport && (
         <ReportDetailDrawer
           report={selectedReport}
           onClose={() => setSelectedReport(null)}
-          onUpdated={() => {
-            void load();
-            refreshShell();
+          onUpdated={(next) => {
+            setSelectedReport(next);
+            setReports((current) => current.map((item) => (item.id === next.id ? next : item)));
           }}
-          onDeleted={(id) => {
-            setReports((curr) => curr.filter((r) => r.id !== id));
+          onDeleted={(reportId) => {
+            setReports((current) => current.filter((item) => item.id !== reportId));
+            setSelectedReport(null);
             refreshShell();
           }}
         />
@@ -805,7 +1269,10 @@ export function ReportsView() {
         <SendReportModal
           report={sendTarget}
           onClose={() => setSendTarget(null)}
-          onSent={() => void load()}
+          onSent={() => {
+            setSendTarget(null);
+            void load();
+          }}
         />
       )}
     </div>

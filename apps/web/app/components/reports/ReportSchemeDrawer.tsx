@@ -1,0 +1,723 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { api } from "../../lib/api";
+import { REPORT_TYPE_LABELS, REPORT_TYPES } from "../../lib/markdown";
+import {
+  getPromptItemKind,
+  renderReportPromptTemplate,
+  syncPeriodValuesInTemplate,
+} from "../../lib/report-prompt-templates";
+import type {
+  Group,
+  ReportPromptConfig,
+  ReportPromptEntryConfig,
+  ReportPromptMode,
+  ReportPromptProfile,
+  ReportPromptTemplate,
+  ReportSchedule,
+  ReportType,
+} from "../../lib/types";
+import {
+  ReportPromptSingleTypeEditor,
+  ReportPromptTemplateDrawer,
+} from "../settings/ReportPromptsSettingsSection";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { Drawer } from "../ui/Drawer";
+import { CloseIcon } from "../ui/Icons";
+import { useToast } from "../ui/ToastProvider";
+
+const WEEK_DAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const QUARTER_MONTH_LABELS = [
+  "季度第 1 个月（1/4/7/10 月）",
+  "季度第 2 个月（2/5/8/11 月）",
+  "季度末月（3/6/9/12 月）",
+];
+
+export interface ReportSchemeStarter {
+  name?: string;
+  description?: string;
+  reportType?: ReportType;
+  mode?: ReportPromptMode;
+  fulltext?: string;
+  templateId?: string;
+  templateValues?: Record<string, string>;
+  enableSchedule?: boolean;
+}
+
+interface ProfileUpsertResponse {
+  profile: ReportPromptProfile;
+  settings: ReportPromptConfig;
+}
+
+function toggleListItem(list: string[], value: string): string[] {
+  return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
+}
+
+export function ReportSchemeDrawer({
+  config,
+  groups,
+  editingProfile,
+  copySource,
+  starter,
+  primarySchedule,
+  extraScheduleCount = 0,
+  canWriteSchedules,
+  autoFocusSchedule = false,
+  onClose,
+  onSaved,
+  onConfigReloaded,
+}: {
+  config: ReportPromptConfig;
+  groups: Group[];
+  editingProfile: ReportPromptProfile | null;
+  copySource?: ReportPromptProfile | null;
+  starter?: ReportSchemeStarter | null;
+  primarySchedule?: ReportSchedule | null;
+  extraScheduleCount?: number;
+  canWriteSchedules: boolean;
+  autoFocusSchedule?: boolean;
+  onClose: () => void;
+  onSaved: (result: { profile: ReportPromptProfile; settings: ReportPromptConfig }) => void;
+  onConfigReloaded: (nextSettings: ReportPromptConfig) => void;
+}) {
+  const { toast } = useToast();
+  const { confirm } = useConfirm();
+  const scheduleSectionRef = useRef<HTMLElement | null>(null);
+
+  const source = editingProfile ?? copySource ?? null;
+  const initialType: ReportType = source?.reportType ?? starter?.reportType ?? "daily";
+  const templateOnlyItems = config.templates.filter((item) => getPromptItemKind(item) === "template");
+  const fulltextOnlyItems = config.templates.filter((item) => getPromptItemKind(item) === "fulltext");
+  const defaultTemplate =
+    templateOnlyItems.find((item) => item.id === starter?.templateId) ??
+    templateOnlyItems[0] ??
+    null;
+  const defaultFulltextPrompt =
+    fulltextOnlyItems.find((item) => item.id === `builtin_plain_${initialType}`)?.content ??
+    fulltextOnlyItems[0]?.content ??
+    config.defaults[initialType];
+
+  const [name, setName] = useState(
+    editingProfile?.name ??
+      (copySource ? `${copySource.name}（副本）` : starter?.name ?? ""),
+  );
+  const [description, setDescription] = useState(
+    source?.description ?? starter?.description ?? "",
+  );
+  const [reportType, setReportType] = useState<ReportType>(initialType);
+  const [groupIds, setGroupIds] = useState<string[]>(source?.groupIds ?? []);
+  const [entry, setEntry] = useState<ReportPromptEntryConfig>(() => {
+    if (source) {
+      return {
+        mode: source.mode,
+        fulltext: source.fulltext || config.defaults[source.reportType],
+        templateId: source.templateId ?? defaultTemplate?.id ?? null,
+        templateValues: { ...source.templateValues },
+      };
+    }
+    const wantsTemplate =
+      starter?.mode === "template" || (starter?.mode === undefined && Boolean(starter?.templateId));
+    if (wantsTemplate && defaultTemplate) {
+      const baseValues = syncPeriodValuesInTemplate(
+        defaultTemplate,
+        starter?.templateValues ?? {},
+        initialType,
+      );
+      return {
+        mode: "template",
+        fulltext: starter?.fulltext?.trim() || defaultFulltextPrompt,
+        templateId: defaultTemplate.id,
+        templateValues: baseValues,
+      };
+    }
+    return {
+      mode: "fulltext",
+      fulltext: starter?.fulltext?.trim() || defaultFulltextPrompt,
+      templateId: defaultTemplate?.id ?? null,
+      templateValues: syncPeriodValuesInTemplate(defaultTemplate, {}, initialType),
+    };
+  });
+
+  // Embedded primary schedule state
+  const existingSchedule = editingProfile ? primarySchedule ?? null : null;
+  const [scheduleEnabled, setScheduleEnabled] = useState<boolean>(() => {
+    if (autoFocusSchedule) return true;
+    if (existingSchedule) return existingSchedule.enabled;
+    return Boolean(starter?.enableSchedule);
+  });
+  const [sendTime, setSendTime] = useState(existingSchedule?.send_time ?? "18:00");
+  const [weekDay, setWeekDay] = useState(existingSchedule?.week_day ?? 5);
+  const [monthDay, setMonthDay] = useState(existingSchedule?.month_day ?? 31);
+  const [quarterMonth, setQuarterMonth] = useState(existingSchedule?.quarter_month ?? 3);
+  const [yearMonth, setYearMonth] = useState(existingSchedule?.year_month ?? 12);
+  const [channels, setChannels] = useState<string[]>(
+    existingSchedule?.channels?.length ? existingSchedule.channels : ["email"],
+  );
+  const [recipients, setRecipients] = useState((existingSchedule?.recipients ?? []).join(", "));
+
+  const [saving, setSaving] = useState(false);
+  const [templateDrawer, setTemplateDrawer] = useState<{
+    open: boolean;
+    editing: ReportPromptTemplate | null;
+    copySource: ReportPromptTemplate | null;
+    initialKind: ReportPromptMode;
+  }>({ open: false, editing: null, copySource: null, initialKind: "template" });
+
+  useEffect(() => {
+    if (!autoFocusSchedule) return;
+    const timer = window.setTimeout(() => {
+      scheduleSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [autoFocusSchedule]);
+
+  function getDefaultFulltextForType(type: ReportType): string {
+    return (
+      fulltextOnlyItems.find((item) => item.id === `builtin_plain_${type}`)?.content ??
+      fulltextOnlyItems.find((item) => item.id === "builtin_plain_standard")?.content ??
+      config.defaults[type]
+    );
+  }
+
+  function handleChangeReportType(nextType: ReportType) {
+    const prevCandidates = new Set(
+      [config.defaults[reportType].trim(), getDefaultFulltextForType(reportType).trim()].filter(
+        Boolean,
+      ),
+    );
+    const nextDefault = getDefaultFulltextForType(nextType);
+    setReportType(nextType);
+    setEntry((curr) => {
+      const tpl = config.templates.find((item) => item.id === curr.templateId) ?? defaultTemplate;
+      const syncedValues = syncPeriodValuesInTemplate(tpl, curr.templateValues, nextType);
+      const shouldUpdateFulltext =
+        !curr.fulltext.trim() || prevCandidates.has(curr.fulltext.trim());
+      return {
+        ...curr,
+        fulltext: shouldUpdateFulltext ? nextDefault : curr.fulltext,
+        templateValues: syncedValues,
+      };
+    });
+  }
+
+  async function handleDeleteTemplate(template: ReportPromptTemplate) {
+    const ok = await confirm({
+      title: "删除自定义模板",
+      description: `确定删除自定义模板「${template.name}」吗？使用该模板的方案会自动保留当前渲染文本并切换为全文模式。`,
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const result = await api<{ deleted: true; settings: ReportPromptConfig }>(
+        `/v1/reports/prompt-templates/${template.id}`,
+        { method: "DELETE" },
+      );
+      toast(`已删除模板「${template.name}」`, "warn");
+      onConfigReloaded(result.settings);
+      if (entry.templateId === template.id) {
+        const snapshot = renderReportPromptTemplate(template, reportType, entry.templateValues);
+        setEntry((curr) => ({
+          ...curr,
+          mode: "fulltext",
+          templateId: null,
+          fulltext: snapshot || config.defaults[reportType],
+        }));
+      }
+    } catch (error) {
+      toast((error as Error).message, "error");
+    }
+  }
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!name.trim()) {
+      toast("请填写报告方案名称", "warn");
+      return;
+    }
+    if (canWriteSchedules && scheduleEnabled && channels.length === 0) {
+      toast("开启定时推送时，请至少选择一个投递渠道", "warn");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const profilePayload = {
+        name: name.trim(),
+        description: description.trim(),
+        reportType,
+        groupIds,
+        mode: entry.mode,
+        fulltext: entry.fulltext,
+        templateId: entry.mode === "template" ? entry.templateId : null,
+        templateValues: entry.templateValues,
+      };
+      const profileRes = editingProfile
+        ? await api<ProfileUpsertResponse>(`/v1/reports/prompt-profiles/${editingProfile.id}`, {
+            method: "PATCH",
+            body: JSON.stringify(profilePayload),
+          })
+        : await api<ProfileUpsertResponse>("/v1/reports/prompt-profiles", {
+            method: "POST",
+            body: JSON.stringify(profilePayload),
+          });
+
+      if (canWriteSchedules && (scheduleEnabled || existingSchedule)) {
+        const parsedRecipients = recipients
+          .split(/[,，;；\n]/)
+          .map((item) => item.trim())
+          .filter(Boolean);
+        const schedulePayload = {
+          name: profileRes.profile.name,
+          reportType,
+          groupIds,
+          timezone: existingSchedule?.timezone || "Asia/Shanghai",
+          sendTime,
+          weekDay,
+          monthDay,
+          quarterMonth,
+          yearMonth,
+          channels: channels.length ? channels : ["email"],
+          recipients: parsedRecipients,
+          promptId: profileRes.profile.id,
+          enabled: scheduleEnabled,
+        };
+        if (existingSchedule) {
+          await api(`/v1/report-schedules/${existingSchedule.id}`, {
+            method: "PATCH",
+            body: JSON.stringify(schedulePayload),
+          });
+        } else if (scheduleEnabled) {
+          await api("/v1/report-schedules", {
+            method: "POST",
+            body: JSON.stringify(schedulePayload),
+          });
+        }
+      }
+
+      toast(
+        editingProfile
+          ? `已保存报告方案「${profileRes.profile.name}」`
+          : scheduleEnabled && canWriteSchedules
+            ? `已创建报告方案「${profileRes.profile.name}」并开启定时推送`
+            : `已创建报告方案「${profileRes.profile.name}」`,
+      );
+      onSaved(profileRes);
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const drawerTitle = editingProfile
+    ? `编辑报告方案 · ${editingProfile.name}`
+    : copySource
+      ? "复制并新建报告方案"
+      : "新建报告方案";
+
+  return (
+    <>
+      <Drawer ariaLabel={drawerTitle} onClose={onClose}>
+        <header className="reader-head">
+          <div>
+            <h3 style={{ margin: 0, fontSize: 16 }}>{drawerTitle}</h3>
+            <span style={{ fontSize: 12.5, color: "var(--ink-3)" }}>
+              一站式配置报告周期、覆盖分组、提示词侧重方向与定时自动推送
+            </span>
+          </div>
+          <button type="button" className="icon-btn" aria-label="关闭抽屉" onClick={onClose}>
+            <CloseIcon />
+          </button>
+        </header>
+
+        <form
+          id="report-scheme-drawer-form"
+          className="drawer-form-shell"
+          onSubmit={(event) => void handleSubmit(event)}
+        >
+          <div className="drawer-form-body">
+            {/* Step 1: Basic Info & Groups */}
+            <section className="scheme-step-card">
+              <div className="scheme-step-head">
+                <span className="scheme-step-badge">1</span>
+                <div>
+                  <h4>基础信息与覆盖范围</h4>
+                  <p>确定报告名称、统计周期及默认汇总的文章分组。</p>
+                </div>
+              </div>
+
+              <div className="form-grid-2">
+                <div>
+                  <label className="field-label" htmlFor="scheme-name">报告名称</label>
+                  <input
+                    id="scheme-name"
+                    className="input"
+                    required
+                    maxLength={80}
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    placeholder="例如：益生菌市场日报 / 合成生物行业季报"
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="scheme-desc">简短说明（可选）</label>
+                  <input
+                    id="scheme-desc"
+                    className="input"
+                    maxLength={240}
+                    value={description}
+                    onChange={(event) => setDescription(event.target.value)}
+                    placeholder="说明面向受众或核心关注方向"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <span className="field-label">报告周期</span>
+                <div className="pill-row">
+                  {REPORT_TYPES.map((type) => (
+                    <button
+                      key={type}
+                      type="button"
+                      className={`filter-pill ${reportType === type ? "active" : ""}`}
+                      onClick={() => handleChangeReportType(type)}
+                    >
+                      {REPORT_TYPE_LABELS[type]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="field-label">
+                  <span>默认覆盖分组</span>
+                  <span style={{ fontWeight: 400, color: "var(--ink-3)" }}>
+                    不勾选则默认汇总当前空间全部文章
+                  </span>
+                </span>
+                {groups.length > 0 ? (
+                  <div className="check-grid">
+                    {groups.map((group) => (
+                      <label key={group.id} className="check-card">
+                        <input
+                          type="checkbox"
+                          checked={groupIds.includes(group.id)}
+                          onChange={() => setGroupIds((curr) => toggleListItem(curr, group.id))}
+                        />
+                        <span style={{ width: 8, height: 8, borderRadius: "50%", background: group.color }} />
+                        <span>{group.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 13, color: "var(--ink-3)" }}>
+                    当前空间暂无研究分组，将默认覆盖全部已入库文章。
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Step 2: System Prompt */}
+            <section className="scheme-step-card">
+              <div className="scheme-step-head">
+                <span className="scheme-step-badge">2</span>
+                <div>
+                  <h4>系统提示词配置</h4>
+                  <p>
+                    可直接「纯文本编辑」并一键载入预置提示词，或切至「模板模式」快速填入行业、公司与指标。
+                  </p>
+                </div>
+              </div>
+
+              <ReportPromptSingleTypeEditor
+                reportType={reportType}
+                entry={entry}
+                defaultPrompt={config.defaults[reportType]}
+                templates={config.templates}
+                disabled={saving}
+                titleLabel="提示词模式"
+                onChange={setEntry}
+                onReportTypeSync={handleChangeReportType}
+                onOpenCreateTemplate={(initialKind) =>
+                  setTemplateDrawer({
+                    open: true,
+                    editing: null,
+                    copySource: null,
+                    initialKind: initialKind ?? "template",
+                  })
+                }
+                onOpenDuplicateTemplate={(tpl) =>
+                  setTemplateDrawer({
+                    open: true,
+                    editing: null,
+                    copySource: tpl,
+                    initialKind: getPromptItemKind(tpl),
+                  })
+                }
+                onOpenEditTemplate={(tpl) =>
+                  setTemplateDrawer({
+                    open: true,
+                    editing: tpl,
+                    copySource: null,
+                    initialKind: getPromptItemKind(tpl),
+                  })
+                }
+                onDeleteTemplate={(tpl) => void handleDeleteTemplate(tpl)}
+              />
+            </section>
+
+            {/* Step 3: Optional Schedule */}
+            {canWriteSchedules && (
+              <section className="scheme-step-card" ref={scheduleSectionRef}>
+                <div className="scheme-step-head" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+                    <span className="scheme-step-badge">3</span>
+                    <div>
+                      <h4>定时自动生成与推送（可选）</h4>
+                      <p>
+                        {existingSchedule
+                          ? "已绑定主定时计划；关闭开关将暂停推送并保留收件人配置。"
+                          : "开启后将按设定周期自动生成报告并投递至邮箱或 Webhook。"}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`switch-btn ${scheduleEnabled ? "on" : ""}`}
+                    aria-label={scheduleEnabled ? "关闭定时自动推送" : "开启定时自动推送"}
+                    onClick={() => setScheduleEnabled((curr) => !curr)}
+                  >
+                    <i />
+                  </button>
+                </div>
+
+                {extraScheduleCount > 0 && (
+                  <div className="inline-alert" style={{ marginTop: 2 }}>
+                    <span>
+                      本方案还额外关联了 {extraScheduleCount} 个定时推送计划，可在方案卡片上分别调整或启停。
+                    </span>
+                  </div>
+                )}
+
+                {scheduleEnabled && (
+                  <div className="form-grid-2">
+                    <div>
+                      <label className="field-label" htmlFor="scheme-send-time">
+                        发送时间（Asia/Shanghai）
+                      </label>
+                      <input
+                        id="scheme-send-time"
+                        className="input"
+                        type="time"
+                        required
+                        value={sendTime}
+                        onChange={(event) => setSendTime(event.target.value)}
+                      />
+                    </div>
+
+                    {reportType === "daily" && (
+                      <div style={{ display: "flex", alignItems: "flex-end" }}>
+                        <span className="field-hint" style={{ margin: "0 0 8px" }}>
+                          每天按此时间汇总当日新增文章并自动推送。
+                        </span>
+                      </div>
+                    )}
+
+                    {reportType === "weekly" && (
+                      <div>
+                        <label className="field-label" htmlFor="scheme-weekday">每周发送日</label>
+                        <select
+                          id="scheme-weekday"
+                          className="select"
+                          value={weekDay}
+                          onChange={(event) => setWeekDay(Number(event.target.value))}
+                        >
+                          {WEEK_DAYS.map((day, idx) => (
+                            <option key={day} value={idx + 1}>
+                              每{day}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {reportType === "monthly" && (
+                      <div>
+                        <label className="field-label" htmlFor="scheme-monthday">每月发送日（短月按月末）</label>
+                        <input
+                          id="scheme-monthday"
+                          className="input num"
+                          type="number"
+                          min={1}
+                          max={31}
+                          value={monthDay}
+                          onChange={(event) => setMonthDay(Number(event.target.value))}
+                        />
+                      </div>
+                    )}
+
+                    {reportType === "quarterly" && (
+                      <>
+                        <div>
+                          <label className="field-label" htmlFor="scheme-qmonth">每季发送月份</label>
+                          <select
+                            id="scheme-qmonth"
+                            className="select"
+                            value={quarterMonth}
+                            onChange={(event) => setQuarterMonth(Number(event.target.value))}
+                          >
+                            {QUARTER_MONTH_LABELS.map((label, idx) => (
+                              <option key={label} value={idx + 1}>
+                                {label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="span-2">
+                          <label className="field-label" htmlFor="scheme-qday">当月发送日（短月按月末）</label>
+                          <input
+                            id="scheme-qday"
+                            className="input num"
+                            type="number"
+                            min={1}
+                            max={31}
+                            value={monthDay}
+                            onChange={(event) => setMonthDay(Number(event.target.value))}
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {reportType === "yearly" && (
+                      <>
+                        <div>
+                          <label className="field-label" htmlFor="scheme-ymonth">每年发送月份</label>
+                          <select
+                            id="scheme-ymonth"
+                            className="select"
+                            value={yearMonth}
+                            onChange={(event) => setYearMonth(Number(event.target.value))}
+                          >
+                            {Array.from({ length: 12 }, (_, idx) => idx + 1).map((month) => (
+                              <option key={month} value={month}>
+                                {month} 月
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="span-2">
+                          <label className="field-label" htmlFor="scheme-yday">当月发送日（短月按月末）</label>
+                          <input
+                            id="scheme-yday"
+                            className="input num"
+                            type="number"
+                            min={1}
+                            max={31}
+                            value={monthDay}
+                            onChange={(event) => setMonthDay(Number(event.target.value))}
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    <div className="span-2">
+                      <span className="field-label">投递渠道</span>
+                      <div style={{ display: "flex", gap: 18, flexWrap: "wrap" }}>
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={channels.includes("email")}
+                            onChange={() => setChannels((curr) => toggleListItem(curr, "email"))}
+                          />
+                          <span>SMTP 邮件</span>
+                        </label>
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={channels.includes("webhook")}
+                            onChange={() => setChannels((curr) => toggleListItem(curr, "webhook"))}
+                          />
+                          <span>Webhook 推送</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {channels.includes("email") && (
+                      <div className="span-2">
+                        <label className="field-label" htmlFor="scheme-recipients">
+                          邮件收件人（多个用逗号分隔）
+                        </label>
+                        <input
+                          id="scheme-recipients"
+                          className="input"
+                          value={recipients}
+                          onChange={(event) => setRecipients(event.target.value)}
+                          placeholder="analyst@example.com, partner@example.com"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+
+          <footer className="drawer-form-foot">
+            <button type="button" className="btn btn-secondary" onClick={onClose}>
+              取消
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              {saving ? "保存中…" : editingProfile ? "保存方案" : "创建报告方案"}
+            </button>
+          </footer>
+        </form>
+      </Drawer>
+
+      {templateDrawer.open && (
+        <ReportPromptTemplateDrawer
+          editingTemplate={templateDrawer.editing}
+          copySource={templateDrawer.copySource}
+          initialKind={templateDrawer.initialKind}
+          reportType={reportType}
+          onClose={() =>
+            setTemplateDrawer({
+              open: false,
+              editing: null,
+              copySource: null,
+              initialKind: "template",
+            })
+          }
+          onSaved={(savedTemplate, nextSettings) => {
+            setTemplateDrawer({
+              open: false,
+              editing: null,
+              copySource: null,
+              initialKind: "template",
+            });
+            onConfigReloaded(nextSettings);
+            if (getPromptItemKind(savedTemplate) === "fulltext") {
+              setEntry((curr) => ({
+                ...curr,
+                mode: "fulltext",
+                fulltext: savedTemplate.content,
+              }));
+            } else {
+              setEntry((curr) => ({
+                ...curr,
+                mode: "template",
+                templateId: savedTemplate.id,
+                templateValues: syncPeriodValuesInTemplate(
+                  savedTemplate,
+                  curr.templateValues,
+                  reportType,
+                ),
+              }));
+            }
+          }}
+        />
+      )}
+    </>
+  );
+}

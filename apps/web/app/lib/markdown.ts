@@ -1,15 +1,35 @@
 import { ReportType } from "./types";
 
+export const REPORT_TYPES: readonly ReportType[] = [
+  "daily",
+  "weekly",
+  "monthly",
+  "quarterly",
+  "yearly",
+];
+
 export const REPORT_TYPE_LABELS: Record<ReportType, string> = {
   daily: "日报",
   weekly: "周报",
   monthly: "月报",
+  quarterly: "季报",
+  yearly: "年报",
 };
 
 export const REPORT_TYPE_SHORT: Record<ReportType, string> = {
   daily: "日",
   weekly: "周",
   monthly: "月",
+  quarterly: "季",
+  yearly: "年",
+};
+
+export const REPORT_TYPE_BADGE_CLASS: Record<ReportType, string> = {
+  daily: "badge-emerald",
+  weekly: "badge-amber",
+  monthly: "badge-purple",
+  quarterly: "badge-indigo",
+  yearly: "badge-crimson",
 };
 
 export const REPORT_STATUS_META: Record<string, { label: string; tone: "emerald" | "indigo" | "crimson" | "amber" | "neutral" }> = {

@@ -7,15 +7,22 @@ import {
   DEFAULT_MP2RSS_POLL_INTERVAL_SEC,
   formatPollIntervalPhrase,
 } from "../lib/markdown";
-import type { DeliveryConfig, LlmConfig, Mp2RssConfig, OidcConfig } from "../lib/types";
+import type {
+  DeliveryConfig,
+  LlmConfig,
+  Mp2RssConfig,
+  OidcConfig,
+  ReportPromptConfig,
+} from "../lib/types";
 import { useAppShell } from "./layout/AppContext";
 import { DeliverySettingsSection } from "./settings/DeliverySettingsSection";
 import { LlmSettingsSection } from "./settings/LlmSettingsSection";
 import { Mp2RssSettingsSection } from "./settings/Mp2RssSettingsSection";
 import { OidcSettingsSection } from "./settings/OidcSettingsSection";
+import { ReportPromptsSettingsSection } from "./settings/ReportPromptsSettingsSection";
 import { ServiceTokensSettingsSection } from "./settings/ServiceTokensSettingsSection";
 import type { SettingsSectionId, TestResultState } from "./settings/types";
-import { KeyIcon, SendIcon, ShieldIcon, SourcesIcon, SparkleIcon } from "./ui/Icons";
+import { KeyIcon, ReportsIcon, SendIcon, ShieldIcon, SourcesIcon, SparkleIcon } from "./ui/Icons";
 import { useToast } from "./ui/ToastProvider";
 
 interface OidcTestResponse {
@@ -99,19 +106,21 @@ function normalizeOidcCompare(config: OidcConfig) {
 }
 
 export function SettingsView() {
-  const { refreshShell, isPlatformAdmin, currentTenant, hasPermission } = useAppShell();
+  const { refreshShell, isPlatformAdmin, currentTenant, hasPermission, navigate } = useAppShell();
   const { toast } = useToast();
 
+  const canWriteReports = hasPermission("reports:write");
   const canManageDelivery = hasPermission("settings:manage");
   const canManageTokens = hasPermission("tokens:manage");
   const allowedSections = useMemo<SettingsSectionId[]>(() => {
     const sections: SettingsSectionId[] = [];
     if (isPlatformAdmin) sections.push("mp2rss", "llm");
+    if (canWriteReports) sections.push("prompts");
     if (canManageDelivery) sections.push("delivery");
     if (canManageTokens) sections.push("tokens");
     if (isPlatformAdmin) sections.push("oidc");
     return sections;
-  }, [canManageDelivery, canManageTokens, isPlatformAdmin]);
+  }, [canManageDelivery, canManageTokens, canWriteReports, isPlatformAdmin]);
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
     () => allowedSections[0] ?? "delivery",
@@ -121,6 +130,7 @@ export function SettingsView() {
 
   const [mp2rss, setMp2Rss] = useState<Mp2RssConfig>(DEFAULT_MP2RSS);
   const [llm, setLlm] = useState<LlmConfig>(DEFAULT_LLM);
+  const [promptConfig, setPromptConfig] = useState<ReportPromptConfig | null>(null);
   const [delivery, setDelivery] = useState<DeliveryConfig>(DEFAULT_DELIVERY);
   const [oidc, setOidc] = useState<OidcConfig>(DEFAULT_OIDC);
   const [adminEmpInput, setAdminEmpInput] = useState("");
@@ -168,12 +178,14 @@ export function SettingsView() {
     const requests: [
       Promise<Mp2RssConfig | null>,
       Promise<LlmConfig | null>,
+      Promise<ReportPromptConfig | null>,
       Promise<DeliveryConfig | null>,
       Promise<OidcConfig | null>,
       Promise<{ items: Array<{ status: string }> } | null>,
     ] = [
       isPlatformAdmin ? api<Mp2RssConfig>("/v1/settings/mp2rss") : Promise.resolve(null),
       isPlatformAdmin ? api<LlmConfig>("/v1/settings/llm") : Promise.resolve(null),
+      canWriteReports ? api<ReportPromptConfig>("/v1/reports/prompts") : Promise.resolve(null),
       canManageDelivery
         ? api<DeliveryConfig>("/v1/tenants/current/settings/delivery")
         : Promise.resolve(null),
@@ -184,7 +196,7 @@ export function SettingsView() {
     ];
 
     Promise.all(requests)
-      .then(([m, l, d, o, tok]) => {
+      .then(([m, l, p, d, o, tok]) => {
         if (cancelled) return;
         const nextMp2Rss = m
           ? { ...DEFAULT_MP2RSS, ...m, pollIntervalSec: m.pollIntervalSec ?? DEFAULT_MP2RSS_POLL_INTERVAL_SEC }
@@ -195,6 +207,7 @@ export function SettingsView() {
         const nextAdminInput = (nextOidc.adminEmployeeNos ?? []).join(", ");
         setMp2Rss(nextMp2Rss);
         setLlm(nextLlm);
+        setPromptConfig(p);
         setDelivery(nextDelivery);
         setOidc(nextOidc);
         setAdminEmpInput(nextAdminInput);
@@ -219,7 +232,7 @@ export function SettingsView() {
     return () => {
       cancelled = true;
     };
-  }, [allowedSections, canManageDelivery, canManageTokens, currentTenant?.id, isPlatformAdmin, toast]);
+  }, [allowedSections, canManageDelivery, canManageTokens, canWriteReports, currentTenant?.id, isPlatformAdmin, toast]);
 
   const effectiveSection: SettingsSectionId = allowedSections.includes(activeSection)
     ? activeSection
@@ -246,13 +259,17 @@ export function SettingsView() {
     setBusy(key);
     try {
       const endpoint =
-        key === "delivery" ? "/v1/tenants/current/settings/delivery" : `/v1/settings/${key}`;
+        key === "delivery"
+          ? "/v1/tenants/current/settings/delivery"
+          : key === "prompts"
+            ? "/v1/reports/prompts"
+            : `/v1/settings/${key}`;
       const next = await api<T>(endpoint, {
         method: "PUT",
         body: JSON.stringify(value),
       });
       onSaved(next);
-      toast(`${label}配置已安全加密保存`);
+      toast(key === "prompts" ? `${label}已保存` : `${label}配置已安全加密保存`);
       refreshShell();
     } catch (error) {
       toast((error as Error).message, "error");
@@ -317,7 +334,7 @@ export function SettingsView() {
 
   const dirtyMap = useMemo<Record<SettingsSectionId, boolean>>(() => {
     if (!loaded) {
-      return { mp2rss: false, llm: false, delivery: false, tokens: false, oidc: false };
+      return { mp2rss: false, llm: false, prompts: false, delivery: false, tokens: false, oidc: false };
     }
     return {
       mp2rss:
@@ -332,6 +349,7 @@ export function SettingsView() {
           llm.model !== saved.llm.model ||
           llm.temperature !== saved.llm.temperature ||
           llm.maxDocuments !== saved.llm.maxDocuments),
+      prompts: false,
       delivery:
         canManageDelivery &&
         (delivery.smtpHost !== saved.delivery.smtpHost ||
@@ -349,6 +367,9 @@ export function SettingsView() {
           adminEmpInput !== saved.adminEmpInput),
     };
   }, [adminEmpInput, canManageDelivery, delivery, isPlatformAdmin, llm, loaded, mp2rss, oidc, saved]);
+
+  const promptProfileCount = promptConfig?.profiles.length ?? 0;
+  const promptTemplateCount = promptConfig?.templates.length ?? 0;
 
   const deliveryReady = Boolean(delivery.smtpHost || delivery.webhookUrl);
   const oidcReady = Boolean(
@@ -431,6 +452,25 @@ export function SettingsView() {
       adminOnly: true,
     },
     {
+      id: "prompts",
+      label: "研报系统提示词",
+      summary:
+        promptProfileCount > 0
+          ? `${promptProfileCount} 套报告方案 · ${promptTemplateCount} 条报告提示词`
+          : `在报告中心统一配置与管理`,
+      icon: ReportsIcon,
+      statusText: !loaded
+        ? "加载中"
+        : promptProfileCount > 0
+          ? `${promptProfileCount} 套方案`
+          : "待配置",
+      tone: !loaded
+        ? "neutral"
+        : promptProfileCount > 0
+          ? "emerald"
+          : "neutral",
+    },
+    {
       id: "delivery",
       label: "报告投递通道",
       summary:
@@ -506,6 +546,7 @@ export function SettingsView() {
 
   const visibleNavItems = allNavItems.filter((item) => {
     if (item.adminOnly) return isPlatformAdmin;
+    if (item.id === "prompts") return canWriteReports;
     if (item.id === "tokens") return canManageTokens;
     return canManageDelivery;
   });
@@ -561,6 +602,13 @@ export function SettingsView() {
           showSecret={showSecrets.apiKey}
           onToggleSecret={() => setShowSecrets((s) => ({ ...s, apiKey: !s.apiKey }))}
           testResult={testResults.llm}
+        />
+      )}
+
+      {effectiveSection === "prompts" && canWriteReports && promptConfig && (
+        <ReportPromptsSettingsSection
+          config={promptConfig}
+          onNavigateToReports={(tab) => navigate("reports", { tab })}
         />
       )}
 
@@ -629,12 +677,12 @@ export function SettingsView() {
           <p>
             {isPlatformAdmin ? (
               <>
-                Mp2RSS、大模型与统一认证为<strong>平台级全局配置</strong>；报告投递通道与 MCP 服务令牌仅作用于当前工作空间{" "}
+                Mp2RSS、大模型与统一认证为<strong>平台级全局配置</strong>；研报系统提示词、报告投递通道与 MCP 服务令牌仅作用于当前工作空间{" "}
                 <strong>{workspaceLabel}</strong>。所有敏感密钥均经加密/哈希存储。
               </>
             ) : (
               <>
-                当前管理工作空间 <strong>{workspaceLabel}</strong> 的报告投递通道与 MCP 服务令牌；平台数据源、大模型与统一认证由平台超级管理员统一维护。
+                当前管理工作空间 <strong>{workspaceLabel}</strong> 的研报系统提示词、报告投递通道与 MCP 服务令牌；平台数据源、大模型与统一认证由平台超级管理员统一维护。
               </>
             )}
           </p>

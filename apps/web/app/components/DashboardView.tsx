@@ -40,11 +40,18 @@ export function DashboardView() {
   const canWriteSources = hasPermission("sources:write");
 
   const [data, setData] = useState<DashboardData | null>(null);
-  const [monthReports, setMonthReports] = useState<{ total: number; daily: number; weekly: number; monthly: number }>({
+  const [monthReports, setMonthReports] = useState<{
+    total: number;
+    daily: number;
+    weekly: number;
+    monthly: number;
+    other: number;
+  }>({
     total: 0,
     daily: 0,
     weekly: 0,
     monthly: 0,
+    other: 0,
   });
   const [chartGroupId, setChartGroupId] = useState<string>("all");
   const [alertDismissed, setAlertDismissed] = useState(false);
@@ -66,6 +73,9 @@ export function DashboardView() {
         daily: thisMonth.filter((item) => item.report_type === "daily").length,
         weekly: thisMonth.filter((item) => item.report_type === "weekly").length,
         monthly: thisMonth.filter((item) => item.report_type === "monthly").length,
+        other: thisMonth.filter(
+          (item) => item.report_type === "quarterly" || item.report_type === "yearly",
+        ).length,
       });
       setData(dashboard);
     } catch (err) {
@@ -290,6 +300,7 @@ export function DashboardView() {
           </div>
           <span className="kpi-sub">
             日报 {monthReports.daily} · 周报 {monthReports.weekly} · 月报 {monthReports.monthly}
+            {monthReports.other > 0 ? ` · 季/年报 ${monthReports.other}` : ""}
           </span>
         </button>
 
