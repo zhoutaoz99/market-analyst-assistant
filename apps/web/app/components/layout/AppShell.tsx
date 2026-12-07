@@ -414,7 +414,7 @@ export function AppShell() {
           window.location.assign(res.redirectUrl);
           return;
         }
-        toast(mode === "global" ? "已退出登录" : "已退出当前应用会话");
+        toast(mode === "global" ? "已退出所有 wec-work 系统" : "已退出市场情报分析台");
         router.replace(res.redirectUrl || "/login?logged_out=1");
       } catch (error) {
         toast((error as Error).message, "error");

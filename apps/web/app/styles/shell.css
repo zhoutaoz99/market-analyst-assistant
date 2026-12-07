@@ -893,6 +893,64 @@
   margin: 5px 0;
 }
 
+.logout-modal-desc {
+  margin: 0 0 14px;
+  font-size: 13.5px;
+  color: var(--ink-2);
+  line-height: 1.65;
+}
+
+.logout-option-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.logout-option-card:hover {
+  border-color: var(--border-strong);
+}
+
+.logout-option-card.selected {
+  border-color: var(--crimson-border);
+  background: var(--crimson-bg);
+}
+
+.logout-option-card input[type="checkbox"] {
+  margin-top: 3px;
+  flex-shrink: 0;
+  accent-color: var(--crimson);
+}
+
+.logout-option-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.logout-option-text strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.logout-option-card.selected .logout-option-text strong {
+  color: var(--crimson);
+}
+
+.logout-option-text small {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  line-height: 1.55;
+}
+
 /* ================= RESPONSIVE MOBILE SHELL ================= */
 @media (max-width: 900px) {
   .app-frame {

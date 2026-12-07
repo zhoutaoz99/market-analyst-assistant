@@ -177,7 +177,7 @@ export default function LoginPage() {
 
         {loggedOutNotice && !authError && (
           <div className="inline-alert ok" style={{ marginBottom: 16 }}>
-            <span>您已安全退出当前会话。</span>
+            <span>您已退出市场情报分析台。</span>
           </div>
         )}
 

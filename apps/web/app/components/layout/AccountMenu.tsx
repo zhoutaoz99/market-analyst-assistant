@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { AuthSessionInfo, AuthUser, ViewName } from "../../lib/types";
-import { useConfirm } from "../ui/ConfirmDialog";
+import { Modal } from "../ui/Modal";
 import { BuildingIcon, ChevronsUpDownIcon, KeyIcon, LogoutIcon, ShieldIcon } from "../ui/Icons";
 
 function userInitials(user: AuthUser): string {
@@ -35,8 +35,10 @@ export function AccountMenu({
   onNavigate: (view: ViewName) => void;
   onLogout: (mode: "local" | "global") => Promise<void>;
 }) {
-  const { confirm } = useConfirm();
   const [open, setOpen] = useState(false);
+  const [logoutModalOpen, setLogoutModalOpen] = useState(false);
+  const [logoutAll, setLogoutAll] = useState(false);
+  const [logoutBusy, setLogoutBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -61,18 +63,23 @@ export function AccountMenu({
     };
   }, [open]);
 
-  async function handleGlobalLogoutClick() {
+  function handleLogoutClick() {
     setOpen(false);
     onCloseMobile();
-    const ok = await confirm({
-      title: "退出所有 wec-work 系统（全局登出）",
-      description:
-        "此操作将同时结束 wec-work 统一身份中心会话，所有已接入的业务系统下次访问时都需要重新登录。如果只想退出当前市场情报分析台，请选择「退出当前应用」。",
-      confirmLabel: "确认全局登出",
-      danger: true,
-    });
-    if (ok) {
-      await onLogout("global");
+    if (!canGlobalLogout) {
+      void onLogout("local");
+      return;
+    }
+    setLogoutAll(false);
+    setLogoutModalOpen(true);
+  }
+
+  async function handleConfirmLogout() {
+    setLogoutBusy(true);
+    try {
+      await onLogout(logoutAll ? "global" : "local");
+    } finally {
+      setLogoutBusy(false);
     }
   }
 
@@ -175,36 +182,66 @@ export function AccountMenu({
             <button
               type="button"
               className="account-menu-item"
-              onClick={() => {
-                setOpen(false);
-                onCloseMobile();
-                void onLogout("local");
-              }}
+              onClick={handleLogoutClick}
             >
               <LogoutIcon width={15} height={15} />
-              <span className="account-menu-item-col">
-                <span>退出当前应用</span>
-                {session.authMethod === "wec_work" && (
-                  <small>仅清除本平台会话，保留 wec-work 统一会话</small>
-                )}
-              </span>
+              <span>退出登录</span>
             </button>
-
-            {canGlobalLogout && (
-              <button
-                type="button"
-                className="account-menu-item danger"
-                onClick={() => void handleGlobalLogoutClick()}
-              >
-                <LogoutIcon width={15} height={15} />
-                <span className="account-menu-item-col">
-                  <span>退出所有 wec-work 系统</span>
-                  <small>同时结束 wec-work 统一认证会话</small>
-                </span>
-              </button>
-            )}
           </div>
         </div>
+      )}
+
+      {logoutModalOpen && (
+        <Modal
+          title="退出登录"
+          dangerTitle={logoutAll}
+          onClose={() => {
+            if (!logoutBusy) setLogoutModalOpen(false);
+          }}
+          footer={(
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={logoutBusy}
+                onClick={() => setLogoutModalOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className={`btn ${logoutAll ? "btn-danger" : "btn-primary"}`}
+                disabled={logoutBusy}
+                onClick={() => void handleConfirmLogout()}
+                autoFocus
+              >
+                {logoutBusy
+                  ? "正在退出…"
+                  : logoutAll
+                    ? "退出所有系统"
+                    : "确认退出"}
+              </button>
+            </>
+          )}
+        >
+          <p className="logout-modal-desc">
+            默认仅退出市场情报分析台，不影响您当前浏览器中已打开的其他 wec-work 系统。
+          </p>
+          <label className={`logout-option-card ${logoutAll ? "selected" : ""}`}>
+            <input
+              type="checkbox"
+              checked={logoutAll}
+              disabled={logoutBusy}
+              onChange={(event) => setLogoutAll(event.target.checked)}
+            />
+            <div className="logout-option-text">
+              <strong>同时退出所有 wec-work 系统</strong>
+              <small>
+                需要切换其他账号，或在公共/他人电脑上使用后离开时请勾选；退出后所有 wec-work 系统均需重新登录。
+              </small>
+            </div>
+          </label>
+        </Modal>
       )}
     </div>
   );
