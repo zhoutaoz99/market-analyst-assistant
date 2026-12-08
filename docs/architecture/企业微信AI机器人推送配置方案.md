@@ -76,11 +76,13 @@
    - **单连接防冲突保护**：企业微信对同一 `bot_id` 仅允许一条活跃 WebSocket 连接。当用户发送测试消息、触发研报推送、手动保存接收人、重新扫码或解绑机器人时，服务端都会先释放同 `bot_id` / 同租户的后台监听连接，杜绝互踢断连。
 
 3. **主动私聊推送研报（默认 `.md` 文档附件，支持切换 Markdown 展开）**：
-   - **默认模式（`wecomSendMode = "file"`，推荐，导读 + 文档不刷屏）**：通过同一条已认证 WebSocket 连接先完成三步临时素材上传，再依次发送「精炼导读卡片 + 完整 `.md` 附件」：
+   - **默认模式（`wecomSendMode = "file"`，推荐，AI 独立导读 + 文档不刷屏）**：
+     - **导读与正文解耦**：在 `reports` 表新增幂等独立字段 `summary_markdown TEXT`（不写进研报正文）。每次生成/保存/编辑研报时由 `LlmService.generateReportSummary` 自动提炼 3 条完整中文核心导读存入该字段；对于历史无导读的报告，首次投递企业微信时自动按需调用 AI 生成并缓存回写 `reports.summary_markdown`，彻底摒弃脆弱的正则截断逻辑。
+     - 通过同一条已认证 WebSocket 连接先完成三步临时素材上传，再依次发送「AI 导读卡片 + 完整 `.md` 附件」：
      1. `aibot_upload_media_init`（传入 `type: "file"`、`filename`、`total_size`、`total_chunks`、`md5`）→ 获取 `upload_id`；
      2. `aibot_upload_media_chunk`（按 512KB 分片上传 `base64_data`，支持失败重试）；
      3. `aibot_upload_media_finish`（传入 `upload_id`）→ 获取 `media_id`；
-     4. `aibot_send_msg`（`msgtype: "markdown"`）：先发一小段精炼的 **标题 + 周期/来源覆盖统计 + 前 3 条正文核心导读**；
+     4. `aibot_send_msg`（`msgtype: "markdown"`）：先发精炼的 **标题 + 类型/来源覆盖统计 + AI 独立导读**；
      5. 间隔 `500ms` 后再发 `aibot_send_msg`（`msgtype: "file"`）附上完整 `.md` 文件：
         ```json
         {
@@ -93,7 +95,7 @@
           }
         }
         ```
-     文件名自动过滤 `manual:*` 等内部去重键并清洗非法路径字符，优先呈现干净的报告标题（如 `2026年12月 通用行业月报.md`），在企业微信手机端和电脑端点击即可预览排版、转发或收藏。
+     文件名自动过滤 `manual:*` 等内部去重键并清洗非法路径字符，优先呈现干净的报告标题（如 `2026年12月 通用行业月报.md`），在企业微信手机端和电脑端点击即可预览排版、转发或收藏。同时这份 `summary_markdown` 在报告中心列表卡片、报告详情阅读/编辑态与 Webhook 推送中全站复用。
    - **文本展开模式（`wecomSendMode = "markdown"`）**：直接在对话窗口以 `msgtype: "markdown"` 展开展示（企微单条上限 20,480 UTF-8 字节，系统阈值 `19,000` 字节，超限自动按段落以 `2.6s` 间隔分段发送）。
    - **按需短连与按 `bot_id` 串行队列**：服务端按 `bot_id` 维护内存串行队列，投递时按需建连、等待每条消息的 `errcode === 0` 回执，发送完毕立即优雅断开，不空耗常驻连接。
    - **WebSocket 客户端选型说明**：后端显式使用 `ws` 包的具名导出 `import { WebSocket as WsClient } from "ws"`（`handshakeTimeout: 12000`），而**不使用 Node.js 内置的 `globalThis.WebSocket`（undici）**——实测 Node.js 内置 undici 客户端在连接企微 `Wwebsvr` 网关时会在 HTTP 101 握手响应校验阶段触发 `failWebsocketConnection` / `close 1006`，改用标准 `ws` 后稳定握手成功。
@@ -154,6 +156,7 @@
 - 后端企微扫码、静默激活监听与 `ws` 推送服务：[apps/api/src/settings/wecom-bot.service.ts](../../apps/api/src/settings/wecom-bot.service.ts)
 - 后端投递配置类型、DTO 与加密存储：[apps/api/src/settings/settings.types.ts](../../apps/api/src/settings/settings.types.ts)、[apps/api/src/settings/settings.dto.ts](../../apps/api/src/settings/settings.dto.ts)、[apps/api/src/settings/settings.service.ts](../../apps/api/src/settings/settings.service.ts)
 - 后端租户路由入口：[apps/api/src/tenants/tenants.controller.ts](../../apps/api/src/tenants/tenants.controller.ts)
+- 后端研报 AI 独立导读生成与模板：[apps/api/src/llm/llm.service.ts](../../apps/api/src/llm/llm.service.ts)、[apps/api/src/llm/prompts/report-summary.system.md](../../apps/api/src/llm/prompts/report-summary.system.md)、[apps/api/src/llm/prompts/report-summary.user.md](../../apps/api/src/llm/prompts/report-summary.user.md)
 - 后端报告投递执行：[apps/api/src/reports/delivery.service.ts](../../apps/api/src/reports/delivery.service.ts)、[apps/api/src/reports/reports.dto.ts](../../apps/api/src/reports/reports.dto.ts)
 - 前端投递设置页与三通道卡片样式：[apps/web/app/components/settings/DeliverySettingsSection.tsx](../../apps/web/app/components/settings/DeliverySettingsSection.tsx)、[apps/web/app/components/SettingsView.tsx](../../apps/web/app/components/SettingsView.tsx)、[apps/web/app/styles/views.css](../../apps/web/app/styles/views.css)
 - 前端投递弹窗、计划表单与记录展示：[apps/web/app/components/shared/SendReportModal.tsx](../../apps/web/app/components/shared/SendReportModal.tsx)、[apps/web/app/components/reports/ScheduleEditorDrawer.tsx](../../apps/web/app/components/reports/ScheduleEditorDrawer.tsx)、[apps/web/app/components/reports/ReportSchemeDrawer.tsx](../../apps/web/app/components/reports/ReportSchemeDrawer.tsx)、[apps/web/app/components/shared/ReportDetailDrawer.tsx](../../apps/web/app/components/shared/ReportDetailDrawer.tsx)、[apps/web/app/components/ReportsView.tsx](../../apps/web/app/components/ReportsView.tsx)
