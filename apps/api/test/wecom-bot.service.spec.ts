@@ -1,5 +1,7 @@
 import { DeliveryService } from "../src/reports/delivery.service";
 import {
+  buildWeComFileSummaryMarkdown,
+  buildWeComMarkdownFilename,
   parseWeComChatIds,
   splitWeComMarkdown,
   WeComBotService,
@@ -366,7 +368,118 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
     service.onModuleDestroy();
   });
 
-  test("DeliveryService delivers wecom reports using default recipient fallback", async () => {
+  test("buildWeComMarkdownFilename strips internal manual period keys and appends .md", () => {
+    expect(buildWeComMarkdownFilename("益生菌/行业:日报*", "2026-12-08")).toBe(
+      "2026-12-08 益生菌 行业 日报.md",
+    );
+    expect(buildWeComMarkdownFilename("2026年12月 通用行业月报", "manual:monthly:2026-12-07-183742")).toBe(
+      "2026年12月 通用行业月报.md",
+    );
+    expect(buildWeComMarkdownFilename("2026-12-08 市场日报.md", "2026-12-08")).toBe(
+      "2026-12-08 市场日报.md",
+    );
+
+    const summary = buildWeComFileSummaryMarkdown({
+      title: "2026年12月 通用行业月报",
+      reportType: "monthly",
+      periodKey: "manual:monthly:2026-12-07-183742",
+      sourceCount: 12,
+      documentCount: 86,
+      markdown:
+        "# 2026年12月 通用行业月报\n\n> 统计周期：2026-12\n\n## 一、核心动态\n- 头部益生菌企业公布新产能落地计划并扩大临床验证投入。\n- 行业监管标准进一步收紧，推动原料溯源透明化。",
+    });
+    expect(summary).toContain("### 📄 2026年12月 通用行业月报");
+    expect(summary).toContain("**类型**：月报");
+    expect(summary).toContain("12 个来源 / 86 篇文章");
+    expect(summary).toContain("头部益生菌企业公布新产能落地计划");
+    expect(summary).not.toContain("manual:");
+  });
+
+  test("sendMarkdownFile uploads .md media, sends summary card first, then msgtype=file", async () => {
+    let lastWs: MockWeComWs | null = null;
+    const service = WeComBotService.createForTesting({
+      wsFactory: () => {
+        lastWs = new MockWeComWs((ws, frame) => {
+          const reqId = (frame.headers as { req_id?: string })?.req_id ?? "";
+          if (frame.cmd === "aibot_subscribe") {
+            ws.emitMessage({ headers: { req_id: reqId }, errcode: 0, errmsg: "ok" });
+          } else if (frame.cmd === "aibot_upload_media_init") {
+            ws.emitMessage({
+              headers: { req_id: reqId },
+              errcode: 0,
+              errmsg: "ok",
+              body: { upload_id: "upl_001" },
+            });
+          } else if (frame.cmd === "aibot_upload_media_chunk") {
+            ws.emitMessage({ headers: { req_id: reqId }, errcode: 0, errmsg: "ok" });
+          } else if (frame.cmd === "aibot_upload_media_finish") {
+            ws.emitMessage({
+              headers: { req_id: reqId },
+              errcode: 0,
+              errmsg: "ok",
+              body: { type: "file", media_id: "med_xyz_999" },
+            });
+          } else if (frame.cmd === "aibot_send_msg") {
+            ws.emitMessage({ headers: { req_id: reqId }, errcode: 0, errmsg: "ok" });
+          }
+        });
+        return lastWs;
+      },
+    });
+
+    const result = await service.sendMarkdownFile({
+      botId: "aib_file_1",
+      secret: "sec_file_1",
+      chatId: "0073",
+      title: "市场情报日报",
+      reportType: "daily",
+      periodKey: "2026-12-08",
+      sourceCount: 8,
+      documentCount: 24,
+      markdown: "## 核心要点\n\n今日重点动态一：国内益生菌临床研究迎来多项政策利好。",
+    });
+
+    expect(result.mediaId).toBe("med_xyz_999");
+    expect(result.filename).toBe("2026-12-08 市场情报日报.md");
+    expect(lastWs!.closed).toBe(true);
+    expect(lastWs!.sentFrames.map((f) => f.cmd)).toEqual([
+      "aibot_subscribe",
+      "aibot_upload_media_init",
+      "aibot_upload_media_chunk",
+      "aibot_upload_media_finish",
+      "aibot_send_msg",
+      "aibot_send_msg",
+    ]);
+
+    const chunkBody = lastWs!.sentFrames[2].body as { base64_data: string };
+    const decoded = Buffer.from(chunkBody.base64_data, "base64").toString("utf8");
+    expect(decoded).toContain("# 市场情报日报");
+    expect(decoded).toContain("## 核心要点");
+
+    // Frame 4: short summary markdown card
+    expect(lastWs!.sentFrames[4]).toMatchObject({
+      cmd: "aibot_send_msg",
+      body: {
+        chatid: "0073",
+        msgtype: "markdown",
+      },
+    });
+    const summaryBody = lastWs!.sentFrames[4].body as { markdown: { content: string } };
+    expect(summaryBody.markdown.content).toContain("### 📄 市场情报日报");
+    expect(summaryBody.markdown.content).toContain("8 个来源 / 24 篇文章");
+
+    // Frame 5: .md file attachment right below summary
+    expect(lastWs!.sentFrames[5]).toMatchObject({
+      cmd: "aibot_send_msg",
+      body: {
+        chatid: "0073",
+        msgtype: "file",
+        file: { media_id: "med_xyz_999" },
+      },
+    });
+  });
+
+  test("DeliveryService delivers wecom reports as .md file by default and supports markdown mode", async () => {
     const queries: Array<{ sql: string; params: unknown[] }> = [];
     const db = {
       query: jest.fn(async (sql: string, params: unknown[] = []) => {
@@ -387,10 +500,16 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
         wecomBotId: "aib_tenant_1",
         wecomBotSecret: "sec_tenant_1",
         wecomDefaultChatId: "0073",
+        wecomSendMode: "file" as const,
       })),
     };
     const wecomBot = {
       sendMarkdown: jest.fn(async () => ({ chunks: 1 })),
+      sendMarkdownFile: jest.fn(async () => ({
+        mediaId: "med_1",
+        filename: "2026-12-07 市场日报.md",
+        size: 120,
+      })),
     };
 
     const delivery = new DeliveryService(db as never, settings as never, wecomBot as never);
@@ -402,6 +521,8 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
         content_markdown: "今日研报正文",
         report_type: "daily",
         period_key: "2026-12-07",
+        source_count: 6,
+        document_count: 18,
       },
       ["wecom"],
       [],
@@ -409,13 +530,18 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
     );
 
     expect(results).toEqual([{ channel: "wecom", recipient: "0073", status: "delivered" }]);
-    expect(wecomBot.sendMarkdown).toHaveBeenCalledWith({
+    expect(wecomBot.sendMarkdownFile).toHaveBeenCalledWith({
       botId: "aib_tenant_1",
       secret: "sec_tenant_1",
       chatId: "0073",
       title: "2026-12-07 市场日报",
+      reportType: "daily",
+      periodKey: "2026-12-07",
+      sourceCount: 6,
+      documentCount: 18,
       markdown: "今日研报正文",
     });
+    expect(wecomBot.sendMarkdown).not.toHaveBeenCalled();
     expect(queries.some((q) => q.sql.includes("UPDATE reports SET status=$2") && q.params[1] === "sent")).toBe(true);
   });
 });

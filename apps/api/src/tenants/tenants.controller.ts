@@ -349,23 +349,44 @@ export class TenantsController {
     if (!targets.length) {
       throw new BadRequestException("尚未检测到接收人：请在企业微信打开机器人并发送“1”以完成激活");
     }
+    const sendMode = (dto.sendMode ?? config.wecomSendMode) === "markdown" ? "markdown" : "file";
     const nowText = new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
     const markdown = [
       `> 工作空间：**${ctx.tenant.name}**`,
       `> 发送时间：${nowText}`,
+      `> 推送形式：${sendMode === "file" ? "Markdown 文档附件（.md）" : "对话内直接展开（Markdown 文本）"}`,
       "",
-      "企业微信 AI 机器人私聊投递通道连通正常！后续在「报告中心」手动投递或配置定时推送计划时勾选 **企业微信（私聊）**，研报将自动推送至此窗口。",
+      "企业微信 AI 机器人私聊投递通道连通正常！后续在「报告中心」手动投递或配置定时推送计划时勾选 **企业微信（私聊）**，研报将按上述形式自动推送至此窗口。",
     ].join("\n");
 
     for (const chatId of targets) {
       try {
-        await this.wecomBot.sendMarkdown({
-          botId: config.wecomBotId,
-          secret: config.wecomBotSecret,
-          chatId,
-          title: "市场情报助手 · 企业微信连通性测试",
-          markdown,
-        });
+        if (sendMode === "file") {
+          const summaryMarkdown = [
+            "### 📄 市场情报助手 · 企业微信连通性测试",
+            `> **工作空间**：${ctx.tenant.name} · **时间**：${nowText}`,
+            "",
+            "企业微信私聊推送通道连通正常！正式推送研报时，系统会先发送精炼的「标题 + 核心导读」，紧接着在下方附上完整的 Markdown 文档。",
+            "",
+            "📎 测试文档已附在下方，点击即可预览排版效果。",
+          ].join("\n");
+          await this.wecomBot.sendMarkdownFile({
+            botId: config.wecomBotId,
+            secret: config.wecomBotSecret,
+            chatId,
+            title: "市场情报助手 · 企业微信连通性测试",
+            markdown,
+            summaryMarkdown,
+          });
+        } else {
+          await this.wecomBot.sendMarkdown({
+            botId: config.wecomBotId,
+            secret: config.wecomBotSecret,
+            chatId,
+            title: "市场情报助手 · 企业微信连通性测试",
+            markdown,
+          });
+        }
       } catch (error) {
         throw new BadRequestException(
           error instanceof Error ? error.message : String(error),
@@ -375,7 +396,10 @@ export class TenantsController {
     return {
       ok: true,
       sentTo: targets,
-      message: `测试消息已成功推送至企业微信（${targets.join("、")}）`,
+      message:
+        sendMode === "file"
+          ? `测试 Markdown 文档（.md）已成功推送至企业微信（${targets.join("、")}）`
+          : `测试消息已成功推送至企业微信（${targets.join("、")}）`,
     };
   }
 

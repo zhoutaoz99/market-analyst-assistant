@@ -19,6 +19,8 @@ export interface Mp2RssSettings {
   pollIntervalSec: number;
 }
 
+export type WeComSendMode = "file" | "markdown";
+
 export interface DeliverySettings {
   smtpHost: string;
   smtpPort: number;
@@ -31,6 +33,7 @@ export interface DeliverySettings {
   wecomBotId: string;
   wecomBotSecret: string;
   wecomDefaultChatId: string;
+  wecomSendMode: WeComSendMode;
 }
 
 export type ReportPromptSettings = Record<ReportType, string>;

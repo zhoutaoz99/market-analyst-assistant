@@ -5,7 +5,7 @@ import {
   Logger,
   OnModuleDestroy,
 } from "@nestjs/common";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { WebSocket as WsClient, type RawData } from "ws";
 
 export const WECOM_QR_GENERATE_URL = "https://work.weixin.qq.com/ai/qc/generate";
@@ -13,6 +13,8 @@ export const WECOM_QR_POLL_URL = "https://work.weixin.qq.com/ai/qc/query_result"
 export const WECOM_AIBOT_WS_URL = "wss://openws.work.weixin.qq.com";
 export const WECOM_MARKDOWN_MAX_BYTES = 19000;
 export const WECOM_CHUNK_INTERVAL_MS = 2600;
+export const WECOM_MEDIA_CHUNK_BYTES = 512 * 1024;
+export const WECOM_MEDIA_MAX_CHUNKS = 100;
 export const WECOM_BACKGROUND_LISTEN_DEFAULT_MS = 5 * 60 * 1000;
 export const WECOM_HEARTBEAT_INTERVAL_MS = 30_000;
 
@@ -36,6 +38,25 @@ export interface WeComSendMarkdownOptions {
   chatId: string;
   title?: string;
   markdown: string;
+  wsUrl?: string;
+  timeoutMs?: number;
+}
+
+export interface WeComSendMarkdownFileOptions {
+  botId: string;
+  secret: string;
+  chatId: string;
+  title?: string;
+  reportType?: string;
+  periodKey?: string;
+  sourceCount?: number;
+  documentCount?: number;
+  filename?: string;
+  markdown: string;
+  /** Optional custom short intro sent right before the .md file attachment. */
+  summaryMarkdown?: string;
+  /** Whether to send a short title + excerpt intro before the .md file (default: true). */
+  includeSummary?: boolean;
   wsUrl?: string;
   timeoutMs?: number;
 }
@@ -140,6 +161,144 @@ export function parseWeComChatIds(raw: string | string[] | undefined | null): st
     result.push(cleaned);
   }
   return result;
+}
+
+const CLEAN_PERIOD_KEY_PATTERN = /^\d{4}(?:-(?:\d{2}(?:-\d{2})?|W\d{1,2}|Q[1-4]))?$/i;
+
+const REPORT_TYPE_ZH: Record<string, string> = {
+  daily: "日报",
+  weekly: "周报",
+  monthly: "月报",
+  quarterly: "季报",
+  yearly: "年报",
+};
+
+export function normalizeDisplayPeriodKey(periodKey?: string): string {
+  const raw = (periodKey ?? "").trim();
+  if (!raw || raw.toLowerCase().startsWith("manual:")) return "";
+  return CLEAN_PERIOD_KEY_PATTERN.test(raw) ? raw : "";
+}
+
+export function buildWeComMarkdownFilename(title?: string, periodKey?: string): string {
+  const cleanPart = (value: string) =>
+    value
+      .replace(/[\\/:*?"<>|\r\n\t\x00-\x1f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const cleanedTitle = cleanPart(title ?? "").replace(/\.md$/i, "").trim();
+  const displayPeriod = normalizeDisplayPeriodKey(periodKey);
+  let base = cleanedTitle || "市场情报研报";
+  if (displayPeriod && !base.includes(displayPeriod)) {
+    const yearMatch = displayPeriod.match(/^(\d{4})/);
+    const alreadyHasDateLikeTitle = Boolean(yearMatch && base.includes(yearMatch[1]));
+    if (!alreadyHasDateLikeTitle) {
+      base = `${displayPeriod} ${base}`;
+    }
+  }
+  // Keep filename comfortably within WeCom's media filename limit
+  const chars = Array.from(base);
+  if (chars.length > 72) {
+    base = chars.slice(0, 72).join("").trim();
+  }
+  return `${base || "市场情报研报"}.md`;
+}
+
+export function extractWeComSummaryLines(markdown: string, maxLines = 3, maxChars = 220): string[] {
+  if (!markdown) return [];
+  const stripped = markdown
+    .replace(/```[\s\S]*?```/g, "\n")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+
+  const lines: string[] = [];
+  let totalChars = 0;
+
+  for (const rawLine of stripped.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    // Skip markdown headings, horizontal rules, tables, and blockquotes that look like metadata
+    if (/^#{1,6}\s+/.test(trimmed)) continue;
+    if (/^[-*_]{3,}$/.test(trimmed)) continue;
+    if (/^\|.*\|$/.test(trimmed)) continue;
+
+    const cleaned = trimmed
+      .replace(/^>\s*/, "")
+      .replace(/^[-*•+]\s+/, "")
+      .replace(/^\d+[.)、]\s*/, "")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/__([^_]+)__/g, "$1")
+      .replace(/[*_~]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (cleaned.length < 8) continue;
+    if (/^(统计周期|生成时间|覆盖范围|报告周期|报告类型|发布时间|时间范围)\s*[:：]/.test(cleaned)) {
+      continue;
+    }
+
+    const remaining = maxChars - totalChars;
+    if (remaining < 16) break;
+    const item = cleaned.length > Math.min(90, remaining)
+      ? `${cleaned.slice(0, Math.min(90, remaining)).trim()}…`
+      : cleaned;
+    lines.push(item);
+    totalChars += item.length;
+    if (lines.length >= maxLines || totalChars >= maxChars) break;
+  }
+
+  return lines;
+}
+
+export function buildWeComFileSummaryMarkdown(options: {
+  title?: string;
+  reportType?: string;
+  periodKey?: string;
+  sourceCount?: number;
+  documentCount?: number;
+  markdown: string;
+}): string {
+  const title = options.title?.trim() || "市场情报研报";
+  const metaParts: string[] = [];
+  const typeLabel = options.reportType ? REPORT_TYPE_ZH[options.reportType] : "";
+  if (typeLabel) metaParts.push(`**类型**：${typeLabel}`);
+  const displayPeriod = normalizeDisplayPeriodKey(options.periodKey);
+  if (displayPeriod) metaParts.push(`**周期**：${displayPeriod}`);
+  if (typeof options.sourceCount === "number" && options.sourceCount > 0) {
+    const docText =
+      typeof options.documentCount === "number" && options.documentCount > 0
+        ? ` / ${options.documentCount} 篇文章`
+        : "";
+    metaParts.push(`**覆盖**：${options.sourceCount} 个来源${docText}`);
+  } else if (typeof options.documentCount === "number" && options.documentCount > 0) {
+    metaParts.push(`**覆盖**：${options.documentCount} 篇文章`);
+  }
+
+  const excerptLines = extractWeComSummaryLines(options.markdown);
+  const sections: string[] = [`### 📄 ${title}`];
+  if (metaParts.length) {
+    sections.push(`> ${metaParts.join(" · ")}`);
+  }
+  if (excerptLines.length) {
+    sections.push(
+      `**核心导读**\n${excerptLines.map((line) => `- ${line}`).join("\n")}`,
+    );
+  }
+  sections.push("📎 完整研报已打包为下方 Markdown 文档，点击即可查看全文。");
+  return sections.join("\n\n");
+}
+
+export function buildWeComMarkdownDocument(title: string | undefined, markdown: string): Buffer {
+  const normalizedTitle = title?.trim() ?? "";
+  const body = markdown.trim();
+  const full = normalizedTitle && !body.startsWith(`# ${normalizedTitle}`)
+    ? `# ${normalizedTitle}\n\n${body}`
+    : body || (normalizedTitle ? `# ${normalizedTitle}` : "");
+  const content = full.endsWith("\n") ? full : `${full}\n`;
+  // WeCom temporary media upload requires at least 5 bytes.
+  const padded = Buffer.byteLength(content, "utf8") < 5 ? `${content}     ` : content;
+  return Buffer.from(padded, "utf8");
 }
 
 export function splitWeComMarkdown(
@@ -810,6 +969,153 @@ export class WeComBotService implements OnModuleDestroy {
             }
           }
           return { chunks: chunks.length };
+        },
+      );
+    });
+  }
+
+  /**
+   * Upload a full Markdown report as a `.md` temporary media file via WeCom AI Bot
+   * WebSocket (`aibot_upload_media_init` -> `chunk` -> `finish`) and deliver it
+   * cleanly as a file attachment (`msgtype: "file"`) without flooding the chat.
+   */
+  async sendMarkdownFile(
+    options: WeComSendMarkdownFileOptions,
+  ): Promise<{ mediaId: string; filename: string; size: number }> {
+    const botId = options.botId.trim();
+    const secret = options.secret.trim();
+    const chatId = options.chatId.trim();
+    if (!botId || !secret) {
+      throw new Error("本工作空间尚未绑定企业微信 AI 机器人（缺少 Bot ID 或 Secret）");
+    }
+    if (!chatId) {
+      throw new Error("未指定企业微信接收人 UserID");
+    }
+    if (!options.markdown?.trim() && !options.title?.trim()) {
+      throw new Error("推送内容为空");
+    }
+
+    const fileData = buildWeComMarkdownDocument(options.title, options.markdown ?? "");
+    const totalSize = fileData.length;
+    const totalChunks = Math.max(1, Math.ceil(totalSize / WECOM_MEDIA_CHUNK_BYTES));
+    if (totalChunks > WECOM_MEDIA_MAX_CHUNKS) {
+      throw new Error(`研报文件过大（${totalSize} 字节），超过企业微信单文件上限`);
+    }
+    const filename = options.filename?.trim()
+      ? buildWeComMarkdownFilename(options.filename)
+      : buildWeComMarkdownFilename(options.title, options.periodKey);
+    const md5 = createHash("md5").update(fileData).digest("hex");
+
+    return this.runExclusiveForBot(botId, async () => {
+      this.stopBackgroundListenersForBot(botId);
+
+      return this.withAuthenticatedWs(
+        {
+          botId,
+          secret,
+          wsUrl: options.wsUrl || WECOM_AIBOT_WS_URL,
+          timeoutMs: options.timeoutMs ?? 25000,
+        },
+        async (session) => {
+          // Step 1: Init chunked media upload
+          const initRes = await session.sendAndWaitAck(
+            "aibot_upload_media_init",
+            {
+              type: "file",
+              filename,
+              total_size: totalSize,
+              total_chunks: totalChunks,
+              md5,
+            },
+            15000,
+          );
+          const uploadId = String(initRes.body?.upload_id ?? "").trim();
+          if (!uploadId) {
+            throw new Error("企业微信上传文件初始化失败：未返回 upload_id");
+          }
+
+          // Step 2: Upload chunks sequentially (reports are typically 1 chunk)
+          for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
+            const start = chunkIndex * WECOM_MEDIA_CHUNK_BYTES;
+            const end = Math.min(start + WECOM_MEDIA_CHUNK_BYTES, totalSize);
+            const base64Data = fileData.subarray(start, end).toString("base64");
+
+            let lastErr: unknown = null;
+            for (let attempt = 0; attempt <= 2; attempt += 1) {
+              try {
+                await session.sendAndWaitAck(
+                  "aibot_upload_media_chunk",
+                  {
+                    upload_id: uploadId,
+                    chunk_index: chunkIndex,
+                    base64_data: base64Data,
+                  },
+                  15000,
+                );
+                lastErr = null;
+                break;
+              } catch (err) {
+                lastErr = err;
+                if (attempt < 2) {
+                  await delay(500 * (attempt + 1));
+                }
+              }
+            }
+            if (lastErr) {
+              throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+            }
+          }
+
+          // Step 3: Finish upload to obtain media_id
+          const finishRes = await session.sendAndWaitAck(
+            "aibot_upload_media_finish",
+            { upload_id: uploadId },
+            15000,
+          );
+          const mediaId = String(finishRes.body?.media_id ?? "").trim();
+          if (!mediaId) {
+            throw new Error("企业微信上传文件完成失败：未返回 media_id");
+          }
+
+          // Step 4: Send short title + excerpt intro right before the file attachment
+          const shouldSendSummary = options.includeSummary !== false;
+          if (shouldSendSummary) {
+            const summaryContent =
+              options.summaryMarkdown?.trim() ||
+              buildWeComFileSummaryMarkdown({
+                title: options.title,
+                reportType: options.reportType,
+                periodKey: options.periodKey,
+                sourceCount: options.sourceCount,
+                documentCount: options.documentCount,
+                markdown: options.markdown ?? "",
+              });
+            if (summaryContent) {
+              await session.sendAndWaitAck(
+                "aibot_send_msg",
+                {
+                  chatid: chatId,
+                  msgtype: "markdown",
+                  markdown: { content: summaryContent },
+                },
+                10000,
+              );
+              await delay(500);
+            }
+          }
+
+          // Step 5: Deliver file message right below the summary card
+          await session.sendAndWaitAck(
+            "aibot_send_msg",
+            {
+              chatid: chatId,
+              msgtype: "file",
+              file: { media_id: mediaId },
+            },
+            10000,
+          );
+
+          return { mediaId, filename, size: totalSize };
         },
       );
     });

@@ -186,6 +186,7 @@ function defaultSetting<K extends SettingKey>(key: K): SettingsMap[K] {
     wecomBotId: "",
     wecomBotSecret: "",
     wecomDefaultChatId: "",
+    wecomSendMode: "file",
   } satisfies DeliverySettings as SettingsMap[K];
 }
 
@@ -318,6 +319,12 @@ export class SettingsService {
         patch.wecomDefaultChatId !== undefined
           ? patch.wecomDefaultChatId.trim()
           : current.wecomDefaultChatId,
+      wecomSendMode:
+        patch.wecomSendMode === "markdown"
+          ? "markdown"
+          : patch.wecomSendMode === "file"
+            ? "file"
+            : current.wecomSendMode || "file",
     };
     const sealed = this.encrypt(JSON.stringify(next));
     await this.db.query(

@@ -13,6 +13,8 @@ interface DeliverableReport {
   content_markdown: string;
   report_type: string;
   period_key: string;
+  source_count?: number | null;
+  document_count?: number | null;
 }
 
 @Injectable()
@@ -68,8 +70,8 @@ export class DeliveryService {
     }
     const delivered = results.some((item) => item.status === "delivered");
     await this.db.query(
-      `UPDATE reports SET status=$2,sent_at=CASE WHEN $2='sent' THEN now() ELSE sent_at END,updated_at=now() WHERE id=$1`,
-      [report.id, delivered ? "sent" : "delivery_failed"],
+      `UPDATE reports SET status=$2,sent_at=CASE WHEN $3 THEN now() ELSE sent_at END,updated_at=now() WHERE id=$1`,
+      [report.id, delivered ? "sent" : "delivery_failed", delivered],
     );
     return results;
   }
@@ -104,13 +106,27 @@ export class DeliveryService {
         if (!recipient) {
           throw new Error("未指定企业微信接收人 UserID");
         }
-        await this.wecomBot.sendMarkdown({
-          botId: config.wecomBotId,
-          secret: config.wecomBotSecret,
-          chatId: recipient,
-          title: report.title,
-          markdown: report.content_markdown,
-        });
+        if (config.wecomSendMode === "markdown") {
+          await this.wecomBot.sendMarkdown({
+            botId: config.wecomBotId,
+            secret: config.wecomBotSecret,
+            chatId: recipient,
+            title: report.title,
+            markdown: report.content_markdown,
+          });
+        } else {
+          await this.wecomBot.sendMarkdownFile({
+            botId: config.wecomBotId,
+            secret: config.wecomBotSecret,
+            chatId: recipient,
+            title: report.title,
+            reportType: report.report_type,
+            periodKey: report.period_key,
+            sourceCount: typeof report.source_count === "number" ? report.source_count : undefined,
+            documentCount: typeof report.document_count === "number" ? report.document_count : undefined,
+            markdown: report.content_markdown,
+          });
+        }
       } else {
         if (!config.webhookUrl) throw new Error("本工作空间 Webhook URL 未配置");
         const headers: Record<string, string> = { "Content-Type": "application/json" };

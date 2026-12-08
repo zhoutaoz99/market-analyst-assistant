@@ -10,7 +10,7 @@ import {
   Max,
   Min,
 } from "class-validator";
-import { OidcTokenAuthMethod } from "./settings.types";
+import { OidcTokenAuthMethod, WeComSendMode } from "./settings.types";
 
 export class UpdateLlmSettingsDto {
   @IsString() baseUrl!: string;
@@ -42,6 +42,7 @@ export class UpdateDeliverySettingsDto {
   @IsOptional() @IsString() wecomBotId?: string;
   @IsOptional() @IsString() wecomBotSecret?: string;
   @IsOptional() @IsString() wecomDefaultChatId?: string;
+  @IsOptional() @IsIn(["file", "markdown"]) wecomSendMode?: WeComSendMode;
 }
 
 export class PollWeComQrDto {
@@ -50,6 +51,7 @@ export class PollWeComQrDto {
 
 export class TestWeComDeliveryDto {
   @IsOptional() @IsString() chatId?: string;
+  @IsOptional() @IsIn(["file", "markdown"]) sendMode?: WeComSendMode;
 }
 
 export class UpdateOidcSettingsDto {
