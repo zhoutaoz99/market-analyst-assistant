@@ -14,7 +14,7 @@
 | 管理员权限 | **不需要**（员工扫码即可自建） | 不需要 | 需要后台管理员 |
 | 公网域名 / IP 白名单 | **不需要**（服务端出站 WebSocket） | 不需要 | 必须配置企业可信 IP |
 | 配置方式 | **企业微信扫码一键绑定 + 后台静默激活** | 手动建群并复制 URL | 手动复制 CorpID / AgentId / Secret |
-| 超长研报处理 | **单条支持 19,000 字节（超限自动分段限速推送）** | 超过 4096 字节直接报错 | 需自行拆分 |
+| 超长研报处理 | **默认以 `.md` 文档附件直达（不刷屏、无截断）；也支持切换文本展开** | 超过 4096 字节直接报错 | 需自行拆分 |
 | 运行依赖 | **零外部二进制依赖**（基于 Node.js `ws` 客户端） | 无 | 无 |
 
 ---
@@ -75,20 +75,27 @@
    - **页面刷新无缝衔接**：前端在「已绑定 Bot 但未有接收人」状态下加载时，会自动查询 `GET .../wecom/activation`；若后台已在监听则自动续接轮询，若已超时则展示「继续等待激活」，若处于 `idle` 则自动静默拉起监听。
    - **单连接防冲突保护**：企业微信对同一 `bot_id` 仅允许一条活跃 WebSocket 连接。当用户发送测试消息、触发研报推送、手动保存接收人、重新扫码或解绑机器人时，服务端都会先释放同 `bot_id` / 同租户的后台监听连接，杜绝互踢断连。
 
-3. **主动私聊推送研报（`aibot_send_msg`）**：
-   ```json
-   {
-     "cmd": "aibot_send_msg",
-     "headers": { "req_id": "aibot_send_msg_<ts>_<rand>" },
-     "body": {
-       "chatid": "<企业微信 userid>",
-       "msgtype": "markdown",
-       "markdown": { "content": "..." }
-     }
-   }
-   ```
-   - **按需短连与按 `bot_id` 串行队列**：服务端按 `bot_id` 维护内存串行队列，投递时按需建连、发送并等待每条消息的 `errcode === 0` 回执，发送完毕立即优雅断开，不空耗常驻连接。
-   - **长研报单条直达与限速分段**：企业微信 AI 机器人 `aibot_send_msg` 的 `markdown` 上限为 **20,480 UTF-8 字节**（约 6,500+ 汉字）。系统单条阈值设为 `19,000` 字节，绝大多数研报 **1 条消息完整送达**；仅当超过 `19,000` 字节时才优先按段落 `\n\n`、其次按行 `\n`、最后按安全 UTF-8 字符边界切分并附带 `# 标题（i/N）`，段间间隔 `2.6s` 串行发送以避免触发 `846607` 频控。
+3. **主动私聊推送研报（默认 `.md` 文档附件，支持切换 Markdown 展开）**：
+   - **默认模式（`wecomSendMode = "file"`，推荐，导读 + 文档不刷屏）**：通过同一条已认证 WebSocket 连接先完成三步临时素材上传，再依次发送「精炼导读卡片 + 完整 `.md` 附件」：
+     1. `aibot_upload_media_init`（传入 `type: "file"`、`filename`、`total_size`、`total_chunks`、`md5`）→ 获取 `upload_id`；
+     2. `aibot_upload_media_chunk`（按 512KB 分片上传 `base64_data`，支持失败重试）；
+     3. `aibot_upload_media_finish`（传入 `upload_id`）→ 获取 `media_id`；
+     4. `aibot_send_msg`（`msgtype: "markdown"`）：先发一小段精炼的 **标题 + 周期/来源覆盖统计 + 前 3 条正文核心导读**；
+     5. 间隔 `500ms` 后再发 `aibot_send_msg`（`msgtype: "file"`）附上完整 `.md` 文件：
+        ```json
+        {
+          "cmd": "aibot_send_msg",
+          "headers": { "req_id": "aibot_send_msg_<ts>_<rand>" },
+          "body": {
+            "chatid": "<企业微信 userid>",
+            "msgtype": "file",
+            "file": { "media_id": "<media_id>" }
+          }
+        }
+        ```
+     文件名自动过滤 `manual:*` 等内部去重键并清洗非法路径字符，优先呈现干净的报告标题（如 `2026年12月 通用行业月报.md`），在企业微信手机端和电脑端点击即可预览排版、转发或收藏。
+   - **文本展开模式（`wecomSendMode = "markdown"`）**：直接在对话窗口以 `msgtype: "markdown"` 展开展示（企微单条上限 20,480 UTF-8 字节，系统阈值 `19,000` 字节，超限自动按段落以 `2.6s` 间隔分段发送）。
+   - **按需短连与按 `bot_id` 串行队列**：服务端按 `bot_id` 维护内存串行队列，投递时按需建连、等待每条消息的 `errcode === 0` 回执，发送完毕立即优雅断开，不空耗常驻连接。
    - **WebSocket 客户端选型说明**：后端显式使用 `ws` 包的具名导出 `import { WebSocket as WsClient } from "ws"`（`handshakeTimeout: 12000`），而**不使用 Node.js 内置的 `globalThis.WebSocket`（undici）**——实测 Node.js 内置 undici 客户端在连接企微 `Wwebsvr` 网关时会在 HTTP 101 握手响应校验阶段触发 `failWebsocketConnection` / `close 1006`，改用标准 `ws` 后稳定握手成功。
 
 ---
