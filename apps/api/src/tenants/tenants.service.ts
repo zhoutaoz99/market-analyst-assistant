@@ -220,6 +220,115 @@ export class TenantsService {
     return result;
   }
 
+  /**
+   * Ensures a target user has a personal workspace (used when platform admins
+   * pre-configure MCP service tokens for users who have not logged in yet).
+   */
+  async ensurePersonalTenantForUser(userId: string): Promise<{
+    id: string;
+    name: string;
+    disabled: boolean;
+    created: boolean;
+    user: {
+      id: string;
+      username: string;
+      displayName: string;
+      employeeNo: string | null;
+      disabled: boolean;
+    };
+  }> {
+    return this.db.transaction(async (client) => {
+      const userRes = await client.query<{
+        id: string;
+        username: string;
+        display_name: string;
+        employee_no: string | null;
+        default_tenant_id: string | null;
+        disabled: boolean;
+      }>(
+        `SELECT id, username, display_name, employee_no, default_tenant_id, disabled
+         FROM users
+         WHERE id = $1
+         FOR UPDATE`,
+        [userId],
+      );
+      if (!userRes.rowCount) {
+        throw new NotFoundException("目标用户不存在");
+      }
+      const userRow = userRes.rows[0];
+      const userSummary = {
+        id: userRow.id,
+        username: userRow.username,
+        displayName: userRow.display_name,
+        employeeNo: userRow.employee_no,
+        disabled: Boolean(userRow.disabled),
+      };
+
+      const existing = await client.query<{ id: string; name: string; disabled: boolean }>(
+        `SELECT id, name, disabled
+         FROM tenants
+         WHERE owner_user_id = $1 AND type = 'personal'
+         ORDER BY created_at ASC
+         LIMIT 1`,
+        [userId],
+      );
+      if (existing.rowCount) {
+        const tenant = existing.rows[0];
+        await client.query(
+          `INSERT INTO tenant_members (id, tenant_id, user_id, role, status)
+           VALUES ($1, $2, $3, 'owner', 'active')
+           ON CONFLICT (tenant_id, user_id) DO NOTHING`,
+          [createId("tmb"), tenant.id, userId],
+        );
+        if (!userRow.default_tenant_id && !tenant.disabled) {
+          await client.query(
+            "UPDATE users SET default_tenant_id = $2, updated_at = now() WHERE id = $1",
+            [userId, tenant.id],
+          );
+        }
+        return {
+          id: tenant.id,
+          name: tenant.name,
+          disabled: Boolean(tenant.disabled),
+          created: false,
+          user: userSummary,
+        };
+      }
+
+      if (userRow.disabled) {
+        throw new BadRequestException("该用户账号已停用，无法为其初始化个人工作空间并创建服务令牌");
+      }
+
+      const tenantId = createId("tnt");
+      const workspaceName = `${(userRow.display_name || userRow.username).trim()}的工作空间`.slice(0, 64);
+      await client.query(
+        `INSERT INTO tenants (id, name, type, owner_user_id, disabled)
+         VALUES ($1, $2, 'personal', $3, FALSE)`,
+        [tenantId, workspaceName, userId],
+      );
+      await client.query(
+        `INSERT INTO tenant_members (id, tenant_id, user_id, role, status)
+         VALUES ($1, $2, $3, 'owner', 'active')
+         ON CONFLICT (tenant_id, user_id) DO NOTHING`,
+        [createId("tmb"), tenantId, userId],
+      );
+      if (!userRow.default_tenant_id) {
+        await client.query(
+          "UPDATE users SET default_tenant_id = $2, updated_at = now() WHERE id = $1",
+          [userId, tenantId],
+        );
+      }
+
+      return {
+        id: tenantId,
+        name: workspaceName,
+        disabled: false,
+        created: true,
+        user: userSummary,
+      };
+    });
+  }
+
   async listUserTenants(userId: string): Promise<TenantSummary[]> {
     const res = await this.db.query<{
       id: string;

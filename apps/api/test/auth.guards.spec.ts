@@ -10,6 +10,7 @@ import { UsersService } from "../src/auth/users.service";
 import { PostgresService } from "../src/data/postgres.service";
 import { ProvidersController } from "../src/providers/providers.controller";
 import { ReportsController } from "../src/reports/reports.controller";
+import { AdminServiceTokensController } from "../src/service-tokens/admin-service-tokens.controller";
 import { SettingsController } from "../src/settings/settings.controller";
 
 function createHttpContext(req: Record<string, unknown>): ExecutionContext {
@@ -107,6 +108,13 @@ describe("SessionAuthGuard, RolesGuard & UsersService RBAC", () => {
       [OidcSettingsController, "getOidc"],
       [OidcSettingsController, "updateOidc"],
       [OidcSettingsController, "testOidc"],
+      [AdminServiceTokensController, "listTargets"],
+      [AdminServiceTokensController, "list"],
+      [AdminServiceTokensController, "create"],
+      [AdminServiceTokensController, "reveal"],
+      [AdminServiceTokensController, "rotate"],
+      [AdminServiceTokensController, "revoke"],
+      [AdminServiceTokensController, "usage"],
       [ProvidersController, "testSettings"],
       [ReportsController, "testLlm"],
     ];

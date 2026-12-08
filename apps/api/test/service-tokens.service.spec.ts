@@ -424,4 +424,272 @@ describe("ServiceTokensService", () => {
     await expect(service.reveal(TENANT_A, "stk_expired")).rejects.toBeInstanceOf(BadRequestException);
     await expect(service.reveal(TENANT_A, "stk_legacy")).rejects.toBeInstanceOf(ConflictException);
   });
+
+  it("allows platform admins to list targets, auto-initialize personal workspace, and create/reveal/rotate/revoke tokens across tenants", async () => {
+    const rawToken = `mcp_${"C".repeat(43)}`;
+    const sealed = sealAuthSecret(rawToken);
+    const audit = makeAudit();
+
+    // 1. listAdminTargets
+    const targetsDb = {
+      query: jest.fn()
+        .mockResolvedValueOnce({
+          rowCount: 2,
+          rows: [
+            {
+              id: "usr_admin",
+              username: "admin",
+              display_name: "系统管理员",
+              employee_no: null,
+              department: null,
+              email: null,
+              role: "admin",
+              is_platform_admin: true,
+              disabled: false,
+            },
+            {
+              id: "usr_alice",
+              username: "alice",
+              display_name: "张三",
+              employee_no: "W00123",
+              department: "研究部",
+              email: "alice@example.com",
+              role: "user",
+              is_platform_admin: false,
+              disabled: false,
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          rowCount: 2,
+          rows: [
+            {
+              id: "tnt_alice",
+              name: "张三的工作空间",
+              type: "personal",
+              disabled: false,
+              owner_user_id: "usr_alice",
+              owner_display_name: "张三",
+              owner_username: "alice",
+              owner_employee_no: "W00123",
+              member_count: 1,
+              active_token_count: 1,
+              total_token_count: 1,
+            },
+            {
+              id: "tnt_team",
+              name: "食品行业组",
+              type: "team",
+              disabled: false,
+              owner_user_id: "usr_admin",
+              owner_display_name: "系统管理员",
+              owner_username: "admin",
+              owner_employee_no: null,
+              member_count: 2,
+              active_token_count: 2,
+              total_token_count: 2,
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{ user_id: "usr_alice", tenant_id: "tnt_team", role: "editor" }],
+        }),
+    } as unknown as PostgresService;
+    const targetsService = new ServiceTokensService(targetsDb, audit);
+    const targets = await targetsService.listAdminTargets("W00123");
+    expect(targets.users).toHaveLength(1);
+    expect(targets.users[0].id).toBe("usr_alice");
+    expect(targets.users[0].personal_tenant?.id).toBe("tnt_alice");
+    expect(targets.users[0].team_tenants).toHaveLength(1);
+    expect(targets.stats).toEqual({
+      total_active_tokens: 3,
+      configured_users: 1,
+      total_users: 2,
+      configured_team_tenants: 1,
+      total_team_tenants: 1,
+    });
+
+    // 2. listForAdmin for pre-provisioned user without personal workspace yet (does not mutate DB)
+    const uninitDb = {
+      query: jest.fn()
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{
+            id: "usr_new",
+            username: "lisi",
+            display_name: "李四",
+            employee_no: "W00999",
+            department: "市场部",
+            email: null,
+            role: "user",
+            is_platform_admin: false,
+            disabled: false,
+          }],
+        })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] }),
+    } as unknown as PostgresService;
+    const uninitService = new ServiceTokensService(uninitDb, audit);
+    const uninitList = await uninitService.listForAdmin({ userId: "usr_new" });
+    expect(uninitList.items).toEqual([]);
+    expect(uninitList.target_tenant).toBeNull();
+    expect(uninitList.target_user?.display_name).toBe("李四");
+    expect(uninitList.personal_tenant_initialized).toBe(false);
+
+    // 3. createForAdmin by userId auto-initializes personal workspace and audits with target user & managed_by_admin
+    const createClientQuery = jest.fn(async (sql: string, params?: unknown[]) => {
+      if (sql.includes("SELECT count(*)::int")) return { rowCount: 1, rows: [{ count: 0 }] };
+      if (sql.includes("INSERT INTO service_tokens")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: params?.[0],
+            tenant_id: params?.[1],
+            name: params?.[2],
+            token_prefix: params?.[3],
+            scopes: ["sources:read", "documents:write"],
+            expires_at: null,
+            last_used_at: null,
+            revoked_at: null,
+            created_by_user_id: params?.[8],
+            created_at: new Date("2026-12-08T10:00:00Z"),
+          }],
+        };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+    const createDb = {
+      transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        cb({ query: createClientQuery })),
+    } as unknown as PostgresService;
+    const fakeTenants = {
+      ensurePersonalTenantForUser: jest.fn().mockResolvedValue({
+        id: "tnt_lisi",
+        name: "李四的工作空间",
+        disabled: false,
+        created: true,
+        user: {
+          id: "usr_new",
+          username: "lisi",
+          displayName: "李四",
+          employeeNo: "W00999",
+          disabled: false,
+        },
+      }),
+    };
+    const adminCreateAudit = makeAudit();
+    const adminCreateService = new ServiceTokensService(
+      createDb,
+      adminCreateAudit,
+      fakeTenants as never,
+    );
+    const created = await adminCreateService.createForAdmin(
+      { userId: "usr_new", name: "octop-lisi", scopes: ["sources:read", "documents:write"] },
+      "usr_admin",
+      { ipAddress: "10.0.0.1", userAgent: "jest" },
+    );
+    expect(fakeTenants.ensurePersonalTenantForUser).toHaveBeenCalledWith("usr_new");
+    expect(created.tenant_id).toBe("tnt_lisi");
+    expect(created.tenant_name).toBe("李四的工作空间");
+    expect(created.personal_tenant_created).toBe(true);
+    expect(adminCreateAudit.record).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: "service_token.created",
+      tenantId: "tnt_lisi",
+      userId: "usr_new",
+      employeeNo: "W00999",
+      actorUserId: "usr_admin",
+      detail: expect.objectContaining({
+        managed_by_admin: true,
+        tenant_name: "李四的工作空间",
+      }),
+    }));
+
+    // Rejects createForAdmin when neither tenantId nor userId is provided
+    await expect(
+      adminCreateService.createForAdmin({ name: "bad", scopes: ["sources:read"] }, "usr_admin"),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // 4. revealForAdmin + revokeForAdmin look up tenant from token ID and record admin audit
+    const opsDb = {
+      query: jest.fn()
+        // revealForAdmin -> lookupTokenAdminTarget
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{
+            id: "stk_admin_1",
+            tenant_id: "tnt_alice",
+            tenant_name: "张三的工作空间",
+            tenant_type: "personal",
+            tenant_disabled: false,
+            owner_user_id: "usr_alice",
+            owner_display_name: "张三",
+            owner_username: "alice",
+            owner_employee_no: "W00123",
+            owner_disabled: false,
+          }],
+        })
+        // reveal -> SELECT token
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{
+            id: "stk_admin_1",
+            name: "octop-alice",
+            token_prefix: rawToken.slice(0, 12),
+            token_ciphertext: sealed,
+            expires_at: null,
+            revoked_at: null,
+          }],
+        })
+        // revokeForAdmin -> lookupTokenAdminTarget (works even if user is disabled)
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{
+            id: "stk_admin_1",
+            tenant_id: "tnt_alice",
+            tenant_name: "张三的工作空间",
+            tenant_type: "personal",
+            tenant_disabled: false,
+            owner_user_id: "usr_alice",
+            owner_display_name: "张三",
+            owner_username: "alice",
+            owner_employee_no: "W00123",
+            owner_disabled: true,
+          }],
+        })
+        // revoke -> SELECT existing
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{ id: "stk_admin_1", name: "octop-alice", token_prefix: rawToken.slice(0, 12), revoked_at: null }],
+        })
+        // revoke -> DELETE
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] }),
+    } as unknown as PostgresService;
+    const opsAudit = makeAudit();
+    const opsService = new ServiceTokensService(opsDb, opsAudit);
+
+    const revealed = await opsService.revealForAdmin("stk_admin_1", "usr_admin");
+    expect(revealed.token).toBe(rawToken);
+    expect(revealed.tenant_id).toBe("tnt_alice");
+    expect(revealed.owner_employee_no).toBe("W00123");
+    expect(opsAudit.record).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: "service_token.revealed",
+      tenantId: "tnt_alice",
+      userId: "usr_alice",
+      actorUserId: "usr_admin",
+    }));
+
+    const revoked = await opsService.revokeForAdmin("stk_admin_1", "usr_admin");
+    expect(revoked.deleted).toBe(true);
+    expect(opsAudit.record).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: "service_token.revoked",
+      tenantId: "tnt_alice",
+      userId: "usr_alice",
+      actorUserId: "usr_admin",
+      detail: expect.objectContaining({
+        reason: "admin_manual",
+        managed_by_admin: true,
+      }),
+    }));
+  });
 });

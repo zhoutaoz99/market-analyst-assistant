@@ -14,6 +14,7 @@ import { IngestionController } from "../src/ingestion/ingestion.controller";
 import { McpController } from "../src/mcp/mcp.controller";
 import { ProvidersController } from "../src/providers/providers.controller";
 import { ReportsController } from "../src/reports/reports.controller";
+import { AdminServiceTokensController } from "../src/service-tokens/admin-service-tokens.controller";
 import { ServiceTokensController } from "../src/service-tokens/service-tokens.controller";
 import { SettingsController } from "../src/settings/settings.controller";
 import { SourcesController } from "../src/sources/sources.controller";
@@ -185,6 +186,13 @@ describe("TenantContextGuard, PermissionsGuard & Controller Permission Matrix", 
       [SettingsController, "updateLlm"],
       [OidcSettingsController, "getOidc"],
       [UsersController, "list"],
+      [AdminServiceTokensController, "listTargets"],
+      [AdminServiceTokensController, "list"],
+      [AdminServiceTokensController, "create"],
+      [AdminServiceTokensController, "reveal"],
+      [AdminServiceTokensController, "rotate"],
+      [AdminServiceTokensController, "revoke"],
+      [AdminServiceTokensController, "usage"],
       [ProvidersController, "testSettings"],
       [ReportsController, "testLlm"],
       [TenantsController, "listMyTenants"],

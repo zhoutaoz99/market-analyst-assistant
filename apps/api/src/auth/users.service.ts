@@ -54,10 +54,28 @@ export class UsersService {
 
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const [listRes, statsRes] = await Promise.all([
-      this.db.query<UserRow & { active_session_count: number }>(
+      this.db.query<
+        UserRow & {
+          active_session_count: number;
+          personal_active_token_count: number;
+          accessible_active_token_count: number;
+        }
+      >(
         `SELECT u.*,
                 (SELECT count(*)::int FROM user_sessions s
-                 WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > now()) AS active_session_count
+                 WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > now()) AS active_session_count,
+                (SELECT count(*)::int
+                 FROM service_tokens st
+                 JOIN tenants t ON t.id = st.tenant_id
+                 WHERE t.owner_user_id = u.id
+                   AND t.type = 'personal'
+                   AND st.revoked_at IS NULL
+                   AND (st.expires_at IS NULL OR st.expires_at > now())) AS personal_active_token_count,
+                (SELECT count(DISTINCT st.id)::int
+                 FROM service_tokens st
+                 JOIN tenant_members tm ON tm.tenant_id = st.tenant_id AND tm.user_id = u.id AND tm.status = 'active'
+                 WHERE st.revoked_at IS NULL
+                   AND (st.expires_at IS NULL OR st.expires_at > now())) AS accessible_active_token_count
          FROM users u
          ${where}
          ORDER BY CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END, u.created_at ASC`,
@@ -88,6 +106,8 @@ export class UsersService {
       items: listRes.rows.map((row) => ({
         ...toPublicUser(row),
         activeSessionCount: row.active_session_count ?? 0,
+        personalActiveTokenCount: row.personal_active_token_count ?? 0,
+        activeTokenCount: row.accessible_active_token_count ?? 0,
       })),
       stats: {
         total: statsRow.total,

@@ -10,3 +10,13 @@ export class CreateServiceTokenDto {
   @IsOptional()
   expiresInDays?: unknown;
 }
+
+export class AdminCreateServiceTokenDto extends CreateServiceTokenDto {
+  @IsOptional()
+  @IsString()
+  tenantId?: string;
+
+  @IsOptional()
+  @IsString()
+  userId?: string;
+}

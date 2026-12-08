@@ -414,4 +414,71 @@ describe("Tenants permission matrix & TenantsService", () => {
     expect(txQueries.some((sql) => sql.includes("UPDATE tenant_invitations SET used_count = used_count + 1"))).toBe(true);
     expect(txQueries.some((sql) => sql.includes("UPDATE user_sessions SET active_tenant_id = $2"))).toBe(true);
   });
+
+  it("ensurePersonalTenantForUser creates personal workspace for active pre-provisioned user and rejects disabled user", async () => {
+    // Creates personal workspace for active user without one
+    const createdQueries: string[] = [];
+    const activeClient = {
+      query: jest.fn(async (sql: string) => {
+        createdQueries.push(sql);
+        if (sql.includes("FROM users") && sql.includes("FOR UPDATE")) {
+          return {
+            rowCount: 1,
+            rows: [{
+              id: "usr_pre",
+              username: "wangwu",
+              display_name: "王五",
+              employee_no: "W00300",
+              default_tenant_id: null,
+              disabled: false,
+            }],
+          };
+        }
+        if (sql.includes("FROM tenants") && sql.includes("type = 'personal'")) {
+          return { rowCount: 0, rows: [] };
+        }
+        return { rowCount: 1, rows: [] };
+      }),
+    };
+    const db = {
+      transaction: jest.fn(async (fn: (c: typeof activeClient) => Promise<unknown>) => fn(activeClient)),
+    } as unknown as PostgresService;
+    const service = new TenantsService(db, { record: jest.fn() } as unknown as AuthAuditService);
+
+    const ensured = await service.ensurePersonalTenantForUser("usr_pre");
+    expect(ensured.created).toBe(true);
+    expect(ensured.name).toBe("王五的工作空间");
+    expect(ensured.id.startsWith("tnt_")).toBe(true);
+    expect(createdQueries.some((sql) => sql.includes("INSERT INTO tenants"))).toBe(true);
+    expect(createdQueries.some((sql) => sql.includes("INSERT INTO tenant_members"))).toBe(true);
+    expect(createdQueries.some((sql) => sql.includes("UPDATE users SET default_tenant_id"))).toBe(true);
+
+    // Rejects disabled user with no personal workspace
+    const disabledClient = {
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes("FROM users") && sql.includes("FOR UPDATE")) {
+          return {
+            rowCount: 1,
+            rows: [{
+              id: "usr_off",
+              username: "offboard",
+              display_name: "离职员工",
+              employee_no: "W00400",
+              default_tenant_id: null,
+              disabled: true,
+            }],
+          };
+        }
+        if (sql.includes("FROM tenants") && sql.includes("type = 'personal'")) {
+          return { rowCount: 0, rows: [] };
+        }
+        return { rowCount: 0, rows: [] };
+      }),
+    };
+    const disabledDb = {
+      transaction: jest.fn(async (fn: (c: typeof disabledClient) => Promise<unknown>) => fn(disabledClient)),
+    } as unknown as PostgresService;
+    const disabledService = new TenantsService(disabledDb, { record: jest.fn() } as unknown as AuthAuditService);
+    await expect(disabledService.ensurePersonalTenantForUser("usr_off")).rejects.toThrow("已停用");
+  });
 });
