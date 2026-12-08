@@ -53,6 +53,7 @@ export function ReportCanvas({
   const [selectedVersion, setSelectedVersion] = useState<number | "current">("current");
   const [editMode, setEditMode] = useState(false);
   const [draftMarkdown, setDraftMarkdown] = useState(initialReport.content_markdown);
+  const [draftSummary, setDraftSummary] = useState(initialReport.summary_markdown ?? "");
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
@@ -66,6 +67,7 @@ export function ReportCanvas({
         ]);
         setReport(detail);
         setDraftMarkdown(detail.content_markdown);
+        setDraftSummary(detail.summary_markdown ?? "");
         setVersions(versionRes.items);
         setSelectedVersion("current");
         if (notifyIfDone && detail.status !== "pending") {
@@ -81,6 +83,7 @@ export function ReportCanvas({
   useEffect(() => {
     setReport(initialReport);
     setDraftMarkdown(initialReport.content_markdown);
+    setDraftSummary(initialReport.summary_markdown ?? "");
     setEditMode(false);
     setSelectedVersion("current");
     void loadFull(initialReport.id);
@@ -123,6 +126,7 @@ export function ReportCanvas({
         method: "PATCH",
         body: JSON.stringify({
           contentMarkdown: draftMarkdown,
+          summaryMarkdown: draftSummary,
           editInstruction: "在线手动编辑",
         }),
       });
@@ -191,6 +195,7 @@ export function ReportCanvas({
                 onClick={() => {
                   setSelectedVersion("current");
                   setDraftMarkdown(report.content_markdown);
+                  setDraftSummary(report.summary_markdown ?? "");
                   setEditMode(true);
                 }}
               >
@@ -349,8 +354,24 @@ export function ReportCanvas({
         ) : editMode ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div>
+              <label className="field-label" htmlFor="report-edit-summary">
+                <span>AI 独立导读（用于企业微信推送卡片与列表预览）</span>
+                <span style={{ fontSize: 12, fontWeight: 400, color: "var(--ink-3)" }}>
+                  留空保存将按最新正文自动重新生成
+                </span>
+              </label>
+              <textarea
+                id="report-edit-summary"
+                className="textarea"
+                style={{ minHeight: 108, fontSize: 13 }}
+                value={draftSummary}
+                onChange={(event) => setDraftSummary(event.target.value)}
+                placeholder="1. **核心主题**：完整的一句话结论。（留空保存时自动由 AI 生成）"
+              />
+            </div>
+            <div>
               <label className="field-label" htmlFor="report-edit-md">
-                <span>报告 Markdown</span>
+                <span>报告正文 Markdown</span>
                 <span style={{ fontSize: 12, fontWeight: 400, color: "var(--ink-3)" }}>
                   首行 # 标题 即为报告标题
                 </span>
@@ -358,7 +379,7 @@ export function ReportCanvas({
               <textarea
                 id="report-edit-md"
                 className="textarea"
-                style={{ minHeight: 480, fontFamily: "var(--font-mono)", fontSize: 13 }}
+                style={{ minHeight: 440, fontFamily: "var(--font-mono)", fontSize: 13 }}
                 value={draftMarkdown}
                 onChange={(event) => setDraftMarkdown(event.target.value)}
               />
@@ -379,6 +400,21 @@ export function ReportCanvas({
           </div>
         ) : (
           <>
+            {!activeVersionRecord && report.summary_markdown?.trim() && (
+              <section className="report-summary-card" aria-label="AI 独立导读">
+                <div className="report-summary-card-head">
+                  <SparkleIcon width={14} height={14} />
+                  <span>AI 导读</span>
+                  <small>独立元数据 · 推送至企业微信时作为文档导读卡片展示</small>
+                </div>
+                <div className="report-summary-card-body">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                    {report.summary_markdown}
+                  </ReactMarkdown>
+                </div>
+              </section>
+            )}
+
             <article className="prose">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}

@@ -262,7 +262,7 @@ export function ReportsView() {
         return false;
       }
       if (keyword) {
-        const hay = `${r.title} ${r.prompt_name ?? ""} ${r.content_markdown ?? ""}`.toLowerCase();
+        const hay = `${r.title} ${r.prompt_name ?? ""} ${r.summary_markdown ?? ""} ${r.content_markdown ?? ""}`.toLowerCase();
         if (!hay.includes(keyword)) return false;
       }
       return true;
@@ -605,7 +605,9 @@ export function ReportsView() {
                         ? "Agent 正在容器沙箱中检索文章并撰写报告，完成后自动更新…"
                         : report.error
                           ? `异常说明：${report.error}`
-                          : extractMarkdownExcerpt(report.content_markdown)}
+                          : report.summary_markdown?.trim()
+                            ? extractMarkdownExcerpt(report.summary_markdown, 180)
+                            : extractMarkdownExcerpt(report.content_markdown)}
                     </p>
 
                     <div className="report-card-foot">

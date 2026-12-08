@@ -1969,6 +1969,50 @@ table.modern-table td.source-check-col {
 }
 
 .prompt-default-details,
+.report-summary-card {
+  margin-bottom: 18px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(13, 93, 79, 0.22);
+  background: rgba(13, 93, 79, 0.04);
+}
+
+.report-summary-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary);
+}
+
+.report-summary-card-head small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.report-summary-card-body {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+
+.report-summary-card-body ol,
+.report-summary-card-body ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.report-summary-card-body p {
+  margin: 0;
+}
+
 .report-prompt-details {
   border: 1px solid var(--border);
   border-radius: 10px;

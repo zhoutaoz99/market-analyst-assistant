@@ -366,6 +366,7 @@ export interface Report {
   id: string;
   title: string;
   report_type: ReportType;
+  summary_markdown?: string | null;
   content_markdown: string;
   status: string;
   document_count: number;
