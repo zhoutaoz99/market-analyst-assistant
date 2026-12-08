@@ -64,6 +64,9 @@ const DEFAULT_DELIVERY: DeliveryConfig = {
   mailFrom: "",
   webhookUrl: "",
   webhookBearerToken: "",
+  wecomBotId: "",
+  wecomBotSecret: "",
+  wecomDefaultChatId: "",
 };
 
 const DEFAULT_OIDC: OidcConfig = {
@@ -149,6 +152,7 @@ export function SettingsView() {
     apiKey: false,
     smtpPassword: false,
     webhookToken: false,
+    wecomSecret: false,
     oidcSecret: false,
   });
   const [testResults, setTestResults] = useState<{
@@ -202,7 +206,7 @@ export function SettingsView() {
           ? { ...DEFAULT_MP2RSS, ...m, pollIntervalSec: m.pollIntervalSec ?? DEFAULT_MP2RSS_POLL_INTERVAL_SEC }
           : DEFAULT_MP2RSS;
         const nextLlm = l ?? DEFAULT_LLM;
-        const nextDelivery = d ?? DEFAULT_DELIVERY;
+        const nextDelivery = d ? { ...DEFAULT_DELIVERY, ...d } : DEFAULT_DELIVERY;
         const nextOidc = o ?? DEFAULT_OIDC;
         const nextAdminInput = (nextOidc.adminEmployeeNos ?? []).join(", ");
         setMp2Rss(nextMp2Rss);
@@ -359,7 +363,10 @@ export function SettingsView() {
           delivery.smtpPassword !== saved.delivery.smtpPassword ||
           delivery.mailFrom !== saved.delivery.mailFrom ||
           delivery.webhookUrl !== saved.delivery.webhookUrl ||
-          delivery.webhookBearerToken !== saved.delivery.webhookBearerToken),
+          delivery.webhookBearerToken !== saved.delivery.webhookBearerToken ||
+          delivery.wecomBotId !== saved.delivery.wecomBotId ||
+          delivery.wecomBotSecret !== saved.delivery.wecomBotSecret ||
+          delivery.wecomDefaultChatId !== saved.delivery.wecomDefaultChatId),
       tokens: false,
       oidc:
         isPlatformAdmin &&
@@ -371,7 +378,10 @@ export function SettingsView() {
   const promptProfileCount = promptConfig?.profiles.length ?? 0;
   const promptTemplateCount = promptConfig?.templates.length ?? 0;
 
-  const deliveryReady = Boolean(delivery.smtpHost || delivery.webhookUrl);
+  const wecomConfigured = Boolean(
+    delivery.wecomBotId && (delivery.hasWecomBotSecret || delivery.wecomBotSecret),
+  );
+  const deliveryReady = Boolean(delivery.smtpHost || delivery.webhookUrl || wecomConfigured);
   const oidcReady = Boolean(
     oidc.enabled &&
       oidc.issuer &&
@@ -474,8 +484,13 @@ export function SettingsView() {
       id: "delivery",
       label: "报告投递通道",
       summary:
-        [delivery.smtpHost ? "SMTP" : "", delivery.webhookUrl ? "Webhook" : ""].filter(Boolean).join(" + ") ||
-        "邮件与群机器人",
+        [
+          wecomConfigured ? "企业微信" : "",
+          delivery.smtpHost ? "SMTP" : "",
+          delivery.webhookUrl ? "Webhook" : "",
+        ]
+          .filter(Boolean)
+          .join(" + ") || "企业微信与邮件",
       icon: SendIcon,
       statusText: !loaded
         ? "加载中"
@@ -616,10 +631,17 @@ export function SettingsView() {
         <DeliverySettingsSection
           value={delivery}
           onChange={setDelivery}
+          onSyncSaved={(next) => {
+            const merged = { ...DEFAULT_DELIVERY, ...next };
+            setDelivery(merged);
+            setSaved((curr) => ({ ...curr, delivery: merged }));
+            refreshShell();
+          }}
           onSubmit={(event) =>
             void save(event, "delivery", `${workspaceLabel}投递通道`, delivery, (next) => {
-              setDelivery(next);
-              setSaved((curr) => ({ ...curr, delivery: next }));
+              const merged = { ...DEFAULT_DELIVERY, ...next };
+              setDelivery(merged);
+              setSaved((curr) => ({ ...curr, delivery: merged }));
             })
           }
           onReset={() => {
@@ -630,8 +652,10 @@ export function SettingsView() {
           busy={busy}
           showSmtpPassword={showSecrets.smtpPassword}
           showWebhookToken={showSecrets.webhookToken}
+          showWeComSecret={showSecrets.wecomSecret}
           onToggleSmtpPassword={() => setShowSecrets((s) => ({ ...s, smtpPassword: !s.smtpPassword }))}
           onToggleWebhookToken={() => setShowSecrets((s) => ({ ...s, webhookToken: !s.webhookToken }))}
+          onToggleWeComSecret={() => setShowSecrets((s) => ({ ...s, wecomSecret: !s.wecomSecret }))}
         />
       )}
 

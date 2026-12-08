@@ -152,9 +152,14 @@ export function ReportSchemeDrawer({
   const [quarterMonth, setQuarterMonth] = useState(existingSchedule?.quarter_month ?? 3);
   const [yearMonth, setYearMonth] = useState(existingSchedule?.year_month ?? 12);
   const [channels, setChannels] = useState<string[]>(
-    existingSchedule?.channels?.length ? existingSchedule.channels : ["email"],
+    existingSchedule?.channels?.length ? existingSchedule.channels : ["wecom"],
   );
-  const [recipients, setRecipients] = useState((existingSchedule?.recipients ?? []).join(", "));
+  const [recipients, setRecipients] = useState(
+    (existingSchedule?.recipients ?? []).filter((item) => item.includes("@")).join(", "),
+  );
+  const [wecomRecipients, setWecomRecipients] = useState(
+    (existingSchedule?.recipients ?? []).filter((item) => !item.includes("@")).join(", "),
+  );
 
   const [saving, setSaving] = useState(false);
   const [templateDrawer, setTemplateDrawer] = useState<{
@@ -264,10 +269,16 @@ export function ReportSchemeDrawer({
           });
 
       if (canWriteSchedules && (scheduleEnabled || existingSchedule)) {
-        const parsedRecipients = recipients
-          .split(/[,，;；\n]/)
-          .map((item) => item.trim())
-          .filter(Boolean);
+        const parsedRecipients = [
+          ...recipients
+            .split(/[,，;；\n]/)
+            .map((item) => item.trim())
+            .filter(Boolean),
+          ...wecomRecipients
+            .split(/[,，;；|\s]+/)
+            .map((item) => item.trim())
+            .filter(Boolean),
+        ];
         const schedulePayload = {
           name: profileRes.profile.name,
           reportType,
@@ -278,7 +289,7 @@ export function ReportSchemeDrawer({
           monthDay,
           quarterMonth,
           yearMonth,
-          channels: channels.length ? channels : ["email"],
+          channels: channels.length ? channels : ["wecom"],
           recipients: parsedRecipients,
           promptId: profileRes.profile.id,
           enabled: scheduleEnabled,
@@ -479,7 +490,7 @@ export function ReportSchemeDrawer({
                       <p>
                         {existingSchedule
                           ? "已绑定主定时计划；关闭开关将暂停推送并保留收件人配置。"
-                          : "开启后将按设定周期自动生成报告并投递至邮箱或 Webhook。"}
+                          : "开启后将按设定周期自动生成报告并投递至企业微信、邮箱或 Webhook。"}
                       </p>
                     </div>
                   </div>
@@ -628,6 +639,14 @@ export function ReportSchemeDrawer({
                         <label className="checkbox-row">
                           <input
                             type="checkbox"
+                            checked={channels.includes("wecom")}
+                            onChange={() => setChannels((curr) => toggleListItem(curr, "wecom"))}
+                          />
+                          <span>企业微信（私聊）</span>
+                        </label>
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
                             checked={channels.includes("email")}
                             onChange={() => setChannels((curr) => toggleListItem(curr, "email"))}
                           />
@@ -643,6 +662,21 @@ export function ReportSchemeDrawer({
                         </label>
                       </div>
                     </div>
+
+                    {channels.includes("wecom") && (
+                      <div className="span-2">
+                        <label className="field-label" htmlFor="scheme-wecom-recipients">
+                          企业微信接收人 UserID（可选，留空则使用默认接收人）
+                        </label>
+                        <input
+                          id="scheme-wecom-recipients"
+                          className="input"
+                          value={wecomRecipients}
+                          onChange={(event) => setWecomRecipients(event.target.value)}
+                          placeholder="留空默认发送至投递配置中绑定的个人；多个用逗号分隔"
+                        />
+                      </div>
+                    )}
 
                     {channels.includes("email") && (
                       <div className="span-2">

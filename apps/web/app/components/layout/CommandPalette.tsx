@@ -97,7 +97,7 @@ export function CommandPalette({
         const Icon = item.icon;
         const subtitle =
           item.id === "settings" && !isPlatformAdmin
-            ? "配置当前空间的报告邮件（SMTP）与群机器人 Webhook 投递通道"
+            ? "配置当前空间的报告企业微信私聊、邮件（SMTP）与 Webhook 投递通道"
             : item.subtitle;
         return {
           id: `nav-${item.id}`,

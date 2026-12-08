@@ -436,7 +436,13 @@ export function ReportCanvas({
                       }}
                     >
                       <span>
-                        <strong>{d.channel === "email" ? "邮件" : "Webhook"}</strong>
+                        <strong>
+                          {d.channel === "wecom"
+                            ? "企业微信"
+                            : d.channel === "email"
+                              ? "邮件"
+                              : "Webhook"}
+                        </strong>
                         {d.recipient ? ` · ${d.recipient}` : ""}
                         {d.error ? ` · ${d.error}` : ""}
                       </span>

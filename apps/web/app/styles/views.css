@@ -3078,6 +3078,448 @@ table.modern-table td.source-check-col {
   flex-shrink: 0;
 }
 
+/* ==================== DELIVERY CHANNELS LAYOUT ==================== */
+.delivery-panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.delivery-overview-card {
+  overflow: hidden;
+}
+
+.delivery-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px 22px 20px;
+}
+
+.delivery-overview-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.14s ease;
+}
+
+.delivery-overview-item:hover {
+  border-color: var(--primary);
+  background: var(--surface);
+  transform: translateY(-1px);
+}
+
+.delivery-overview-item.is-ready {
+  border-color: rgba(13, 93, 79, 0.28);
+  background: rgba(13, 93, 79, 0.04);
+}
+
+.delivery-overview-item-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.delivery-overview-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.delivery-overview-item-text strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.delivery-overview-item-text span {
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.delivery-channel-card {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  scroll-margin-top: 20px;
+}
+
+.delivery-channel-card.is-ready {
+  border-top: 3px solid var(--primary);
+}
+
+.delivery-channel-card.is-partial {
+  border-top: 3px solid #d97706;
+}
+
+.delivery-channel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 22px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.delivery-channel-head-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.delivery-channel-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.delivery-channel-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.delivery-channel-icon.is-wecom {
+  background: rgba(13, 93, 79, 0.1);
+  border-color: rgba(13, 93, 79, 0.2);
+  color: var(--primary);
+}
+
+.delivery-channel-icon.is-smtp {
+  background: rgba(37, 99, 235, 0.09);
+  border-color: rgba(37, 99, 235, 0.2);
+  color: #2563eb;
+}
+
+.delivery-channel-icon.is-webhook {
+  background: rgba(217, 119, 6, 0.1);
+  border-color: rgba(217, 119, 6, 0.22);
+  color: #b45309;
+}
+
+.delivery-channel-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.delivery-channel-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink-3);
+}
+
+.delivery-channel-tag.is-recommended {
+  background: rgba(13, 93, 79, 0.1);
+  border-color: rgba(13, 93, 79, 0.24);
+  color: var(--primary);
+}
+
+.delivery-channel-head h4 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.delivery-channel-head p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+
+.delivery-channel-body {
+  padding: 20px 22px;
+}
+
+.delivery-save-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 22px;
+}
+
+/* ==================== WECOM QR BINDING PANEL ==================== */
+.wecom-mode-tabs {
+  max-width: 340px;
+  margin-bottom: 16px;
+}
+
+.wecom-qr-shell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 20px 18px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.wecom-qr-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.wecom-qr-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.wecom-qr-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.wecom-qr-sep {
+  width: 18px;
+  height: 1px;
+  background: var(--border-strong, var(--border));
+}
+
+.wecom-qr-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
+  min-width: 248px;
+  min-height: 248px;
+}
+
+.wecom-qr-frame svg {
+  width: 216px;
+  height: 216px;
+  display: block;
+}
+
+.wecom-qr-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.wecom-qr-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wecom-bound-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+
+.wecom-bound-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.wecom-bound-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.wecom-bound-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--ink-3);
+  word-break: break-all;
+}
+
+.wecom-recipient-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.wecom-status-banner {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+}
+
+.wecom-status-banner.is-ok {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+  color: var(--ink);
+}
+
+.wecom-status-banner.is-error {
+  border-color: rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.08);
+  color: var(--ink);
+}
+
+.wecom-activation-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(13, 93, 79, 0.28);
+  background: rgba(13, 93, 79, 0.05);
+}
+
+.wecom-activation-card.is-warn {
+  border-color: rgba(217, 119, 6, 0.35);
+  background: rgba(217, 119, 6, 0.06);
+}
+
+.wecom-activation-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.wecom-activation-desc {
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.55;
+}
+
+.wecom-pulse-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--primary);
+  flex-shrink: 0;
+  box-shadow: 0 0 0 0 rgba(13, 93, 79, 0.45);
+  animation: wecomPulse 1.8s infinite;
+}
+
+@keyframes wecomPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(13, 93, 79, 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgba(13, 93, 79, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(13, 93, 79, 0);
+  }
+}
+
+@media (max-width: 720px) {
+  .delivery-overview-grid {
+    grid-template-columns: 1fr;
+    padding: 14px 16px 16px;
+  }
+
+  .delivery-channel-head {
+    padding: 14px 16px;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .delivery-channel-body {
+    padding: 16px;
+  }
+
+  .delivery-save-bar {
+    padding: 14px 16px;
+  }
+
+  .wecom-mode-tabs {
+    max-width: 100%;
+  }
+
+  .wecom-qr-sep {
+    display: none;
+  }
+
+  .wecom-bound-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
 /* ==================== MCP SERVICE TOKENS & WEB SOURCES ==================== */
 .modal-tabs {
   display: grid;

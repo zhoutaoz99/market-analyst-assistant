@@ -60,9 +60,14 @@ export function ScheduleEditorDrawer({
   const [quarterMonth, setQuarterMonth] = useState(editingSchedule?.quarter_month ?? 3);
   const [yearMonth, setYearMonth] = useState(editingSchedule?.year_month ?? 12);
   const [channels, setChannels] = useState<string[]>(
-    editingSchedule?.channels?.length ? editingSchedule.channels : ["email"],
+    editingSchedule?.channels?.length ? editingSchedule.channels : ["wecom"],
   );
-  const [recipients, setRecipients] = useState((editingSchedule?.recipients ?? []).join(", "));
+  const [recipients, setRecipients] = useState(
+    (editingSchedule?.recipients ?? []).filter((item) => item.includes("@")).join(", "),
+  );
+  const [wecomRecipients, setWecomRecipients] = useState(
+    (editingSchedule?.recipients ?? []).filter((item) => !item.includes("@")).join(", "),
+  );
   const [enabled, setEnabled] = useState(editingSchedule?.enabled ?? true);
   const [saving, setSaving] = useState(false);
 
@@ -102,10 +107,16 @@ export function ScheduleEditorDrawer({
         quarterMonth,
         yearMonth,
         channels,
-        recipients: recipients
-          .split(/[,，;；\n]/)
-          .map((item) => item.trim())
-          .filter(Boolean),
+        recipients: [
+          ...recipients
+            .split(/[,，;；\n]/)
+            .map((item) => item.trim())
+            .filter(Boolean),
+          ...wecomRecipients
+            .split(/[,，;；|\s]+/)
+            .map((item) => item.trim())
+            .filter(Boolean),
+        ],
         promptId: promptId || null,
         systemPrompt: "",
         enabled,
@@ -328,7 +339,15 @@ export function ScheduleEditorDrawer({
 
             <div className="span-2">
               <span className="field-label">投递渠道</span>
-              <div style={{ display: "flex", gap: 18 }}>
+              <div style={{ display: "flex", gap: 18, flexWrap: "wrap" }}>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={channels.includes("wecom")}
+                    onChange={() => setChannels((curr) => toggleItem(curr, "wecom"))}
+                  />
+                  <span>企业微信（私聊）</span>
+                </label>
                 <label className="checkbox-row">
                   <input
                     type="checkbox"
@@ -347,6 +366,21 @@ export function ScheduleEditorDrawer({
                 </label>
               </div>
             </div>
+
+            {channels.includes("wecom") && (
+              <div className="span-2">
+                <label className="field-label" htmlFor="sched-drawer-wecom-rec">
+                  企业微信接收人 UserID（可选，留空则使用默认接收人）
+                </label>
+                <input
+                  id="sched-drawer-wecom-rec"
+                  className="input"
+                  value={wecomRecipients}
+                  onChange={(event) => setWecomRecipients(event.target.value)}
+                  placeholder="留空默认发送至投递配置中绑定的个人；多个用逗号分隔"
+                />
+              </div>
+            )}
 
             {channels.includes("email") && (
               <div className="span-2">

@@ -836,7 +836,7 @@ export function ReportsView() {
                               {linkedSchedules.map((schedule) => {
                                 const channelText =
                                   (schedule.channels ?? [])
-                                    .map((c) => (c === "email" ? "邮件" : "Webhook"))
+                                    .map((c) => (c === "wecom" ? "企业微信" : c === "email" ? "邮件" : "Webhook"))
                                     .join(" + ") || "未选通道";
                                 return (
                                   <div key={schedule.id} className="scheme-schedule-row">
@@ -1090,7 +1090,7 @@ export function ReportsView() {
                     ? schedule.group_ids.map((id) => groupMap.get(id)?.name ?? "已删除分组")
                     : ["全部分组"];
                   const channelLabels = (schedule.channels ?? []).map((c) =>
-                    c === "email" ? "邮件" : "Webhook",
+                    c === "wecom" ? "企业微信" : c === "email" ? "邮件" : "Webhook",
                   );
 
                   const builtinPrompt = schedule.prompt_id ? templateMap.get(schedule.prompt_id) : null;

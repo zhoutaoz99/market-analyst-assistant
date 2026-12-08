@@ -527,8 +527,12 @@ export interface DeliveryConfig {
   mailFrom: string;
   webhookUrl: string;
   webhookBearerToken: string;
+  wecomBotId: string;
+  wecomBotSecret: string;
+  wecomDefaultChatId: string;
   hasSmtpPassword?: boolean;
   hasWebhookBearerToken?: boolean;
+  hasWecomBotSecret?: boolean;
 }
 
 export type ServiceTokenScope =

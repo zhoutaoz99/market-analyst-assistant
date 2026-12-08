@@ -17,8 +17,9 @@ export function SendReportModal({
   onSent?: () => void;
 }) {
   const { toast } = useToast();
-  const [channels, setChannels] = useState<string[]>(["email"]);
-  const [recipients, setRecipients] = useState("");
+  const [channels, setChannels] = useState<string[]>(["wecom"]);
+  const [emailRecipients, setEmailRecipients] = useState("");
+  const [wecomRecipients, setWecomRecipients] = useState("");
   const [sending, setSending] = useState(false);
 
   function toggleChannel(channel: string) {
@@ -33,25 +34,49 @@ export function SendReportModal({
       toast("请至少选择一个投递渠道", "warn");
       return;
     }
-    const parsedRecipients = recipients
+    const parsedEmails = emailRecipients
       .split(/[,，;；\n]/)
       .map((item) => item.trim())
       .filter(Boolean);
-    if (channels.includes("email") && !parsedRecipients.length) {
+    const parsedWeCom = wecomRecipients
+      .split(/[,，;；|\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (channels.includes("email") && !parsedEmails.length) {
       toast("选择邮件渠道时请填写至少一个收件人邮箱", "warn");
       return;
     }
 
+    const combinedRecipients = [
+      ...(channels.includes("email") ? parsedEmails : []),
+      ...(channels.includes("wecom") ? parsedWeCom : []),
+    ];
+
     setSending(true);
     try {
-      await api(`/v1/reports/${report.id}/send`, {
-        method: "POST",
-        body: JSON.stringify({
-          channels,
-          recipients: parsedRecipients,
-        }),
-      });
-      toast("报告投递请求已执行完成");
+      const results = await api<Array<{ channel: string; recipient: string | null; status: string; error?: string }>>(
+        `/v1/reports/${report.id}/send`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            channels,
+            recipients: combinedRecipients,
+          }),
+        },
+      );
+      const deliveredCount = Array.isArray(results)
+        ? results.filter((item) => item.status === "delivered").length
+        : 1;
+      const failedItems = Array.isArray(results)
+        ? results.filter((item) => item.status !== "delivered")
+        : [];
+      if (failedItems.length && !deliveredCount) {
+        toast(`投递失败：${failedItems[0]?.error || "请检查投递通道配置"}`, "error");
+      } else if (failedItems.length) {
+        toast(`部分投递成功（${deliveredCount} 成功 / ${failedItems.length} 失败）`, "warn");
+      } else {
+        toast("报告投递成功");
+      }
       onSent?.();
       onClose();
     } catch (err) {
@@ -98,7 +123,15 @@ export function SendReportModal({
 
         <div>
           <span className="field-label">投递渠道</span>
-          <div style={{ display: "flex", gap: 16 }}>
+          <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={channels.includes("wecom")}
+                onChange={() => toggleChannel("wecom")}
+              />
+              <span>企业微信（私聊）</span>
+            </label>
             <label className="checkbox-row">
               <input
                 type="checkbox"
@@ -118,6 +151,21 @@ export function SendReportModal({
           </div>
         </div>
 
+        {channels.includes("wecom") && (
+          <div>
+            <label className="field-label" htmlFor="send-report-wecom-recipients">
+              企业微信接收人 UserID（可选，留空则使用默认接收人）
+            </label>
+            <input
+              id="send-report-wecom-recipients"
+              className="input"
+              value={wecomRecipients}
+              onChange={(event) => setWecomRecipients(event.target.value)}
+              placeholder="留空默认发送至投递配置中绑定的个人；多个用逗号分隔"
+            />
+          </div>
+        )}
+
         {channels.includes("email") && (
           <div>
             <label className="field-label" htmlFor="send-report-recipients">
@@ -126,15 +174,15 @@ export function SendReportModal({
             <input
               id="send-report-recipients"
               className="input"
-              value={recipients}
-              onChange={(event) => setRecipients(event.target.value)}
+              value={emailRecipients}
+              onChange={(event) => setEmailRecipients(event.target.value)}
               placeholder="analyst@example.com, partner@example.com"
             />
           </div>
         )}
 
         <small className="field-hint" style={{ marginTop: 0 }}>
-          投递通道参数来自「系统配置」中的 SMTP 与 Webhook 设置，发送记录会同步归档至本报告详情中。
+          投递通道参数来自「系统配置」中的企业微信、SMTP 与 Webhook 设置，发送记录会同步归档至本报告详情中。
         </small>
       </form>
     </Modal>

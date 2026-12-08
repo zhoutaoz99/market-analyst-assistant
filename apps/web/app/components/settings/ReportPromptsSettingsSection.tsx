@@ -1311,7 +1311,7 @@ export function ReportPromptsSettingsSection({
 
       <div className="card-foot">
         <small style={{ color: "var(--ink-3)", fontSize: 13 }}>
-          投递通道（SMTP / Webhook）仍在当前页面「报告投递通道」中统一维护。
+          投递通道（企业微信 / SMTP / Webhook）仍在当前页面「报告投递通道」中统一维护。
         </small>
         <div className="settings-foot-actions">
           <button
