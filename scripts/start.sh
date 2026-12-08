@@ -47,6 +47,45 @@ fail() {
   exit 1
 }
 
+# ---------------------------------------------------------------- 超时保护
+# 容器运行时卡死时（典型场景：Podman 虚拟机内存耗尽，OOM kill 掉 rootlessport 与
+# podman 服务进程后，`podman info`/`ps`/`machine ssh` 会永久阻塞），没有任何超时保护的
+# 脚本会表现为「一行输出都没有地卡住」。所有容器运行时调用都带超时，失败时给出下一步。
+# macOS 自带环境没有 coreutils 的 timeout，用 perl alarm 兜底。
+RUNTIME_TIMEOUT="${RUNTIME_TIMEOUT:-30}"
+
+run_with_timeout() {
+  local seconds="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$seconds" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$seconds" "$@"
+  elif command -v perl >/dev/null 2>&1; then
+    perl -e 'alarm shift; exec @ARGV' "$seconds" "$@"
+  else
+    # 没有可用工具时退回无超时执行，至少不改变原有行为。
+    "$@"
+  fi
+}
+
+# timeout(1) 超时返回 124；perl alarm 用 SIGALRM 杀掉进程，退出码为 142。
+timed_out() { (($1 == 124 || $1 == 142)); }
+
+# 把「卡死」翻译成可执行的排查步骤，而不是让用户对着没有输出的终端干等。
+runtime_timeout_hint() {
+  local seconds="$1"
+  local hint=""
+  if [[ "$CONTAINER_RUNTIME" == "podman" ]]; then
+    hint=$'\n  查看虚拟机：podman machine list'
+    hint+=$'\n  重启虚拟机：podman machine stop <name> && podman machine start <name>'
+    hint+=$'\n  内存不足可先加大再重启：podman machine set --memory 10240 <name>'
+  fi
+  fail "容器运行时 ${CONTAINER_RUNTIME} 超过 ${seconds}s 无响应，已中止。
+  常见原因：Podman 虚拟机内存耗尽 / 服务卡死（rootlessport 被 OOM kill 后端口转发也会失效）
+  建议：先用 \`${CONTAINER_RUNTIME} info\` 确认是否能立即返回$hint"
+}
+
 usage() {
   sed -n '2,/^set -Eeuo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
 }
@@ -120,10 +159,17 @@ detect_runtime() {
       fail "指定的容器运行时不可用：$CONTAINER_RUNTIME"
     return
   fi
-  local candidate
+  local candidate rc
   for candidate in docker podman; do
     command -v "$candidate" >/dev/null 2>&1 || continue
-    if "$candidate" info >/dev/null 2>&1; then
+    # 必须先跑通一次 info 才认这个运行时；它同时也是最容易卡死的一步，所以带超时。
+    rc=0
+    run_with_timeout "$RUNTIME_TIMEOUT" "$candidate" info >/dev/null 2>&1 || rc=$?
+    if timed_out "$rc"; then
+      CONTAINER_RUNTIME="$candidate"
+      runtime_timeout_hint "$RUNTIME_TIMEOUT"
+    fi
+    if ((rc == 0)); then
       CONTAINER_RUNTIME="$candidate"
       return
     fi
@@ -132,14 +178,20 @@ detect_runtime() {
 }
 
 container_state() {
-  "$CONTAINER_RUNTIME" inspect -f '{{.State.Running}}' "$POSTGRES_CONTAINER" 2>/dev/null || true
+  local rc=0
+  run_with_timeout "$RUNTIME_TIMEOUT" "$CONTAINER_RUNTIME" \
+    inspect -f '{{.State.Running}}' "$POSTGRES_CONTAINER" 2>/dev/null || rc=$?
+  if timed_out "$rc"; then
+    runtime_timeout_hint "$RUNTIME_TIMEOUT"
+  fi
+  return 0
 }
 
 container_alive() { [[ "$(container_state)" == "true" ]]; }
 
 # 数据库容器：不存在则创建，存在则复用；只绑定回环地址。
 ensure_postgres() {
-  local state
+  local state rc
   state="$(container_state)"
   if [[ "$state" == "true" ]]; then
     log "PostgreSQL 容器已在运行：$POSTGRES_CONTAINER"
@@ -147,7 +199,10 @@ ensure_postgres() {
   fi
   if [[ -n "$state" ]]; then
     log "启动已存在的 PostgreSQL 容器：$POSTGRES_CONTAINER"
-    "$CONTAINER_RUNTIME" start "$POSTGRES_CONTAINER" >/dev/null
+    rc=0
+    run_with_timeout 120 "$CONTAINER_RUNTIME" start "$POSTGRES_CONTAINER" >/dev/null || rc=$?
+    timed_out "$rc" && runtime_timeout_hint 120
+    ((rc == 0)) || fail "启动 PostgreSQL 容器失败（退出码 $rc）"
     return
   fi
 
@@ -156,8 +211,13 @@ ensure_postgres() {
   fi
 
   log "创建 PostgreSQL 容器 ${POSTGRES_CONTAINER}（镜像 ${POSTGRES_IMAGE}，端口 127.0.0.1:${POSTGRES_PORT}）"
-  "$CONTAINER_RUNTIME" volume create "$POSTGRES_VOLUME" >/dev/null
-  "$CONTAINER_RUNTIME" run -d \
+  rc=0
+  run_with_timeout 60 "$CONTAINER_RUNTIME" volume create "$POSTGRES_VOLUME" >/dev/null || rc=$?
+  timed_out "$rc" && runtime_timeout_hint 60
+  ((rc == 0)) || fail "创建数据卷 $POSTGRES_VOLUME 失败（退出码 $rc）"
+
+  rc=0
+  run_with_timeout 300 "$CONTAINER_RUNTIME" run -d \
     --name "$POSTGRES_CONTAINER" \
     --restart unless-stopped \
     -e "POSTGRES_DB=${POSTGRES_DB:-market_intelligence}" \
@@ -165,25 +225,77 @@ ensure_postgres() {
     -e "POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}" \
     -v "$POSTGRES_VOLUME:/var/lib/postgresql/data" \
     -p "127.0.0.1:$POSTGRES_PORT:5432" \
-    "$POSTGRES_IMAGE" >/dev/null
+    "$POSTGRES_IMAGE" >/dev/null || rc=$?
+  timed_out "$rc" && runtime_timeout_hint 300
+  ((rc == 0)) || fail "创建 PostgreSQL 容器失败（退出码 $rc）"
 }
 
 wait_for_postgres() {
-  local deadline=$((SECONDS + 120))
+  local deadline=$((SECONDS + 120)) rc
   while ((SECONDS < deadline)); do
-    if container_alive &&
-      "$CONTAINER_RUNTIME" exec "$POSTGRES_CONTAINER" \
-        pg_isready -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-market_intelligence}" >/dev/null 2>&1; then
-      log "PostgreSQL 已就绪（127.0.0.1:${POSTGRES_PORT}）"
-      return
-    fi
-    if ! container_alive; then
-      "$CONTAINER_RUNTIME" logs --tail 30 "$POSTGRES_CONTAINER" >&2 || true
+    if container_alive; then
+      rc=0
+      run_with_timeout 20 "$CONTAINER_RUNTIME" exec "$POSTGRES_CONTAINER" \
+        pg_isready -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-market_intelligence}" \
+        >/dev/null 2>&1 || rc=$?
+      timed_out "$rc" && runtime_timeout_hint 20
+      if ((rc == 0)); then
+        log "PostgreSQL 已就绪（127.0.0.1:${POSTGRES_PORT}）"
+        return
+      fi
+    else
+      rc=0
+      run_with_timeout 20 "$CONTAINER_RUNTIME" logs --tail 30 "$POSTGRES_CONTAINER" >&2 || rc=$?
+      timed_out "$rc" && runtime_timeout_hint 20
       fail "PostgreSQL 容器启动后立即退出，请检查上述日志"
     fi
     sleep 1
   done
   fail "PostgreSQL 120 秒内未就绪；查看日志：$CONTAINER_RUNTIME logs $POSTGRES_CONTAINER"
+}
+
+# 容器内 pg_isready 通过不等于主机能连上：rootlessport 被 OOM kill 后，
+# 主机端口仍然能完成 TCP 握手，但连接会被立刻重置（ECONNRESET），
+# 表现为 API 启动时在 migrate 阶段崩溃。这里用真实的 Postgres 握手验证一次。
+db_reachable() {
+  (
+    cd "$REPO_ROOT" || exit 1
+    node -e '
+      const { Client } = require("pg");
+      const client = new Client({
+        connectionString: process.env.DATABASE_URL,
+        connectionTimeoutMillis: 4000,
+      });
+      client
+        .connect()
+        .then(() => client.query("select 1"))
+        .then(() => client.end())
+        .then(() => process.exit(0))
+        .catch((error) => {
+          console.error(error.code || error.message);
+          process.exit(1);
+        });
+    ' 2>&1
+  )
+}
+
+verify_db_port() {
+  local deadline=$((SECONDS + 60)) output
+  while ((SECONDS < deadline)); do
+    if output="$(db_reachable)"; then
+      log "主机侧数据库连通性正常（DATABASE_URL 握手成功）"
+      return
+    fi
+    case "$output" in
+      # 端口转发可能还在恢复，短暂重试。
+      *ECONNRESET* | *ECONNREFUSED* | *ETIMEDOUT* | *"Connection terminated"*) sleep 1 ;;
+      *) break ;;
+    esac
+  done
+  fail "主机连不上 DATABASE_URL（${output:-未知错误}）。
+  若容器内 Postgres 正常，则多半是主机端口转发失效：Podman 虚拟机内存不足时 rootlessport 会被 OOM kill，
+  连接能建立但立即被重置。先试：$CONTAINER_RUNTIME restart $POSTGRES_CONTAINER
+  仍失败则重启虚拟机：podman machine stop <name> && podman machine start <name>"
 }
 
 # ---------------------------------------------------------------- 进程/端口
@@ -373,6 +485,8 @@ cmd_up() {
   wait_for_postgres
 
   ensure_dependencies
+  # 依赖装好后再验主机侧连通性：unix socket 就绪不代表端口转发可用。
+  verify_db_port
   # 先构建：--prod 构建失败时保留旧进程继续对外服务。
   build_if_needed
   # 再停本项目旧进程（stop_service 只会动本项目，遇到外来进程立即报错），
@@ -400,7 +514,10 @@ cmd_down() {
     detect_runtime
     if container_alive; then
       log "停止 PostgreSQL 容器：$POSTGRES_CONTAINER"
-      "$CONTAINER_RUNTIME" stop "$POSTGRES_CONTAINER" >/dev/null
+      local rc=0
+      run_with_timeout 120 "$CONTAINER_RUNTIME" stop "$POSTGRES_CONTAINER" >/dev/null || rc=$?
+      timed_out "$rc" && runtime_timeout_hint 120
+      ((rc == 0)) || fail "停止 PostgreSQL 容器失败（退出码 $rc）"
     else
       log "PostgreSQL 容器未在运行"
     fi
