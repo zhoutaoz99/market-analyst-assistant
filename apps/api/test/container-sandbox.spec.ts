@@ -1,6 +1,9 @@
+import { ReportAgentService } from "../src/agent/report-agent.service";
 import {
   buildContainerExecArgs,
   buildContainerRunArgs,
+  buildRuntimeInfoArgs,
+  ContainerSandboxService,
   containerNameFor,
 } from "../src/agent/tools/container-sandbox.service";
 
@@ -88,5 +91,52 @@ describe("ContainerSandboxService builders", () => {
     expect(args).toContain("INTEL_BRIDGE_TOKEN=tok-secret");
     expect(args.at(-1)).toContain("/tmp/.wec-exec-ex_123.pid");
     expect(args.at(-1)).toContain("intel groups | wc -l");
+  });
+
+  it("uses Docker-compatible .OSType and Podman-compatible .Host.OS for runtime probes", () => {
+    expect(buildRuntimeInfoArgs("docker")).toEqual(["info", "--format", "{{.OSType}}"]);
+    expect(buildRuntimeInfoArgs("podman")).toEqual(["info", "--format", "{{.Host.OS}}"]);
+  });
+});
+
+describe("ReportAgentService sandbox preflight", () => {
+  it("fails fast before launching the LLM loop when container sandbox is unavailable", async () => {
+    const runnerRun = jest.fn();
+    const ensureWorkspace = jest.fn();
+    const sandbox = {
+      probeRuntime: jest.fn().mockReturnValue({
+        available: false,
+        image: "wec-agent-sandbox:latest",
+        reason: "未找到沙箱镜像 wec-agent-sandbox:latest",
+      }),
+      destroyConversationContainer: jest.fn(),
+    } as unknown as ContainerSandboxService;
+
+    const service = new ReportAgentService(
+      {} as never,
+      { run: runnerRun } as never,
+      { ensureWorkspace, removeWorkspace: jest.fn() } as never,
+      { create: jest.fn() } as never,
+      sandbox,
+    );
+
+    await expect(
+      service.generateReport({
+        tenantId: "tnt_alpha",
+        reportId: "rpt_1",
+        reportType: "daily",
+        suggestedTitle: "2026年12月08日 通用市场情报日报",
+        systemPrompt: "测试提示词",
+        startIso: "2026-12-08T00:00:00.000+08:00",
+        endIso: "2026-12-08T11:13:00.000+08:00",
+        currentTimeLabel: "2026-12-08 11:13",
+        groupIds: [],
+        groupNames: [],
+        maxDocuments: 25,
+      }),
+    ).rejects.toThrow("容器沙箱不可用：未找到沙箱镜像 wec-agent-sandbox:latest");
+
+    expect(ensureWorkspace).not.toHaveBeenCalled();
+    expect(runnerRun).not.toHaveBeenCalled();
   });
 });

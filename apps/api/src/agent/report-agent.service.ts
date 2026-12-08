@@ -62,6 +62,11 @@ export class ReportAgentService {
   ) {}
 
   async generateReport(input: ReportAgentGenerateInput): Promise<ReportAgentGenerateResult> {
+    const probe = this.containerSandbox.probeRuntime();
+    if (!probe.available || !probe.runtime) {
+      throw new Error(`容器沙箱不可用：${probe.reason ?? "未知原因"}`);
+    }
+
     const runKey = `rptjob_${input.reportId}`;
     const sessionWorkspace = await this.workspace.ensureWorkspace({
       tenantId: input.tenantId,

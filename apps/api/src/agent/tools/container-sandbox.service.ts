@@ -57,6 +57,12 @@ const DEFAULT_MAX_CONTAINERS = 20;
 const IDLE_REAP_INTERVAL_MS = 5 * 60_000;
 const MAX_BUFFER_CHARS = 64_000;
 
+export function buildRuntimeInfoArgs(runtime: ContainerRuntimeName): string[] {
+  return runtime === "docker"
+    ? ["info", "--format", "{{.OSType}}"]
+    : ["info", "--format", "{{.Host.OS}}"];
+}
+
 export function containerNameFor(tenantId: string, conversationId: string): string {
   const digest = createHash("sha256").update(`${tenantId}:${conversationId}`).digest("hex").slice(0, 16);
   return `wec-agent-${digest}`;
@@ -246,12 +252,20 @@ export class ContainerSandboxService implements OnModuleInit, OnModuleDestroy {
 
     let lastReason = "未检测到可用的 docker 或 podman 运行时";
     for (const candidate of candidates) {
-      const infoCheck = spawnSync(candidate, ["info", "--format", "{{.Host.OS}}"], {
-        stdio: "ignore",
+      const infoCheck = spawnSync(candidate, buildRuntimeInfoArgs(candidate), {
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
         timeout: 4000,
       });
       if (infoCheck.status !== 0) {
-        lastReason = `${candidate} 守护进程或虚拟机未就绪`;
+        const isMissingBinary =
+          (infoCheck.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+        if (!isMissingBinary) {
+          const detail = (infoCheck.stderr || infoCheck.stdout || "").trim().split(/\r?\n/)[0];
+          lastReason = detail
+            ? `${candidate} 守护进程或虚拟机未就绪（${detail}）`
+            : `${candidate} 守护进程或虚拟机未就绪`;
+        }
         continue;
       }
       const imageCheck = spawnSync(candidate, ["image", "inspect", config.image], {
