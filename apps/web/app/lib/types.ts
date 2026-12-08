@@ -530,6 +530,7 @@ export interface DeliveryConfig {
   wecomBotId: string;
   wecomBotSecret: string;
   wecomDefaultChatId: string;
+  wecomSendMode?: "file" | "markdown";
   hasSmtpPassword?: boolean;
   hasWebhookBearerToken?: boolean;
   hasWecomBotSecret?: boolean;

@@ -67,6 +67,7 @@ const DEFAULT_DELIVERY: DeliveryConfig = {
   wecomBotId: "",
   wecomBotSecret: "",
   wecomDefaultChatId: "",
+  wecomSendMode: "file",
 };
 
 const DEFAULT_OIDC: OidcConfig = {
@@ -366,7 +367,8 @@ export function SettingsView() {
           delivery.webhookBearerToken !== saved.delivery.webhookBearerToken ||
           delivery.wecomBotId !== saved.delivery.wecomBotId ||
           delivery.wecomBotSecret !== saved.delivery.wecomBotSecret ||
-          delivery.wecomDefaultChatId !== saved.delivery.wecomDefaultChatId),
+          delivery.wecomDefaultChatId !== saved.delivery.wecomDefaultChatId ||
+          (delivery.wecomSendMode ?? "file") !== (saved.delivery.wecomSendMode ?? "file")),
       tokens: false,
       oidc:
         isPlatformAdmin &&

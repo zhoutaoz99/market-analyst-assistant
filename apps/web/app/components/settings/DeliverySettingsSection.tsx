@@ -346,7 +346,10 @@ export function DeliverySettingsSection({
         "/v1/tenants/current/settings/delivery/wecom/test",
         {
           method: "POST",
-          body: JSON.stringify({ chatId: value.wecomDefaultChatId.trim() || undefined }),
+          body: JSON.stringify({
+            chatId: value.wecomDefaultChatId.trim() || undefined,
+            sendMode: value.wecomSendMode ?? "file",
+          }),
         },
       );
       setWecomFeedback({ ok: true, message: res.message });
@@ -785,6 +788,35 @@ export function DeliverySettingsSection({
 
           {(wecomBound || wecomMode === "manual") && (
             <div className="form-grid-2" style={{ marginTop: shouldShowQrArea ? 14 : 0 }}>
+              <div className="span-2">
+                <span className="field-label">研报推送形式</span>
+                <div className="modal-tabs wecom-mode-tabs" style={{ maxWidth: 440, marginBottom: 6 }} role="radiogroup" aria-label="研报推送形式">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={(value.wecomSendMode ?? "file") === "file"}
+                    className={`modal-tab ${(value.wecomSendMode ?? "file") === "file" ? "active" : ""}`}
+                    onClick={() => onChange({ ...value, wecomSendMode: "file" })}
+                  >
+                    Markdown 导读 + 文档附件（.md · 推荐）
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={value.wecomSendMode === "markdown"}
+                    className={`modal-tab ${value.wecomSendMode === "markdown" ? "active" : ""}`}
+                    onClick={() => onChange({ ...value, wecomSendMode: "markdown" })}
+                  >
+                    对话内直接展开
+                  </button>
+                </div>
+                <span className="field-hint">
+                  {(value.wecomSendMode ?? "file") === "file"
+                    ? "默认先发送精炼的「标题 + 核心导读」，紧接着附上完整 .md 文档，既能一眼扫清重点又不刷屏。"
+                    : "直接在对话窗口中以 Markdown 文本展开显示（适合简短摘要；超过 19,000 字节会自动分段推送）。"}
+                </span>
+              </div>
+
               <div className="span-2">
                 <label className="field-label" htmlFor="cfg-wecom-chat-id">
                   默认私聊接收人（激活后自动填入，也可手动编辑或追加多个 UserID）
