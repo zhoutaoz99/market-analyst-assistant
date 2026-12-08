@@ -30,7 +30,7 @@ const CONNECTOR_PLACEHOLDER_TOKEN = "mcp_请替换为刚创建的服务令牌";
 const CONNECTOR_PLACEHOLDER_VALUE = "__placeholder__";
 
 function formatExpiryDate(value: string | null): string {
-  if (!value) return "永不过期";
+  if (!value) return "不限时";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
   const y = date.getFullYear();
@@ -84,9 +84,12 @@ const SCOPE_PRESETS: Array<{ label: string; scopes: ServiceTokenScope[] }> = [
   },
 ];
 
+const DEFAULT_EXPIRY_DAYS = 0;
+
 const EXPIRY_OPTIONS = [
+  { value: 0, label: "不限时（默认）" },
   { value: 30, label: "30 天" },
-  { value: 90, label: "90 天（推荐）" },
+  { value: 90, label: "90 天" },
   { value: 180, label: "180 天" },
   { value: 365, label: "365 天" },
 ];
@@ -120,7 +123,7 @@ export function ServiceTokensSettingsSection({
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<ServiceTokenScope[]>([...SCOPE_PRESETS[0].scopes]);
-  const [expiresInDays, setExpiresInDays] = useState(90);
+  const [expiresInDays, setExpiresInDays] = useState(DEFAULT_EXPIRY_DAYS);
 
   // Secret reveal modal
   const [revealedToken, setRevealedToken] = useState<RevealedTokenState | null>(null);
@@ -225,13 +228,13 @@ export function ServiceTokensSettingsSection({
         body: JSON.stringify({
           name: trimmed,
           scopes,
-          expiresInDays,
+          expiresInDays: expiresInDays === 0 ? null : expiresInDays,
         }),
       });
       setCreateOpen(false);
       setName("");
       setScopes([...SCOPE_PRESETS[0].scopes]);
-      setExpiresInDays(90);
+      setExpiresInDays(DEFAULT_EXPIRY_DAYS);
       setRevealedToken(created);
       setSelectedConnectorTokenId(created.id);
       toast("服务令牌已创建，可直接复制使用");
@@ -244,9 +247,10 @@ export function ServiceTokensSettingsSection({
   }
 
   async function handleRotate(item: ServiceTokenItem) {
+    const expiryHint = item.expires_at ? "沿用原有效期时长" : "不限时";
     const ok = await confirm({
       title: `轮换服务令牌「${item.name}」`,
-      description: `将生成一把具备相同权限（90 天有效期）的新令牌，并立即移除旧令牌 ${item.token_prefix}…。请确认可立即同步更新 Octop 连接配置。`,
+      description: `将生成一把具备相同权限（${expiryHint}）的新令牌，并立即移除旧令牌 ${item.token_prefix}…。请确认可立即同步更新 Octop 连接配置。`,
       confirmLabel: "确认轮换",
     });
     if (!ok) return;
@@ -732,7 +736,11 @@ export function ServiceTokensSettingsSection({
                   </option>
                 ))}
               </select>
-              <small className="field-hint">过期后不可续期，到期前可通过「轮换」平滑切换。</small>
+              <small className="field-hint">
+                {expiresInDays === 0
+                  ? "默认不限时，持续有效直至手动轮换或删除；建议定期轮换以降低泄露风险。"
+                  : "过期后不可续期，到期前可通过「轮换」平滑切换。"}
+              </small>
             </div>
           </form>
         </Modal>
@@ -807,8 +815,10 @@ export function ServiceTokensSettingsSection({
                 </button>
               </div>
               <small className="field-hint">
-                前缀：<code>{revealedToken.token_prefix}</code> · 有效期至{" "}
-                {formatExpiryDate(revealedToken.expires_at)}
+                前缀：<code>{revealedToken.token_prefix}</code> ·{" "}
+                {revealedToken.expires_at
+                  ? `有效期至 ${formatExpiryDate(revealedToken.expires_at)}`
+                  : "有效期：不限时"}
               </small>
             </div>
           </div>
