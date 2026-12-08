@@ -22,7 +22,8 @@ import {
 } from "./service-tokens.types";
 
 export const MAX_ACTIVE_TOKENS_PER_TENANT = 20;
-export const DEFAULT_TOKEN_EXPIRY_DAYS = 90;
+export const DEFAULT_TOKEN_EXPIRY_DAYS: number | null = null;
+export const FALLBACK_ROTATE_EXPIRY_DAYS = 90;
 export const MIN_TOKEN_EXPIRY_DAYS = 1;
 export const MAX_TOKEN_EXPIRY_DAYS = 365;
 const TOKEN_FORMAT_RE = /^mcp_[A-Za-z0-9_-]{36,60}$/;
@@ -131,7 +132,8 @@ export class ServiceTokensService {
     const name = this.validateName(dto.name);
     const scopes = this.validateScopes(dto.scopes);
     const expiresInDays = this.validateExpiryDays(dto.expiresInDays);
-    const expiresAt = new Date(Date.now() + expiresInDays * 86_400_000);
+    const expiresAt =
+      expiresInDays === null ? null : new Date(Date.now() + expiresInDays * 86_400_000);
     const material = generateServiceTokenMaterial();
     const id = createId("stk");
 
@@ -258,7 +260,6 @@ export class ServiceTokensService {
   ): Promise<CreateServiceTokenResponse> {
     const material = generateServiceTokenMaterial();
     const newId = createId("stk");
-    const expiresAt = new Date(Date.now() + DEFAULT_TOKEN_EXPIRY_DAYS * 86_400_000);
 
     const { created, prev } = await this.db.transaction(async (client) => {
       const existing = await client.query<ServiceTokenRow>(
@@ -283,6 +284,7 @@ export class ServiceTokensService {
         });
       }
       const scopes = normalizeStoredScopes(oldRow.scopes);
+      const expiresAt = this.resolveRotatedExpiry(oldRow);
       await client.query(
         `DELETE FROM service_tokens
          WHERE id = $1 AND tenant_id = $2`,
@@ -548,15 +550,57 @@ export class ServiceTokensService {
     return Array.from(new Set(input as ServiceTokenScope[]));
   }
 
-  private validateExpiryDays(input: unknown): number {
-    if (input === undefined || input === null || input === "") {
+  private resolveRotatedExpiry(
+    oldRow: Pick<ServiceTokenRow, "expires_at" | "created_at">,
+  ): Date | null {
+    const prevExpiresIso = toIso(oldRow.expires_at);
+    if (!prevExpiresIso) {
+      return null;
+    }
+    const prevExpiresMs = Date.parse(prevExpiresIso);
+    const prevCreatedIso = toIso(oldRow.created_at);
+    const prevCreatedMs = prevCreatedIso ? Date.parse(prevCreatedIso) : Number.NaN;
+    const durationDays =
+      Number.isFinite(prevExpiresMs) &&
+      Number.isFinite(prevCreatedMs) &&
+      prevExpiresMs > prevCreatedMs
+        ? Math.min(
+            MAX_TOKEN_EXPIRY_DAYS,
+            Math.max(
+              MIN_TOKEN_EXPIRY_DAYS,
+              Math.round((prevExpiresMs - prevCreatedMs) / 86_400_000),
+            ),
+          )
+        : FALLBACK_ROTATE_EXPIRY_DAYS;
+    return new Date(Date.now() + durationDays * 86_400_000);
+  }
+
+  private validateExpiryDays(input: unknown): number | null {
+    if (input === undefined || input === null) {
       return DEFAULT_TOKEN_EXPIRY_DAYS;
     }
-    const parsed = typeof input === "number" ? input : Number(input);
+    let normalized: unknown = input;
+    if (typeof normalized === "string") {
+      const trimmed = normalized.trim();
+      if (!trimmed) {
+        return DEFAULT_TOKEN_EXPIRY_DAYS;
+      }
+      normalized = trimmed;
+    }
+    if (typeof normalized !== "number" && typeof normalized !== "string") {
+      throw new BadRequestException({
+        code: "INVALID_EXPIRY",
+        message: `令牌有效期须为不限时（留空或 0），或 ${MIN_TOKEN_EXPIRY_DAYS} 至 ${MAX_TOKEN_EXPIRY_DAYS} 之间的整数天`,
+      });
+    }
+    const parsed = typeof normalized === "number" ? normalized : Number(normalized);
+    if (parsed === 0) {
+      return null;
+    }
     if (!Number.isInteger(parsed) || parsed < MIN_TOKEN_EXPIRY_DAYS || parsed > MAX_TOKEN_EXPIRY_DAYS) {
       throw new BadRequestException({
         code: "INVALID_EXPIRY",
-        message: `令牌有效期须为 ${MIN_TOKEN_EXPIRY_DAYS} 至 ${MAX_TOKEN_EXPIRY_DAYS} 之间的整数天`,
+        message: `令牌有效期须为不限时（留空或 0），或 ${MIN_TOKEN_EXPIRY_DAYS} 至 ${MAX_TOKEN_EXPIRY_DAYS} 之间的整数天`,
       });
     }
     return parsed;

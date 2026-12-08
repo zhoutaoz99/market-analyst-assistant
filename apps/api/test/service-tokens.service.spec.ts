@@ -88,8 +88,132 @@ describe("ServiceTokensService", () => {
       .rejects.toBeInstanceOf(BadRequestException);
     await expect(service.create(TENANT_A, { name: "bad", scopes: ["sources:read"], expiresInDays: 400 }))
       .rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.create(TENANT_A, { name: "bad", scopes: ["sources:read"], expiresInDays: -1 }))
+      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.create(TENANT_A, { name: "bad", scopes: ["sources:read"], expiresInDays: 1.5 }))
+      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.create(TENANT_A, { name: "bad", scopes: ["sources:read"], expiresInDays: false }))
+      .rejects.toBeInstanceOf(BadRequestException);
     await expect(service.create(TENANT_A, { name: "overflow", scopes: ["sources:read"], expiresInDays: 90 }))
       .rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it("defaults to unlimited expiry (expires_at = null) when omitted, null, empty, or 0", async () => {
+    const insertedExpires: unknown[] = [];
+    const clientQuery = jest.fn(async (sql: string, params?: unknown[]) => {
+      if (sql.includes("SELECT count(*)::int")) return { rowCount: 1, rows: [{ count: 0 }] };
+      if (sql.includes("INSERT INTO service_tokens")) {
+        insertedExpires.push(params?.[7]);
+        return {
+          rowCount: 1,
+          rows: [{
+            id: params?.[0],
+            tenant_id: params?.[1],
+            name: params?.[2],
+            token_prefix: params?.[3],
+            scopes: ["sources:read"],
+            expires_at: params?.[7],
+            last_used_at: null,
+            revoked_at: null,
+            created_by_user_id: params?.[8],
+            created_at: new Date("2026-12-02T10:00:00Z"),
+          }],
+        };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+    const db = {
+      transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
+        cb({ query: clientQuery })),
+    } as unknown as PostgresService;
+    const service = new ServiceTokensService(db, makeAudit());
+
+    for (const expiresInDays of [undefined, null, "", 0, "0"]) {
+      const created = await service.create(
+        TENANT_A,
+        { name: "unlimited-collector", scopes: ["sources:read"], expiresInDays },
+        "usr_1",
+      );
+      expect(created.expires_at).toBeNull();
+    }
+    expect(insertedExpires).toEqual([null, null, null, null, null]);
+  });
+
+  it("preserves unlimited expiry on rotate and retains finite duration for expiring tokens", async () => {
+    const rotatedExpires: Array<Date | null> = [];
+    const makeDb = (oldRow: Record<string, unknown>) =>
+      ({
+        transaction: jest.fn(async (cb: (client: { query: jest.Mock }) => Promise<unknown>) =>
+          cb({
+            query: jest.fn(async (sql: string, params?: unknown[]) => {
+              if (sql.includes("FROM service_tokens") && sql.includes("FOR UPDATE")) {
+                return { rowCount: 1, rows: [oldRow] };
+              }
+              if (sql.includes("DELETE FROM service_tokens")) {
+                return { rowCount: 1, rows: [] };
+              }
+              if (sql.includes("INSERT INTO service_tokens")) {
+                rotatedExpires.push((params?.[7] ?? null) as Date | null);
+                return {
+                  rowCount: 1,
+                  rows: [{
+                    id: params?.[0],
+                    tenant_id: params?.[1],
+                    name: params?.[2],
+                    token_prefix: params?.[3],
+                    scopes: ["sources:read"],
+                    expires_at: params?.[7] ?? null,
+                    last_used_at: null,
+                    revoked_at: null,
+                    created_by_user_id: params?.[8],
+                    created_at: new Date(),
+                  }],
+                };
+              }
+              return { rowCount: 1, rows: [] };
+            }),
+          })),
+      }) as unknown as PostgresService;
+
+    const unlimitedService = new ServiceTokensService(
+      makeDb({
+        id: "stk_unlim",
+        tenant_id: TENANT_A,
+        name: "collector-unlim",
+        token_prefix: "mcp_unlim123",
+        scopes: ["sources:read"],
+        expires_at: null,
+        last_used_at: null,
+        revoked_at: null,
+        created_by_user_id: "usr_1",
+        created_at: new Date("2026-12-01T00:00:00Z"),
+      }),
+      makeAudit(),
+    );
+    const rotatedUnlimited = await unlimitedService.rotate(TENANT_A, "stk_unlim", "usr_1");
+    expect(rotatedUnlimited.expires_at).toBeNull();
+    expect(rotatedExpires[0]).toBeNull();
+
+    const finiteService = new ServiceTokensService(
+      makeDb({
+        id: "stk_30d",
+        tenant_id: TENANT_A,
+        name: "collector-30d",
+        token_prefix: "mcp_30d12345",
+        scopes: ["sources:read"],
+        expires_at: new Date("2026-12-31T00:00:00Z"),
+        last_used_at: null,
+        revoked_at: null,
+        created_by_user_id: "usr_1",
+        created_at: new Date("2026-12-01T00:00:00Z"),
+      }),
+      makeAudit(),
+    );
+    const before = Date.now();
+    const rotatedFinite = await finiteService.rotate(TENANT_A, "stk_30d", "usr_1");
+    expect(rotatedFinite.expires_at).not.toBeNull();
+    const rotatedDays = Math.round((Date.parse(rotatedFinite.expires_at!) - before) / 86_400_000);
+    expect(rotatedDays).toBe(30);
   });
 
   it("authenticates valid token, updates last_used_at with 5m throttle, and rejects revoked/expired/disabled", async () => {
@@ -102,7 +226,7 @@ describe("ServiceTokensService", () => {
             id: "stk_1",
             tenant_id: TENANT_A,
             scopes: ["sources:read", "sync:claim"],
-            expires_at: new Date(Date.now() + 86_400_000),
+            expires_at: null,
             revoked_at: null,
             tenant_disabled: false,
           }],
