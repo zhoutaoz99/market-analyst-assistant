@@ -1,897 +1,1033 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, relativeTime } from "../../lib/api";
-import { copyTextToClipboard } from "../../lib/markdown";
 import type {
-  CreateServiceTokenResult,
-  RevealServiceTokenResult,
-  ServiceTokenItem,
-  ServiceTokenScope,
+  AdminCreateServiceTokenResult,
+  AdminRevealServiceTokenResult,
+  AdminServiceTokenItem,
+  AdminServiceTokensListResponse,
+  AdminServiceTokenTargetsResponse,
   ServiceTokenUsageResult,
 } from "../../lib/types";
 import { useConfirm } from "../ui/ConfirmDialog";
-import { AlertIcon, CopyIcon, HistoryIcon, KeyIcon, PlusIcon, SyncIcon, TrashIcon } from "../ui/Icons";
-import { Modal } from "../ui/Modal";
+import {
+  BuildingIcon,
+  CopyIcon,
+  HistoryIcon,
+  KeyIcon,
+  PlusIcon,
+  SearchIcon,
+  ShieldIcon,
+  SyncIcon,
+  TrashIcon,
+  UsersIcon,
+} from "../ui/Icons";
 import { useToast } from "../ui/ToastProvider";
+import {
+  buildOctopConnectorJson,
+  copyRevealedTokenSecret,
+  formatTokenExpiryDate,
+  resolveMcpEndpointHint,
+  RevealedTokenState,
+  SCOPE_LABEL_MAP,
+  ServiceTokenRevealModal,
+  ServiceTokenUsageModal,
+  ServiceTokenWorkspacePanel,
+  TENANT_ROLE_LABELS,
+  WorkspaceTokenTarget,
+} from "./ServiceTokenWorkspacePanel";
 
-interface RevealedTokenState {
-  id: string;
-  name: string;
-  token: string;
-  token_prefix: string;
-  expires_at: string | null;
-  rotated_from_id?: string;
-  fromReveal?: boolean;
-  revealIntent?: "token" | "connector_json";
+type AdminTokenViewMode = "current" | "delegate" | "overview";
+type AdminTargetKind = "user" | "team";
+const PERSONAL_WORKSPACE_KEY = "__personal__";
+
+function formatOwnerLabel(item: {
+  owner_display_name: string | null;
+  owner_username: string | null;
+  owner_employee_no: string | null;
+}): string {
+  const parts: string[] = [];
+  if (item.owner_display_name) parts.push(item.owner_display_name);
+  else if (item.owner_username) parts.push(`@${item.owner_username}`);
+  if (item.owner_employee_no) parts.push(item.owner_employee_no);
+  return parts.join(" · ");
 }
-
-const CONNECTOR_PLACEHOLDER_TOKEN = "mcp_请替换为刚创建的服务令牌";
-const CONNECTOR_PLACEHOLDER_VALUE = "__placeholder__";
-
-function formatExpiryDate(value: string | null): string {
-  if (!value) return "不限时";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-function buildOctopConnectorJson(endpoint: string, bearerToken: string) {
-  return JSON.stringify(
-    {
-      "market-analyst": {
-        transport: "streamable_http",
-        url: endpoint,
-        headers: {
-          Authorization: `Bearer ${bearerToken}`,
-        },
-        display_name: "市场情报数据源",
-        enabled: true,
-      },
-    },
-    null,
-    2,
-  );
-}
-
-const SCOPE_META: Array<{
-  code: ServiceTokenScope;
-  label: string;
-  desc: string;
-}> = [
-  { code: "sources:read", label: "读取来源与查重", desc: "list_sources、get_source、check_known_urls" },
-  { code: "sources:profile", label: "写回站点画像", desc: "update_source_profile（首次探查/改版写回）" },
-  { code: "sync:claim", label: "同步状态与错误回报", desc: "start_source_sync、complete_source_sync、report_source_error" },
-  { code: "documents:write", label: "文章批量入库", desc: "ingest_articles（写入本空间私有文档库）" },
-  { code: "documents:read", label: "检索与读正文", desc: "search_documents、get_document（可选只读）" },
-];
-
-const SCOPE_PRESETS: Array<{ label: string; scopes: ServiceTokenScope[] }> = [
-  {
-    label: "数字员工采集（推荐）",
-    scopes: ["sources:read", "sources:profile", "sync:claim", "documents:write"],
-  },
-  {
-    label: "只读巡检",
-    scopes: ["sources:read", "documents:read"],
-  },
-  {
-    label: "人工补录",
-    scopes: ["documents:write"],
-  },
-];
-
-const DEFAULT_EXPIRY_DAYS = 0;
-
-const EXPIRY_OPTIONS = [
-  { value: 0, label: "不限时（默认）" },
-  { value: 30, label: "30 天" },
-  { value: 90, label: "90 天" },
-  { value: 180, label: "180 天" },
-  { value: 365, label: "365 天" },
-];
-
-const SCOPE_LABEL_MAP = new Map<ServiceTokenScope, string>(
-  SCOPE_META.map((item) => [item.code, item.label]),
-);
-
-const AUTO_APPROVE_TOOLS =
-  "list_sources, get_source, update_source_profile, check_known_urls, ingest_articles, start_source_sync, complete_source_sync, report_source_error";
 
 export function ServiceTokensSettingsSection({
   workspaceLabel,
+  currentTenantId,
+  currentTenantType,
+  isPlatformAdmin,
+  canManageCurrentTenantTokens,
   siteOrigin,
+  initialTargetUserId,
+  initialTargetTenantId,
   onCopy,
   onActiveCountChange,
+  onAdminTotalActiveChange,
 }: {
   workspaceLabel: string;
+  currentTenantId?: string | null;
+  currentTenantType?: "personal" | "team";
+  isPlatformAdmin: boolean;
+  canManageCurrentTenantTokens: boolean;
   siteOrigin: string;
+  initialTargetUserId?: string;
+  initialTargetTenantId?: string;
   onCopy: (text: string, label: string) => void;
   onActiveCountChange?: (activeCount: number) => void;
+  onAdminTotalActiveChange?: (totalActive: number) => void;
 }) {
   const { toast } = useToast();
   const { confirm } = useConfirm();
 
-  const [tokens, setTokens] = useState<ServiceTokenItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState("");
+  const [adminView, setAdminView] = useState<AdminTokenViewMode>(() => {
+    if (!isPlatformAdmin) return "current";
+    if (initialTargetUserId || initialTargetTenantId || !canManageCurrentTenantTokens) {
+      return "delegate";
+    }
+    return "current";
+  });
 
-  // Create modal
-  const [createOpen, setCreateOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [scopes, setScopes] = useState<ServiceTokenScope[]>([...SCOPE_PRESETS[0].scopes]);
-  const [expiresInDays, setExpiresInDays] = useState(DEFAULT_EXPIRY_DAYS);
+  // Admin targets state
+  const [targets, setTargets] = useState<AdminServiceTokenTargetsResponse | null>(null);
+  const [targetsLoading, setTargetsLoading] = useState(false);
+  const [targetKind, setTargetKind] = useState<AdminTargetKind>("user");
+  const [targetSearch, setTargetSearch] = useState("");
+  const [selectedUserId, setSelectedUserId] = useState(initialTargetUserId ?? "");
+  const [selectedUserWorkspaceId, setSelectedUserWorkspaceId] = useState<string>(PERSONAL_WORKSPACE_KEY);
+  const [selectedTeamTenantId, setSelectedTeamTenantId] = useState(initialTargetTenantId ?? "");
 
-  // Secret reveal modal
-  const [revealedToken, setRevealedToken] = useState<RevealedTokenState | null>(null);
+  // Overview state
+  const [overviewTokens, setOverviewTokens] = useState<AdminServiceTokenItem[]>([]);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewSearch, setOverviewSearch] = useState("");
+  const [overviewTypeFilter, setOverviewTypeFilter] = useState<"all" | "personal" | "team">("all");
+  const [overviewStatusFilter, setOverviewStatusFilter] = useState<"all" | "active" | "expired">("all");
+  const [overviewBusy, setOverviewBusy] = useState("");
+  const [overviewRevealed, setOverviewRevealed] = useState<RevealedTokenState | null>(null);
+  const [overviewUsageTarget, setOverviewUsageTarget] = useState<AdminServiceTokenItem | null>(null);
+  const [overviewUsageData, setOverviewUsageData] = useState<ServiceTokenUsageResult | null>(null);
+  const [overviewUsageLoading, setOverviewUsageLoading] = useState(false);
 
-  // Connector JSON target token
-  const [selectedConnectorTokenId, setSelectedConnectorTokenId] = useState<string>("");
+  const mcpEndpointHint = useMemo(() => resolveMcpEndpointHint(siteOrigin), [siteOrigin]);
 
-  // Usage modal
-  const [usageTarget, setUsageTarget] = useState<ServiceTokenItem | null>(null);
-  const [usageData, setUsageData] = useState<ServiceTokenUsageResult | null>(null);
-  const [usageLoading, setUsageLoading] = useState(false);
-
-  const load = useCallback(async () => {
-    setLoading(true);
+  const loadTargets = useCallback(async () => {
+    if (!isPlatformAdmin) return;
+    setTargetsLoading(true);
     try {
-      const res = await api<{ items: ServiceTokenItem[] }>("/v1/service-tokens");
-      const items = res.items ?? [];
-      setTokens(items);
-      onActiveCountChange?.(items.filter((item) => item.status === "active").length);
+      const data = await api<AdminServiceTokenTargetsResponse>("/v1/admin/service-tokens/targets");
+      setTargets(data);
+      onAdminTotalActiveChange?.(data.stats.total_active_tokens);
     } catch (error) {
       toast((error as Error).message, "error");
     } finally {
-      setLoading(false);
+      setTargetsLoading(false);
     }
-  }, [onActiveCountChange, toast]);
+  }, [isPlatformAdmin, onAdminTotalActiveChange, toast]);
+
+  const loadOverview = useCallback(async () => {
+    if (!isPlatformAdmin) return;
+    setOverviewLoading(true);
+    try {
+      const data = await api<AdminServiceTokensListResponse>("/v1/admin/service-tokens");
+      setOverviewTokens(data.items ?? []);
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setOverviewLoading(false);
+    }
+  }, [isPlatformAdmin, toast]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  const activeCount = useMemo(
-    () => tokens.filter((item) => item.status === "active").length,
-    [tokens],
-  );
-
-  const copyableTokens = useMemo(
-    () => tokens.filter((item) => item.status === "active" && item.can_copy !== false),
-    [tokens],
-  );
-
-  const effectiveConnectorTokenId = useMemo(() => {
-    if (selectedConnectorTokenId === CONNECTOR_PLACEHOLDER_VALUE) {
-      return CONNECTOR_PLACEHOLDER_VALUE;
+    if (isPlatformAdmin) {
+      void loadTargets();
     }
-    if (
-      selectedConnectorTokenId &&
-      copyableTokens.some((item) => item.id === selectedConnectorTokenId)
-    ) {
-      return selectedConnectorTokenId;
+  }, [isPlatformAdmin, loadTargets]);
+
+  useEffect(() => {
+    if (isPlatformAdmin && adminView === "overview") {
+      void loadOverview();
     }
-    return copyableTokens[0]?.id ?? CONNECTOR_PLACEHOLDER_VALUE;
-  }, [copyableTokens, selectedConnectorTokenId]);
+  }, [adminView, isPlatformAdmin, loadOverview]);
 
-  const selectedConnectorToken = useMemo(
-    () =>
-      effectiveConnectorTokenId === CONNECTOR_PLACEHOLDER_VALUE
-        ? null
-        : (copyableTokens.find((item) => item.id === effectiveConnectorTokenId) ?? null),
-    [copyableTokens, effectiveConnectorTokenId],
-  );
-
-  const mcpEndpointHint = useMemo(() => {
-    if (!siteOrigin || siteOrigin.includes("localhost:3030") || siteOrigin.includes("127.0.0.1:3030")) {
-      return "http://127.0.0.1:3031/v1/mcp";
+  // Apply deep-link params when provided
+  useEffect(() => {
+    if (!isPlatformAdmin) return;
+    if (initialTargetUserId) {
+      setAdminView("delegate");
+      setTargetKind("user");
+      setSelectedUserId(initialTargetUserId);
+      setSelectedUserWorkspaceId(PERSONAL_WORKSPACE_KEY);
+    } else if (initialTargetTenantId && targets) {
+      setAdminView("delegate");
+      const matchedTeam = targets.team_tenants.find((t) => t.id === initialTargetTenantId);
+      if (matchedTeam) {
+        setTargetKind("team");
+        setSelectedTeamTenantId(matchedTeam.id);
+      } else {
+        const matchedOwner = targets.users.find((u) => u.personal_tenant?.id === initialTargetTenantId);
+        if (matchedOwner) {
+          setTargetKind("user");
+          setSelectedUserId(matchedOwner.id);
+          setSelectedUserWorkspaceId(PERSONAL_WORKSPACE_KEY);
+        }
+      }
     }
-    return `${siteOrigin.replace(/\/$/, "")}/backend/v1/mcp`;
-  }, [siteOrigin]);
+  }, [initialTargetTenantId, initialTargetUserId, isPlatformAdmin, targets]);
 
-  const octopConnectorTemplateJson = useMemo(
-    () => buildOctopConnectorJson(mcpEndpointHint, CONNECTOR_PLACEHOLDER_TOKEN),
-    [mcpEndpointHint],
-  );
+  // Ensure a valid default selection when targets load
+  useEffect(() => {
+    if (!targets) return;
+    if (targetKind === "user") {
+      if (!selectedUserId || !targets.users.some((u) => u.id === selectedUserId)) {
+        const preferred =
+          targets.users.find((u) => !u.disabled && u.role !== "admin") ??
+          targets.users.find((u) => !u.disabled) ??
+          targets.users[0];
+        if (preferred) {
+          setSelectedUserId(preferred.id);
+          setSelectedUserWorkspaceId(PERSONAL_WORKSPACE_KEY);
+        }
+      }
+    } else if (!selectedTeamTenantId || !targets.team_tenants.some((t) => t.id === selectedTeamTenantId)) {
+      const preferredTeam = targets.team_tenants.find((t) => !t.disabled) ?? targets.team_tenants[0];
+      if (preferredTeam) {
+        setSelectedTeamTenantId(preferredTeam.id);
+      }
+    }
+  }, [selectedTeamTenantId, selectedUserId, targetKind, targets]);
 
-  const octopConnectorPreviewJson = useMemo(() => {
-    const bearerToken = selectedConnectorToken
-      ? `${selectedConnectorToken.token_prefix}…（复制时自动填入完整令牌）`
-      : CONNECTOR_PLACEHOLDER_TOKEN;
-    return buildOctopConnectorJson(mcpEndpointHint, bearerToken);
-  }, [mcpEndpointHint, selectedConnectorToken]);
+  // Keep adminView valid if permissions change
+  useEffect(() => {
+    if (!isPlatformAdmin && adminView !== "current") {
+      setAdminView("current");
+    } else if (isPlatformAdmin && !canManageCurrentTenantTokens && adminView === "current") {
+      setAdminView("delegate");
+    }
+  }, [adminView, canManageCurrentTenantTokens, isPlatformAdmin]);
 
-  function toggleScope(code: ServiceTokenScope) {
-    setScopes((curr) =>
-      curr.includes(code) ? curr.filter((item) => item !== code) : [...curr, code],
+  const filteredUsers = useMemo(() => {
+    const list = targets?.users ?? [];
+    const q = targetSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((u) =>
+      [
+        u.display_name,
+        u.username,
+        u.employee_no ?? "",
+        u.department ?? "",
+        u.email ?? "",
+        u.personal_tenant?.name ?? "",
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q),
     );
+  }, [targetSearch, targets?.users]);
+
+  const filteredTeams = useMemo(() => {
+    const list = targets?.team_tenants ?? [];
+    const q = targetSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((t) =>
+      [
+        t.name,
+        t.owner_display_name ?? "",
+        t.owner_username ?? "",
+        t.owner_employee_no ?? "",
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [targetSearch, targets?.team_tenants]);
+
+  const activeUser = useMemo(() => {
+    return (
+      filteredUsers.find((u) => u.id === selectedUserId) ??
+      filteredUsers[0] ??
+      null
+    );
+  }, [filteredUsers, selectedUserId]);
+
+  const activeTeam = useMemo(() => {
+    return (
+      filteredTeams.find((t) => t.id === selectedTeamTenantId) ??
+      filteredTeams[0] ??
+      null
+    );
+  }, [filteredTeams, selectedTeamTenantId]);
+
+  const delegateTarget = useMemo<WorkspaceTokenTarget | null>(() => {
+    if (targetKind === "user") {
+      if (!activeUser) return null;
+      const userOwnerLabel = `${activeUser.display_name}${activeUser.employee_no ? ` · ${activeUser.employee_no}` : ` · @${activeUser.username}`}`;
+      if (selectedUserWorkspaceId !== PERSONAL_WORKSPACE_KEY) {
+        const team = activeUser.team_tenants.find((t) => t.id === selectedUserWorkspaceId);
+        if (team) {
+          return {
+            mode: "admin",
+            tenantId: team.id,
+            userId: activeUser.id,
+            workspaceName: team.name,
+            workspaceType: "team",
+            ownerLabel: `成员：${userOwnerLabel}（${TENANT_ROLE_LABELS[team.role]}）`,
+            defaultTokenNameHint: `octop-team-${activeUser.username}`,
+            disabledReason: team.disabled ? "该团队工作空间已停用，无法创建或轮换服务令牌" : null,
+          };
+        }
+      }
+      const personal = activeUser.personal_tenant;
+      const fallbackWorkspaceName = `${(activeUser.display_name || activeUser.username).trim()}的工作空间`;
+      return {
+        mode: "admin",
+        tenantId: personal?.id ?? null,
+        userId: activeUser.id,
+        workspaceName: personal?.name ?? fallbackWorkspaceName,
+        workspaceType: "personal",
+        ownerLabel: userOwnerLabel,
+        defaultTokenNameHint: `octop-${activeUser.username}`,
+        disabledReason: activeUser.disabled
+          ? "该用户账号已停用，无法为其个人空间创建或轮换服务令牌"
+          : personal?.disabled
+            ? "该用户的个人工作空间已停用，无法创建或轮换服务令牌"
+            : null,
+        uninitializedPersonalHint: !personal,
+      };
+    }
+
+    if (!activeTeam) return null;
+    const ownerLabel = formatOwnerLabel(activeTeam);
+    return {
+      mode: "admin",
+      tenantId: activeTeam.id,
+      workspaceName: activeTeam.name,
+      workspaceType: "team",
+      ownerLabel: ownerLabel ? `负责人：${ownerLabel}` : undefined,
+      defaultTokenNameHint: "octop-team-collector",
+      disabledReason: activeTeam.disabled ? "该团队工作空间已停用，无法创建或轮换服务令牌" : null,
+    };
+  }, [activeTeam, activeUser, selectedUserWorkspaceId, targetKind]);
+
+  const selfTarget = useMemo<WorkspaceTokenTarget>(
+    () => ({
+      mode: "self",
+      tenantId: currentTenantId ?? null,
+      workspaceName: workspaceLabel.replace(/^「|」$/g, ""),
+      workspaceType: currentTenantType,
+      defaultTokenNameHint: "octop-source-collector",
+    }),
+    [currentTenantId, currentTenantType, workspaceLabel],
+  );
+
+  const filteredOverviewTokens = useMemo(() => {
+    const q = overviewSearch.trim().toLowerCase();
+    return overviewTokens.filter((item) => {
+      if (overviewTypeFilter !== "all" && item.tenant_type !== overviewTypeFilter) return false;
+      if (overviewStatusFilter !== "all" && item.status !== overviewStatusFilter) return false;
+      if (!q) return true;
+      return [
+        item.name,
+        item.token_prefix,
+        item.tenant_name,
+        item.owner_display_name ?? "",
+        item.owner_username ?? "",
+        item.owner_employee_no ?? "",
+        item.created_by_display_name ?? "",
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [overviewSearch, overviewStatusFilter, overviewTokens, overviewTypeFilter]);
+
+  function jumpToTargetFromOverview(item: AdminServiceTokenItem) {
+    setAdminView("delegate");
+    setTargetSearch("");
+    if (item.tenant_type === "personal") {
+      setTargetKind("user");
+      setSelectedUserId(item.owner_user_id);
+      setSelectedUserWorkspaceId(PERSONAL_WORKSPACE_KEY);
+    } else {
+      setTargetKind("team");
+      setSelectedTeamTenantId(item.tenant_id);
+    }
   }
 
-  async function handleCreate(event: FormEvent) {
-    event.preventDefault();
-    const trimmed = name.trim();
-    if (!trimmed) {
-      toast("请输入服务令牌名称", "error");
-      return;
-    }
-    if (scopes.length === 0) {
-      toast("请至少勾选一个 scope 权限", "error");
-      return;
-    }
-    setBusy("create");
+  function formatOverviewTargetContext(item: AdminServiceTokenItem): string {
+    const typeTag = item.tenant_type === "team" ? "团队空间" : "个人空间";
+    const owner = formatOwnerLabel(item);
+    return owner ? `${typeTag} · ${item.tenant_name}（${owner}）` : `${typeTag} · ${item.tenant_name}`;
+  }
+
+  async function handleOverviewCopy(item: AdminServiceTokenItem, intent: "token" | "connector_json") {
+    const busyKey = `${intent}:${item.id}`;
+    setOverviewBusy(busyKey);
     try {
-      const created = await api<CreateServiceTokenResult>("/v1/service-tokens", {
-        method: "POST",
-        body: JSON.stringify({
-          name: trimmed,
-          scopes,
-          expiresInDays: expiresInDays === 0 ? null : expiresInDays,
-        }),
+      const targetContextLabel = formatOverviewTargetContext(item);
+      await copyRevealedTokenSecret<AdminRevealServiceTokenResult>({
+        revealPath: `/v1/admin/service-tokens/${item.id}/reveal`,
+        buildText: (revealed) =>
+          intent === "connector_json"
+            ? buildOctopConnectorJson(mcpEndpointHint, revealed.token)
+            : revealed.token,
+        onFallbackReveal: (revealed) =>
+          setOverviewRevealed({
+            ...revealed,
+            fromReveal: true,
+            revealIntent: intent,
+            targetContextLabel,
+          }),
+        successMessage:
+          intent === "connector_json"
+            ? `已复制「${item.tenant_name}」的 Octop 连接 JSON`
+            : `已复制服务令牌「${item.name}」`,
+        fallbackMessage:
+          intent === "connector_json"
+            ? "浏览器拦截了自动复制，请在弹窗中点击「复制 Octop 连接 JSON」"
+            : "浏览器拦截了自动复制，请在弹窗中点击「复制令牌」",
+        toast,
       });
-      setCreateOpen(false);
-      setName("");
-      setScopes([...SCOPE_PRESETS[0].scopes]);
-      setExpiresInDays(DEFAULT_EXPIRY_DAYS);
-      setRevealedToken(created);
-      setSelectedConnectorTokenId(created.id);
-      toast("服务令牌已创建，可直接复制使用");
-      await load();
     } catch (error) {
       toast((error as Error).message, "error");
     } finally {
-      setBusy("");
+      setOverviewBusy("");
     }
   }
 
-  async function handleRotate(item: ServiceTokenItem) {
+  async function handleOverviewRotate(item: AdminServiceTokenItem) {
     const expiryHint = item.expires_at ? "沿用原有效期时长" : "不限时";
     const ok = await confirm({
-      title: `轮换服务令牌「${item.name}」`,
-      description: `将生成一把具备相同权限（${expiryHint}）的新令牌，并立即移除旧令牌 ${item.token_prefix}…。请确认可立即同步更新 Octop 连接配置。`,
+      title: `轮换「${item.tenant_name}」的服务令牌「${item.name}」`,
+      description: `将生成一把具备相同权限（${expiryHint}）的新令牌，并立即移除旧令牌 ${item.token_prefix}…。请确认可同步更新对应 Octop 数字员工的连接配置。`,
       confirmLabel: "确认轮换",
     });
     if (!ok) return;
 
-    setBusy(`rotate:${item.id}`);
+    setOverviewBusy(`rotate:${item.id}`);
     try {
-      const rotated = await api<CreateServiceTokenResult>(`/v1/service-tokens/${item.id}/rotate`, {
-        method: "POST",
+      const rotated = await api<AdminCreateServiceTokenResult>(
+        `/v1/admin/service-tokens/${item.id}/rotate`,
+        { method: "POST" },
+      );
+      setOverviewRevealed({
+        ...rotated,
+        targetContextLabel: formatOverviewTargetContext(item),
       });
-      setRevealedToken(rotated);
-      setSelectedConnectorTokenId(rotated.id);
       toast("令牌已轮换，旧令牌已移除，请同步更新 Octop 连接配置");
-      await load();
+      await Promise.all([loadOverview(), loadTargets()]);
     } catch (error) {
       toast((error as Error).message, "error");
     } finally {
-      setBusy("");
+      setOverviewBusy("");
     }
   }
 
-  async function handleDelete(item: ServiceTokenItem) {
+  async function handleOverviewDelete(item: AdminServiceTokenItem) {
     const ok = await confirm({
-      title: `删除服务令牌「${item.name}」`,
-      description: `删除后令牌 ${item.token_prefix}… 将立即失效并从列表中永久移除，使用该令牌的数字员工将停止认证。`,
+      title: `删除「${item.tenant_name}」的服务令牌「${item.name}」`,
+      description: `删除后令牌 ${item.token_prefix}… 将立即失效并永久移除，使用该令牌的 Octop 数字员工将停止认证。`,
       danger: true,
       confirmLabel: "确认删除",
     });
     if (!ok) return;
 
-    setBusy(`delete:${item.id}`);
+    setOverviewBusy(`delete:${item.id}`);
     try {
-      await api(`/v1/service-tokens/${item.id}`, { method: "DELETE" });
+      await api(`/v1/admin/service-tokens/${item.id}`, { method: "DELETE" });
       toast(`已删除令牌「${item.name}」`, "warn");
-      await load();
+      await Promise.all([loadOverview(), loadTargets()]);
     } catch (error) {
       toast((error as Error).message, "error");
     } finally {
-      setBusy("");
+      setOverviewBusy("");
     }
   }
 
-  async function revealAndCopy(
-    item: ServiceTokenItem,
-    options: {
-      busyKey: string;
-      intent: "token" | "connector_json";
-      buildText: (revealed: RevealServiceTokenResult) => string;
-      successMessage: string;
-      fallbackMessage: string;
-    },
-  ) {
-    setBusy(options.busyKey);
+  async function openOverviewUsage(item: AdminServiceTokenItem) {
+    setOverviewUsageTarget(item);
+    setOverviewUsageData(null);
+    setOverviewUsageLoading(true);
     try {
-      let revealed: RevealServiceTokenResult | null = null;
-      let apiError: unknown = null;
-      const revealPromise = api<RevealServiceTokenResult>(`/v1/service-tokens/${item.id}/reveal`, {
-        method: "POST",
-      }).then(
-        (res) => {
-          revealed = res;
-          return res;
-        },
-        (err) => {
-          apiError = err;
-          throw err;
-        },
-      );
-      void revealPromise.catch(() => {});
-
-      let copied = false;
-      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-        try {
-          const textBlobPromise = revealPromise.then(
-            (res) => new Blob([options.buildText(res)], { type: "text/plain" }),
-          );
-          void textBlobPromise.catch(() => {});
-          const clipboardItem = new ClipboardItem({ "text/plain": textBlobPromise });
-          await navigator.clipboard.write([clipboardItem]);
-          copied = true;
-        } catch {
-          // Fall back below after awaiting revealPromise
-        }
-      }
-
-      const resolved = revealed ?? (await revealPromise);
-      if (apiError) throw apiError;
-
-      if (!copied) {
-        try {
-          await copyTextToClipboard(options.buildText(resolved));
-          copied = true;
-        } catch {
-          setRevealedToken({ ...resolved, fromReveal: true, revealIntent: options.intent });
-          toast(options.fallbackMessage, "warn");
-          return;
-        }
-      }
-
-      toast(options.successMessage);
+      const stats = await api<ServiceTokenUsageResult>(`/v1/admin/service-tokens/${item.id}/usage`);
+      setOverviewUsageData(stats);
     } catch (error) {
       toast((error as Error).message, "error");
     } finally {
-      setBusy("");
+      setOverviewUsageLoading(false);
     }
   }
 
-  async function handleCopyExisting(item: ServiceTokenItem) {
-    await revealAndCopy(item, {
-      busyKey: `copy:${item.id}`,
-      intent: "token",
-      buildText: (revealed) => revealed.token,
-      successMessage: `已复制服务令牌「${item.name}」`,
-      fallbackMessage: "浏览器拦截了自动复制，请在弹窗中点击「复制令牌」",
-    });
-  }
-
-  async function handleCopyConnectorJson() {
-    if (selectedConnectorToken) {
-      await revealAndCopy(selectedConnectorToken, {
-        busyKey: "copy-connector-json",
-        intent: "connector_json",
-        buildText: (revealed) => buildOctopConnectorJson(mcpEndpointHint, revealed.token),
-        successMessage: `已复制含服务令牌「${selectedConnectorToken.name}」的连接 JSON`,
-        fallbackMessage: "浏览器拦截了自动复制，请在弹窗中点击「复制 Octop 连接 JSON」",
-      });
-      return;
-    }
-
-    try {
-      await copyTextToClipboard(octopConnectorTemplateJson);
-      if (copyableTokens.length > 0) {
-        toast("已复制连接 JSON 模板（不含令牌）");
-      } else if (activeCount > 0) {
-        toast("已复制连接 JSON 模板（现有旧版令牌无加密副本，轮换后即可一并复制）", "warn");
-      } else {
-        toast("已复制连接 JSON 模板（请先创建服务令牌后再一并复制）");
-      }
-    } catch {
-      toast("浏览器拒绝访问剪贴板，请手动复制", "error");
-    }
-  }
-
-  async function openUsage(item: ServiceTokenItem) {
-    setUsageTarget(item);
-    setUsageData(null);
-    setUsageLoading(true);
-    try {
-      const stats = await api<ServiceTokenUsageResult>(`/v1/service-tokens/${item.id}/usage`);
-      setUsageData(stats);
-    } catch (error) {
-      toast((error as Error).message, "error");
-    } finally {
-      setUsageLoading(false);
-    }
+  // Non-platform-admin: clean self-service panel
+  if (!isPlatformAdmin) {
+    return (
+      <div className="card settings-panel">
+        <div className="card-head">
+          <div>
+            <h3>MCP 服务令牌</h3>
+            <p>
+              为工作空间 <strong>{workspaceLabel}</strong> 的 Octop 数字员工签发租户级 Bearer 令牌。
+            </p>
+          </div>
+        </div>
+        <ServiceTokenWorkspacePanel
+          key={`self:${currentTenantId ?? ""}`}
+          target={selfTarget}
+          siteOrigin={siteOrigin}
+          onCopy={onCopy}
+          onActiveCountChange={onActiveCountChange}
+        />
+      </div>
+    );
   }
 
   return (
     <div className="card settings-panel">
-      <div className="card-head">
+      <div className="card-head token-admin-head">
         <div>
           <h3>MCP 服务令牌</h3>
           <p>
-            为工作空间 <strong>{workspaceLabel}</strong> 的 Octop 数字员工签发租户级 Bearer 令牌。鉴权使用 SHA-256 哈希，有效令牌同时以 AES-256-GCM 加密保存以便创建后随时复制（每次复制均写入审计日志）。
+            支持为当前空间 <strong>{workspaceLabel}</strong> 自助管理，也支持平台管理员集中为任意用户的个人空间及团队空间签发、复制 Octop 连接配置、轮换与吊销令牌。
           </p>
         </div>
-        <div className="settings-foot-actions">
-          <span className="badge badge-neutral num">{activeCount} / 20 有效</span>
+        <div className="segmented token-admin-segmented" role="tablist" aria-label="MCP 服务令牌管理视角">
+          {canManageCurrentTenantTokens && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={adminView === "current"}
+              className={adminView === "current" ? "active" : ""}
+              onClick={() => setAdminView("current")}
+            >
+              当前空间
+            </button>
+          )}
           <button
             type="button"
-            className="btn btn-primary btn-sm"
-            disabled={Boolean(busy) || activeCount >= 20}
-            onClick={() => setCreateOpen(true)}
+            role="tab"
+            aria-selected={adminView === "delegate"}
+            className={adminView === "delegate" ? "active" : ""}
+            onClick={() => setAdminView("delegate")}
           >
-            <PlusIcon width={14} height={14} />
-            <span>创建服务令牌</span>
+            为用户 / 空间配置
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={adminView === "overview"}
+            className={adminView === "overview" ? "active" : ""}
+            onClick={() => setAdminView("overview")}
+          >
+            全平台总览{targets ? ` (${targets.stats.total_active_tokens})` : ""}
           </button>
         </div>
       </div>
 
-      <div className="settings-section">
-        <div className="data-table-wrap">
-          {loading ? (
-            <div style={{ padding: "8px 0" }}>
-              <div className="skeleton-box" style={{ height: 140 }} />
+      {/* Mode 1: Current workspace */}
+      {adminView === "current" && canManageCurrentTenantTokens && (
+        <ServiceTokenWorkspacePanel
+          key={`self:${currentTenantId ?? ""}`}
+          target={selfTarget}
+          siteOrigin={siteOrigin}
+          onCopy={onCopy}
+          onActiveCountChange={onActiveCountChange}
+          onTokensMutated={() => void loadTargets()}
+        />
+      )}
+
+      {/* Mode 2: Admin delegate for any user / workspace */}
+      {adminView === "delegate" && (
+        <>
+          <div className="settings-section admin-token-picker-section">
+            <div className="admin-token-picker-bar">
+              <div className="segmented" role="tablist" aria-label="配置目标类型">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={targetKind === "user"}
+                  className={targetKind === "user" ? "active" : ""}
+                  onClick={() => {
+                    setTargetKind("user");
+                    setTargetSearch("");
+                  }}
+                >
+                  <UsersIcon width={13} height={13} />
+                  <span>按用户配置</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={targetKind === "team"}
+                  className={targetKind === "team" ? "active" : ""}
+                  onClick={() => {
+                    setTargetKind("team");
+                    setTargetSearch("");
+                  }}
+                >
+                  <BuildingIcon width={13} height={13} />
+                  <span>按团队空间 ({targets?.team_tenants.length ?? 0})</span>
+                </button>
+              </div>
+
+              <div className="admin-token-picker-controls">
+                <div className="search-input-wrap admin-token-search">
+                  <SearchIcon />
+                  <input
+                    className="input"
+                    value={targetSearch}
+                    onChange={(event) => setTargetSearch(event.target.value)}
+                    placeholder={
+                      targetKind === "user"
+                        ? "筛选姓名、OA 工号、用户名、部门…"
+                        : "筛选团队空间名、负责人…"
+                    }
+                  />
+                </div>
+
+                {targetKind === "user" ? (
+                  <select
+                    className="select admin-token-target-select"
+                    aria-label="选择目标用户"
+                    disabled={targetsLoading || filteredUsers.length === 0}
+                    value={activeUser?.id ?? ""}
+                    onChange={(event) => {
+                      setSelectedUserId(event.target.value);
+                      setSelectedUserWorkspaceId(PERSONAL_WORKSPACE_KEY);
+                    }}
+                  >
+                    {filteredUsers.length === 0 ? (
+                      <option value="">无匹配用户</option>
+                    ) : (
+                      filteredUsers.map((u) => {
+                        const personalCount = u.personal_tenant?.active_token_count ?? 0;
+                        const statusTag = u.disabled
+                          ? "已停用"
+                          : !u.personal_tenant
+                            ? "未登录/待初始化"
+                            : personalCount > 0
+                              ? `个人 ${personalCount} 有效`
+                              : "未配置";
+                        return (
+                          <option key={u.id} value={u.id}>
+                            {u.display_name}
+                            {u.employee_no ? ` (${u.employee_no})` : ` (@${u.username})`} — {statusTag}
+                          </option>
+                        );
+                      })
+                    )}
+                  </select>
+                ) : (
+                  <select
+                    className="select admin-token-target-select"
+                    aria-label="选择目标团队空间"
+                    disabled={targetsLoading || filteredTeams.length === 0}
+                    value={activeTeam?.id ?? ""}
+                    onChange={(event) => setSelectedTeamTenantId(event.target.value)}
+                  >
+                    {filteredTeams.length === 0 ? (
+                      <option value="">暂无匹配的团队空间</option>
+                    ) : (
+                      filteredTeams.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                          {t.owner_display_name ? ` · 负责人 ${t.owner_display_name}` : ""} —{" "}
+                          {t.disabled ? "已停用" : `${t.active_token_count} 有效`}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                )}
+              </div>
             </div>
-          ) : tokens.length > 0 ? (
-            <table className="modern-table">
-              <thead>
-                <tr>
-                  <th>名称与前缀</th>
-                  <th>权限范围（Scopes）</th>
-                  <th>最近使用</th>
-                  <th>过期时间</th>
-                  <th>状态</th>
-                  <th style={{ textAlign: "right" }}>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tokens.map((item) => {
-                  const statusTone =
-                    item.status === "active"
-                      ? "emerald"
-                      : item.status === "expired"
-                        ? "amber"
-                        : "neutral";
-                  const statusLabel =
-                    item.status === "active"
-                      ? "有效"
-                      : item.status === "expired"
-                        ? "已过期"
-                        : "已吊销";
-                  return (
-                    <tr key={item.id}>
-                      <td>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                          <KeyIcon width={15} height={15} style={{ color: "var(--primary)", flexShrink: 0 }} />
-                          <div style={{ minWidth: 0 }}>
-                            <strong style={{ color: "var(--ink)", display: "block" }}>{item.name}</strong>
-                            <code className="token-prefix-code">{item.token_prefix}…</code>
-                          </div>
-                        </div>
-                      </td>
-                      <td>
-                        <div className="token-scope-tags">
-                          {item.scopes.map((scope) => (
-                            <span
-                              key={scope}
-                              className="badge badge-neutral"
-                              title={SCOPE_LABEL_MAP.get(scope) ?? scope}
-                              style={{ fontSize: 11.5, padding: "1px 7px" }}
-                            >
-                              {scope}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td style={{ color: "var(--ink-2)", whiteSpace: "nowrap" }}>
-                        {item.last_used_at ? relativeTime(item.last_used_at) : "尚未使用"}
-                      </td>
-                      <td className="num" style={{ color: "var(--ink-2)", whiteSpace: "nowrap" }}>
-                        {formatExpiryDate(item.expires_at)}
-                      </td>
-                      <td>
-                        <span className={`badge badge-${statusTone}`}>
-                          {statusTone !== "neutral" && <i className="badge-dot" />}
-                          {statusLabel}
+
+            {/* Selected User Context Card + Workspace Switcher Pills */}
+            {targetKind === "user" && activeUser && (
+              <div className="admin-token-subject-card">
+                <div className="admin-token-subject-head">
+                  <div className="user-cell">
+                    <span className="account-avatar">
+                      {(activeUser.display_name || activeUser.username).slice(0, 1).toUpperCase()}
+                    </span>
+                    <div>
+                      <strong style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <span>{activeUser.display_name}</span>
+                        {activeUser.employee_no && (
+                          <code className="emp-code">{activeUser.employee_no}</code>
+                        )}
+                        <span className={`badge ${activeUser.role === "admin" ? "badge-emerald" : "badge-neutral"}`}>
+                          {activeUser.role === "admin" ? "管理员" : "普通成员"}
                         </span>
-                      </td>
-                      <td>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 4, whiteSpace: "nowrap" }}>
-                          {item.status === "active" && (
+                        {activeUser.disabled && (
+                          <span className="badge badge-crimson">已停用</span>
+                        )}
+                      </strong>
+                      <small>
+                        @{activeUser.username}
+                        {activeUser.department ? ` · ${activeUser.department}` : ""}
+                        {activeUser.email ? ` · ${activeUser.email}` : ""}
+                      </small>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="admin-workspace-pills" role="tablist" aria-label="选择该用户的工作空间">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedUserWorkspaceId === PERSONAL_WORKSPACE_KEY}
+                    className={`admin-workspace-pill ${selectedUserWorkspaceId === PERSONAL_WORKSPACE_KEY ? "active" : ""}`}
+                    onClick={() => setSelectedUserWorkspaceId(PERSONAL_WORKSPACE_KEY)}
+                  >
+                    <span>个人空间 · {activeUser.personal_tenant?.name ?? `${activeUser.display_name}的工作空间`}</span>
+                    <span className={`badge ${(activeUser.personal_tenant?.active_token_count ?? 0) > 0 ? "badge-emerald" : "badge-neutral"} num`}>
+                      {activeUser.personal_tenant
+                        ? `${activeUser.personal_tenant.active_token_count} 有效`
+                        : "待初始化"}
+                    </span>
+                  </button>
+
+                  {activeUser.team_tenants.map((team) => {
+                    const active = selectedUserWorkspaceId === team.id;
+                    return (
+                      <button
+                        key={team.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        className={`admin-workspace-pill ${active ? "active" : ""}`}
+                        onClick={() => setSelectedUserWorkspaceId(team.id)}
+                      >
+                        <BuildingIcon width={13} height={13} />
+                        <span>{team.name}</span>
+                        <small style={{ color: "var(--ink-3)" }}>{TENANT_ROLE_LABELS[team.role]}</small>
+                        <span className={`badge ${team.active_token_count > 0 ? "badge-emerald" : "badge-neutral"} num`}>
+                          {team.active_token_count} 有效
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Selected Team Workspace Card */}
+            {targetKind === "team" && activeTeam && (
+              <div className="admin-token-subject-card">
+                <div className="admin-token-subject-head">
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <span className="settings-nav-icon">
+                      <BuildingIcon width={16} height={16} />
+                    </span>
+                    <div>
+                      <strong style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", color: "var(--ink)" }}>
+                        <span>{activeTeam.name}</span>
+                        <span className="badge badge-indigo">团队空间</span>
+                        {activeTeam.disabled && <span className="badge badge-crimson">已停用</span>}
+                      </strong>
+                      <small style={{ color: "var(--ink-3)" }}>
+                        负责人：{formatOwnerLabel(activeTeam) || "—"} · {activeTeam.member_count} 名活跃成员
+                      </small>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {targetsLoading && !targets ? (
+            <div className="settings-section">
+              <div className="skeleton-box" style={{ height: 180 }} />
+            </div>
+          ) : delegateTarget ? (
+            <ServiceTokenWorkspacePanel
+              key={
+                targetKind === "user"
+                  ? `user:${activeUser?.id ?? ""}:${selectedUserWorkspaceId}`
+                  : `team:${activeTeam?.id ?? ""}`
+              }
+              target={delegateTarget}
+              siteOrigin={siteOrigin}
+              onCopy={onCopy}
+              onTokensMutated={() => void loadTargets()}
+            />
+          ) : (
+            <div className="settings-section" style={{ textAlign: "center", color: "var(--ink-3)", padding: "32px 16px" }}>
+              {targetKind === "team" ? "当前平台尚无团队工作空间" : "当前暂无可配置的用户"}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Mode 3: Platform-wide Overview */}
+      {adminView === "overview" && (
+        <div className="settings-section">
+          {targets && (
+            <div className="admin-token-kpi-strip">
+              <div className="admin-token-kpi-item">
+                <small>全平台有效令牌</small>
+                <strong className="num">{targets.stats.total_active_tokens}</strong>
+              </div>
+              <div className="admin-token-kpi-item">
+                <small>已配个人空间用户</small>
+                <strong className="num">
+                  {targets.stats.configured_users} / {targets.stats.total_users}
+                </strong>
+              </div>
+              <div className="admin-token-kpi-item">
+                <small>已配令牌团队空间</small>
+                <strong className="num">
+                  {targets.stats.configured_team_tenants} / {targets.stats.total_team_tenants}
+                </strong>
+              </div>
+            </div>
+          )}
+
+          <div className="admin-token-overview-toolbar">
+            <div className="search-input-wrap" style={{ flex: "1 1 240px", minWidth: 0 }}>
+              <SearchIcon />
+              <input
+                className="input"
+                value={overviewSearch}
+                onChange={(event) => setOverviewSearch(event.target.value)}
+                placeholder="搜索令牌名称、前缀、工作空间、用户姓名或 OA 工号…"
+              />
+            </div>
+            <div className="admin-token-overview-filters">
+              <select
+                className="inline-select"
+                aria-label="按空间类型筛选"
+                value={overviewTypeFilter}
+                onChange={(event) =>
+                  setOverviewTypeFilter(event.target.value as "all" | "personal" | "team")
+                }
+              >
+                <option value="all">全部空间类型</option>
+                <option value="personal">仅个人空间</option>
+                <option value="team">仅团队空间</option>
+              </select>
+              <select
+                className="inline-select"
+                aria-label="按状态筛选"
+                value={overviewStatusFilter}
+                onChange={(event) =>
+                  setOverviewStatusFilter(event.target.value as "all" | "active" | "expired")
+                }
+              >
+                <option value="all">全部状态</option>
+                <option value="active">仅有效</option>
+                <option value="expired">已过期</option>
+              </select>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setAdminView("delegate")}
+              >
+                <PlusIcon width={14} height={14} />
+                <span>为用户配置令牌</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="data-table-wrap">
+            {overviewLoading ? (
+              <div style={{ padding: "8px 0" }}>
+                <div className="skeleton-box" style={{ height: 160 }} />
+              </div>
+            ) : filteredOverviewTokens.length > 0 ? (
+              <table className="modern-table">
+                <thead>
+                  <tr>
+                    <th>令牌名称与前缀</th>
+                    <th>归属空间与用户</th>
+                    <th>权限范围</th>
+                    <th>最近使用</th>
+                    <th>过期时间</th>
+                    <th>状态</th>
+                    <th style={{ textAlign: "right" }}>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredOverviewTokens.map((item) => {
+                    const statusTone =
+                      item.status === "active"
+                        ? "emerald"
+                        : item.status === "expired"
+                          ? "amber"
+                          : "neutral";
+                    const statusLabel =
+                      item.status === "active"
+                        ? "有效"
+                        : item.status === "expired"
+                          ? "已过期"
+                          : "已吊销";
+                    const ownerLabel = formatOwnerLabel(item);
+                    return (
+                      <tr key={item.id}>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <KeyIcon width={15} height={15} style={{ color: "var(--primary)", flexShrink: 0 }} />
+                            <div style={{ minWidth: 0 }}>
+                              <strong style={{ color: "var(--ink)", display: "block" }}>{item.name}</strong>
+                              <code className="token-prefix-code">{item.token_prefix}…</code>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
                             <button
                               type="button"
-                              className="btn btn-soft btn-sm"
-                              disabled={Boolean(busy) || item.can_copy === false}
-                              title={
-                                item.can_copy === false
-                                  ? "该令牌创建于旧版本且未保存加密副本，请使用「轮换」生成可复制的新令牌"
-                                  : "复制完整服务令牌（将写入审计日志）"
-                              }
-                              onClick={() => void handleCopyExisting(item)}
+                              className="token-workspace-link"
+                              title="点击进入该空间配置与接入详情"
+                              onClick={() => jumpToTargetFromOverview(item)}
                             >
-                              <CopyIcon width={13} height={13} />
-                              <span>{busy === `copy:${item.id}` ? "复制中…" : "复制"}</span>
+                              <span className={`badge ${item.tenant_type === "team" ? "badge-indigo" : "badge-neutral"}`} style={{ fontSize: 11, padding: "0 6px" }}>
+                                {item.tenant_type === "team" ? "团队" : "个人"}
+                              </span>
+                              <strong>{item.tenant_name}</strong>
+                              {item.tenant_disabled && (
+                                <span className="badge badge-crimson" style={{ fontSize: 11, padding: "0 6px" }}>
+                                  已停用
+                                </span>
+                              )}
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            disabled={Boolean(busy)}
-                            onClick={() => void openUsage(item)}
-                          >
-                            <HistoryIcon width={13} height={13} />
-                            <span>统计</span>
-                          </button>
-                          {item.status === "active" && (
+                            <small style={{ color: "var(--ink-3)", fontSize: 12 }}>
+                              {ownerLabel || "—"}
+                              {item.created_by_display_name && (
+                                <> · 签发人：{item.created_by_display_name}</>
+                              )}
+                            </small>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="token-scope-tags">
+                            {item.scopes.map((scope) => (
+                              <span
+                                key={scope}
+                                className="badge badge-neutral"
+                                title={SCOPE_LABEL_MAP.get(scope) ?? scope}
+                                style={{ fontSize: 11.5, padding: "1px 7px" }}
+                              >
+                                {scope}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td style={{ color: "var(--ink-2)", whiteSpace: "nowrap" }}>
+                          {item.last_used_at ? relativeTime(item.last_used_at) : "尚未使用"}
+                        </td>
+                        <td className="num" style={{ color: "var(--ink-2)", whiteSpace: "nowrap" }}>
+                          {formatTokenExpiryDate(item.expires_at)}
+                        </td>
+                        <td>
+                          <span className={`badge badge-${statusTone}`}>
+                            {statusTone !== "neutral" && <i className="badge-dot" />}
+                            {statusLabel}
+                          </span>
+                        </td>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 4, whiteSpace: "nowrap" }}>
+                            {item.status === "active" && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-soft btn-sm"
+                                  disabled={Boolean(overviewBusy) || item.can_copy === false}
+                                  title={
+                                    item.can_copy === false
+                                      ? "旧版令牌无加密副本，请先轮换"
+                                      : "复制完整服务令牌"
+                                  }
+                                  onClick={() => void handleOverviewCopy(item, "token")}
+                                >
+                                  <CopyIcon width={13} height={13} />
+                                  <span>{overviewBusy === `token:${item.id}` ? "复制中…" : "复制"}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  disabled={Boolean(overviewBusy) || item.can_copy === false}
+                                  title="复制包含该令牌的 Octop 自定义 MCP 连接 JSON"
+                                  onClick={() => void handleOverviewCopy(item, "connector_json")}
+                                >
+                                  <span>{overviewBusy === `connector_json:${item.id}` ? "…" : "JSON"}</span>
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
-                              disabled={Boolean(busy)}
-                              onClick={() => void handleRotate(item)}
+                              disabled={Boolean(overviewBusy)}
+                              onClick={() => void openOverviewUsage(item)}
                             >
-                              <SyncIcon width={13} height={13} className={busy === `rotate:${item.id}` ? "spin" : ""} />
-                              <span>轮换</span>
+                              <HistoryIcon width={13} height={13} />
+                              <span>统计</span>
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            className="icon-btn danger"
-                            disabled={Boolean(busy)}
-                            title="删除令牌"
-                            aria-label={`删除 ${item.name}`}
-                            onClick={() => void handleDelete(item)}
-                          >
-                            <TrashIcon />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          ) : (
-            <div style={{ padding: "32px 16px", textAlign: "center", color: "var(--ink-3)" }}>
-              <strong style={{ display: "block", fontSize: 14.5, color: "var(--ink)", marginBottom: 6 }}>
-                当前工作空间尚未创建 MCP 服务令牌
-              </strong>
-              <span>
-                点击右上角「创建服务令牌」，将明文配置到 Octop 数字员工的自定义 MCP 连接中即可接入网站数据源。
-              </span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="settings-section">
-        <div className="settings-section-head token-connector-head">
-          <div className="token-connector-intro">
-            <h4>Octop 数字员工接入参考</h4>
-            <p>
-              在 Octop / wec-work「连接器 → 自定义 MCP → JSON 模式」直接粘贴下方配置（若直接调用 <code>PUT /api/connectors/custom-mcp</code> 接口，请再外包一层 <code>{"{\"servers\": ...}"}</code>），并将 9 个核心 MCP 工具设为自动允许。
-            </p>
-          </div>
-          <div className="token-connector-actions">
-            {copyableTokens.length > 0 && (
-              <select
-                className="inline-select token-connector-select"
-                aria-label="选择要嵌入连接 JSON 的服务令牌"
-                title={
-                  selectedConnectorToken
-                    ? `复制连接 JSON 时将自动填入「${selectedConnectorToken.name}」的完整服务令牌`
-                    : "当前仅复制含占位符的连接 JSON 模板"
-                }
-                value={effectiveConnectorTokenId}
-                disabled={Boolean(busy)}
-                onChange={(event) => setSelectedConnectorTokenId(event.target.value)}
-              >
-                {copyableTokens.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}（{item.token_prefix}…）
-                  </option>
-                ))}
-                <option value={CONNECTOR_PLACEHOLDER_VALUE}>仅占位符（不含令牌）</option>
-              </select>
-            )}
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={Boolean(busy)}
-              title={
-                selectedConnectorToken
-                  ? `复制包含服务令牌「${selectedConnectorToken.name}」的完整连接 JSON（将写入审计日志）`
-                  : "复制含占位符的连接 JSON 模板"
-              }
-              onClick={() => void handleCopyConnectorJson()}
-            >
-              <CopyIcon width={14} height={14} />
-              <span>{busy === "copy-connector-json" ? "复制中…" : "复制连接 JSON"}</span>
-            </button>
-          </div>
-        </div>
-
-        <pre className="token-code-block">{octopConnectorPreviewJson}</pre>
-
-        {!loading && activeCount > 0 && copyableTokens.length === 0 && (
-          <small className="field-hint" style={{ display: "block", marginTop: 8 }}>
-            当前有效令牌未保存加密副本，在上方列表「轮换」后即可随连接 JSON 一并复制完整令牌。
-          </small>
-        )}
-
-        <div className="token-hint-row">
-          <span>
-            <strong>MCP 端点：</strong>
-            <code>{mcpEndpointHint}</code>
-          </span>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => onCopy(mcpEndpointHint, " MCP 端点地址")}
-          >
-            <CopyIcon width={13} height={13} />
-            <span>复制端点</span>
-          </button>
-        </div>
-        <small className="field-hint" style={{ display: "block", marginTop: 6 }}>
-          自动审批工具清单（9 个核心工具）：<code style={{ overflowWrap: "anywhere" }}>{AUTO_APPROVE_TOOLS}</code>
-        </small>
-      </div>
-
-      {/* Create Service Token Modal */}
-      {createOpen && (
-        <Modal
-          title="创建 MCP 服务令牌"
-          onClose={() => setCreateOpen(false)}
-          footer={(
-            <>
-              <button type="button" className="btn btn-secondary" onClick={() => setCreateOpen(false)}>
-                取消
-              </button>
-              <button
-                type="submit"
-                form="create-service-token-form"
-                className="btn btn-primary"
-                disabled={busy === "create"}
-              >
-                {busy === "create" ? "创建中…" : "生成服务令牌"}
-              </button>
-            </>
-          )}
-        >
-          <form
-            id="create-service-token-form"
-            onSubmit={(event) => void handleCreate(event)}
-            style={{ display: "flex", flexDirection: "column", gap: 14 }}
-          >
-            <div>
-              <label className="field-label" htmlFor="st-name">令牌名称</label>
-              <input
-                id="st-name"
-                className="input"
-                maxLength={64}
-                required
-                autoFocus
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="例如：octop-source-collector"
-              />
-              <small className="field-hint">用于区分不同数字员工或用途（最多 64 字符）。</small>
-            </div>
-
-            <div>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-                <label className="field-label" style={{ margin: 0 }}>权限范围（Scopes）</label>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {SCOPE_PRESETS.map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      className="btn btn-soft btn-sm"
-                      style={{ height: 26, padding: "0 9px", fontSize: 12 }}
-                      onClick={() => setScopes([...preset.scopes])}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="token-scope-grid">
-                {SCOPE_META.map((item) => {
-                  const checked = scopes.includes(item.code);
-                  return (
-                    <label key={item.code} className={`token-scope-option ${checked ? "selected" : ""}`}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleScope(item.code)}
-                      />
-                      <div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                          <strong>{item.label}</strong>
-                          <code>{item.code}</code>
-                        </div>
-                        <small>{item.desc}</small>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <label className="field-label" htmlFor="st-expiry">有效期</label>
-              <select
-                id="st-expiry"
-                className="select"
-                value={expiresInDays}
-                onChange={(event) => setExpiresInDays(Number(event.target.value))}
-              >
-                {EXPIRY_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <small className="field-hint">
-                {expiresInDays === 0
-                  ? "默认不限时，持续有效直至手动轮换或删除；建议定期轮换以降低泄露风险。"
-                  : "过期后不可续期，到期前可通过「轮换」平滑切换。"}
-              </small>
-            </div>
-          </form>
-        </Modal>
-      )}
-
-      {/* Secret Reveal Modal */}
-      {revealedToken && (
-        <Modal
-          title={
-            revealedToken.rotated_from_id
-              ? "新服务令牌已生成（旧令牌已移除）"
-              : revealedToken.fromReveal && revealedToken.revealIntent === "connector_json"
-                ? `Octop 连接 JSON · ${revealedToken.name}`
-                : revealedToken.fromReveal
-                  ? `服务令牌明文 · ${revealedToken.name}`
-                  : "服务令牌已创建"
-          }
-          onClose={() => setRevealedToken(null)}
-          footer={(
-            <>
-              <button
-                type="button"
-                className={revealedToken.revealIntent === "connector_json" ? "btn btn-primary" : "btn btn-secondary"}
-                onClick={() =>
-                  onCopy(
-                    buildOctopConnectorJson(mcpEndpointHint, revealedToken.token),
-                    "含令牌的 Octop MCP 连接 JSON",
-                  )
-                }
-              >
-                <CopyIcon width={14} height={14} />
-                <span>复制 Octop 连接 JSON</span>
-              </button>
-              <button
-                type="button"
-                className={revealedToken.revealIntent === "connector_json" ? "btn btn-secondary" : "btn btn-primary"}
-                onClick={() => setRevealedToken(null)}
-              >
-                完成
-              </button>
-            </>
-          )}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            <div className="inline-alert info" style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
-              <AlertIcon width={16} height={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              <span>
-                请妥善保管该令牌，勿提交至代码仓库或公开渠道；后续也可在令牌列表中点击「复制」随时重新获取当前有效令牌。
-              </span>
-            </div>
-
-            {revealedToken.revealIntent === "connector_json" && (
-              <div>
-                <label className="field-label">Octop 连接 JSON（含完整服务令牌）</label>
-                <pre className="token-code-block">
-                  {buildOctopConnectorJson(mcpEndpointHint, revealedToken.token)}
-                </pre>
-              </div>
-            )}
-
-            <div>
-              <label className="field-label">令牌明文（{revealedToken.name}）</label>
-              <div className="token-secret-box">
-                <code>{revealedToken.token}</code>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => onCopy(revealedToken.token, "服务令牌明文")}
-                >
-                  <CopyIcon width={14} height={14} />
-                  <span>复制令牌</span>
-                </button>
-              </div>
-              <small className="field-hint">
-                前缀：<code>{revealedToken.token_prefix}</code> ·{" "}
-                {revealedToken.expires_at
-                  ? `有效期至 ${formatExpiryDate(revealedToken.expires_at)}`
-                  : "有效期：不限时"}
-              </small>
-            </div>
-          </div>
-        </Modal>
-      )}
-
-      {/* Usage Stats Modal */}
-      {usageTarget && (
-        <Modal
-          title={`调用统计 · ${usageTarget.name}`}
-          wide
-          onClose={() => setUsageTarget(null)}
-          footer={(
-            <button type="button" className="btn btn-secondary" onClick={() => setUsageTarget(null)}>
-              关闭
-            </button>
-          )}
-        >
-          {usageLoading ? (
-            <div className="skeleton-box" style={{ height: 120 }} />
-          ) : usageData ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, fontSize: 13.5, color: "var(--ink-2)" }}>
-                <span>
-                  统计周期：最近 <strong className="num">{usageData.window_days}</strong> 天
-                </span>
-                <span>
-                  累计调用：<strong className="num" style={{ color: "var(--ink)" }}>{usageData.total_calls}</strong> 次
-                </span>
-              </div>
-              {usageData.by_tool_status.length > 0 ? (
-                <div className="data-table-wrap">
-                  <table className="modern-table">
-                    <thead>
-                      <tr>
-                        <th>工具</th>
-                        <th>状态</th>
-                        <th>次数</th>
-                        <th>平均耗时</th>
-                        <th>最近调用</th>
+                            {item.status === "active" && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                disabled={Boolean(overviewBusy) || item.tenant_disabled}
+                                onClick={() => void handleOverviewRotate(item)}
+                              >
+                                <SyncIcon
+                                  width={13}
+                                  height={13}
+                                  className={overviewBusy === `rotate:${item.id}` ? "spin" : ""}
+                                />
+                                <span>轮换</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="icon-btn danger"
+                              disabled={Boolean(overviewBusy)}
+                              title="删除令牌"
+                              aria-label={`删除 ${item.name}`}
+                              onClick={() => void handleOverviewDelete(item)}
+                            >
+                              <TrashIcon />
+                            </button>
+                          </div>
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {usageData.by_tool_status.map((row) => (
-                        <tr key={`${row.tool_name}:${row.status}`}>
-                          <td><code>{row.tool_name}</code></td>
-                          <td>
-                            <span className={`badge badge-${row.status === "success" ? "emerald" : row.status === "rate_limited" ? "amber" : "crimson"}`}>
-                              {row.status}
-                            </span>
-                          </td>
-                          <td className="num">{row.call_count}</td>
-                          <td className="num">{row.avg_duration_ms} ms</td>
-                          <td style={{ whiteSpace: "nowrap", color: "var(--ink-3)" }}>
-                            {row.last_called_at ? relativeTime(row.last_called_at) : "—"}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div style={{ padding: "24px 0", textAlign: "center", color: "var(--ink-3)", fontSize: 13.5 }}>
-                  最近 30 天暂无 MCP 调用记录。
-                </div>
-              )}
-            </div>
-          ) : (
-            <div style={{ padding: "24px 0", textAlign: "center", color: "var(--ink-3)", fontSize: 13.5 }}>
-              暂无统计数据
-            </div>
-          )}
-        </Modal>
+                    );
+                  })}
+                </tbody>
+              </table>
+            ) : (
+              <div style={{ padding: "32px 16px", textAlign: "center", color: "var(--ink-3)" }}>
+                <ShieldIcon width={22} height={22} style={{ marginBottom: 8, opacity: 0.6 }} />
+                <strong style={{ display: "block", fontSize: 14.5, color: "var(--ink)", marginBottom: 6 }}>
+                  {overviewTokens.length === 0 ? "全平台尚未签发任何 MCP 服务令牌" : "没有符合筛选条件的令牌"}
+                </strong>
+                <span>
+                  可切换至「为用户 / 空间配置」，直接为用户或团队空间创建令牌并一键复制 Octop 连接 JSON。
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {overviewRevealed && (
+        <ServiceTokenRevealModal
+          revealedToken={overviewRevealed}
+          mcpEndpointHint={mcpEndpointHint}
+          onCopy={onCopy}
+          onClose={() => setOverviewRevealed(null)}
+        />
+      )}
+
+      {overviewUsageTarget && (
+        <ServiceTokenUsageModal
+          targetName={overviewUsageTarget.name}
+          targetSubLabel={formatOverviewTargetContext(overviewUsageTarget)}
+          loading={overviewUsageLoading}
+          data={overviewUsageData}
+          onClose={() => setOverviewUsageTarget(null)}
+        />
       )}
     </div>
   );

@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, formatDate } from "../lib/api";
 import type { AuthAuditLogItem, AuthUser, UserRole } from "../lib/types";
 import { useAppShell } from "./layout/AppContext";
+import { UserServiceTokensDrawer } from "./settings/UserServiceTokensDrawer";
 import { useConfirm } from "./ui/ConfirmDialog";
 import { EditIcon, KeyIcon, LogoutIcon, PlusIcon, SearchIcon, ShieldIcon, TrashIcon } from "./ui/Icons";
 import { Modal } from "./ui/Modal";
@@ -38,10 +39,13 @@ const AUDIT_LABELS: Record<string, { label: string; tone: string }> = {
   "logout.local": { label: "本地登出", tone: "neutral" },
   "logout.global": { label: "全局登出", tone: "purple" },
   "settings.oidc.updated": { label: "更新 OIDC 配置", tone: "indigo" },
+  "service_token.created": { label: "签发 MCP 服务令牌", tone: "emerald" },
+  "service_token.revealed": { label: "复制 MCP 服务令牌", tone: "indigo" },
+  "service_token.revoked": { label: "删除/轮换 MCP 服务令牌", tone: "amber" },
 };
 
 export function UsersView() {
-  const { user: currentUser, refreshAuth } = useAppShell();
+  const { user: currentUser, refreshAuth, navigate } = useAppShell();
   const { toast } = useToast();
   const { confirm } = useConfirm();
 
@@ -72,6 +76,9 @@ export function UsersView() {
   // Reset password modal
   const [resetTarget, setResetTarget] = useState<AuthUser | null>(null);
   const [resetPwd, setResetPwd] = useState("");
+
+  // MCP service tokens drawer
+  const [tokenDrawerUser, setTokenDrawerUser] = useState<AuthUser | null>(null);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -396,6 +403,7 @@ export function UsersView() {
                     <th>角色</th>
                     <th>来源 &amp; 部门</th>
                     <th>状态 &amp; 会话</th>
+                    <th>MCP 令牌</th>
                     <th>最近登录</th>
                     <th style={{ textAlign: "right" }}>操作</th>
                   </tr>
@@ -457,11 +465,53 @@ export function UsersView() {
                             )}
                           </div>
                         </td>
+                        <td>
+                          {(() => {
+                            const personalCount = item.personalActiveTokenCount ?? 0;
+                            const totalCount = item.activeTokenCount ?? personalCount;
+                            const teamExtra = Math.max(0, totalCount - personalCount);
+                            if (personalCount > 0) {
+                              return (
+                                <span
+                                  className="badge badge-emerald num"
+                                  title={
+                                    teamExtra > 0
+                                      ? `个人空间 ${personalCount} 个有效令牌，所属团队空间另有 ${teamExtra} 个有效令牌`
+                                      : `个人空间 ${personalCount} 个有效令牌`
+                                  }
+                                >
+                                  {personalCount} 有效{teamExtra > 0 ? ` · +${teamExtra}` : ""}
+                                </span>
+                              );
+                            }
+                            if (teamExtra > 0) {
+                              return (
+                                <span
+                                  className="badge badge-indigo num"
+                                  title={`个人空间未配置，所属团队空间共有 ${teamExtra} 个有效令牌`}
+                                >
+                                  团队 {teamExtra}
+                                </span>
+                              );
+                            }
+                            return (
+                              <span style={{ color: "var(--ink-4)", fontSize: 12.5 }}>未配置</span>
+                            );
+                          })()}
+                        </td>
                         <td className="num" style={{ color: "var(--ink-3)", fontSize: 12.5, whiteSpace: "nowrap" }}>
                           {formatDate(item.lastLoginAt)}
                         </td>
                         <td>
                           <div className="row-actions">
+                            <button
+                              type="button"
+                              className="btn btn-soft btn-xs"
+                              title={`为「${item.displayName}」配置个人空间或团队空间的 MCP 服务令牌`}
+                              onClick={() => setTokenDrawerUser(item)}
+                            >
+                              MCP 令牌
+                            </button>
                             <button
                               type="button"
                               className="icon-btn"
@@ -737,6 +787,16 @@ export function UsersView() {
             </div>
           </form>
         </Modal>
+      )}
+
+      {/* User MCP Service Tokens Drawer */}
+      {tokenDrawerUser && (
+        <UserServiceTokensDrawer
+          user={tokenDrawerUser}
+          onClose={() => setTokenDrawerUser(null)}
+          onOpenFullPage={(userId) => navigate("settings", { tab: "tokens", userId })}
+          onMutated={() => void loadUsers()}
+        />
       )}
     </div>
   );

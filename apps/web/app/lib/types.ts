@@ -152,6 +152,8 @@ export interface AuthUser {
   createdAt: string;
   updatedAt: string;
   activeSessionCount?: number;
+  personalActiveTokenCount?: number;
+  activeTokenCount?: number;
 }
 
 export interface AuthSessionInfo {
@@ -556,7 +558,73 @@ export interface ServiceTokenItem {
   status: "active" | "expired" | "revoked";
   can_copy?: boolean;
   created_by_user_id: string | null;
+  created_by_display_name?: string | null;
+  created_by_username?: string | null;
+  created_by_is_admin?: boolean;
   created_at: string;
+}
+
+export interface AdminServiceTokenItem extends ServiceTokenItem {
+  tenant_name: string;
+  tenant_type: "personal" | "team";
+  tenant_disabled: boolean;
+  owner_user_id: string;
+  owner_display_name: string | null;
+  owner_username: string | null;
+  owner_employee_no: string | null;
+}
+
+export interface AdminServiceTokenWorkspaceSummary {
+  id: string;
+  name: string;
+  type: "personal" | "team";
+  disabled: boolean;
+  owner_user_id: string;
+  owner_display_name: string | null;
+  owner_username: string | null;
+  owner_employee_no: string | null;
+  member_count: number;
+  active_token_count: number;
+  total_token_count: number;
+}
+
+export interface AdminServiceTokenUserTarget {
+  id: string;
+  username: string;
+  display_name: string;
+  employee_no: string | null;
+  department: string | null;
+  email: string | null;
+  role: UserRole;
+  disabled: boolean;
+  personal_tenant: AdminServiceTokenWorkspaceSummary | null;
+  team_tenants: Array<{
+    id: string;
+    name: string;
+    role: TenantRole;
+    disabled: boolean;
+    active_token_count: number;
+    total_token_count: number;
+  }>;
+}
+
+export interface AdminServiceTokenTargetsResponse {
+  users: AdminServiceTokenUserTarget[];
+  team_tenants: AdminServiceTokenWorkspaceSummary[];
+  stats: {
+    total_active_tokens: number;
+    configured_users: number;
+    total_users: number;
+    configured_team_tenants: number;
+    total_team_tenants: number;
+  };
+}
+
+export interface AdminServiceTokensListResponse {
+  items: AdminServiceTokenItem[];
+  target_tenant: AdminServiceTokenWorkspaceSummary | null;
+  target_user: AdminServiceTokenUserTarget | null;
+  personal_tenant_initialized?: boolean;
 }
 
 export interface CreateServiceTokenResult {
@@ -570,12 +638,31 @@ export interface CreateServiceTokenResult {
   rotated_from_id?: string;
 }
 
+export interface AdminCreateServiceTokenResult extends CreateServiceTokenResult {
+  tenant_id: string;
+  tenant_name: string;
+  tenant_type: "personal" | "team";
+  owner_display_name: string | null;
+  owner_username: string | null;
+  owner_employee_no: string | null;
+  personal_tenant_created?: boolean;
+}
+
 export interface RevealServiceTokenResult {
   id: string;
   name: string;
   token: string;
   token_prefix: string;
   expires_at: string | null;
+}
+
+export interface AdminRevealServiceTokenResult extends RevealServiceTokenResult {
+  tenant_id: string;
+  tenant_name: string;
+  tenant_type: "personal" | "team";
+  owner_display_name: string | null;
+  owner_username: string | null;
+  owner_employee_no: string | null;
 }
 
 export interface ServiceTokenUsageResult {

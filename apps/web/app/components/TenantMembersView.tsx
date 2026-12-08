@@ -55,6 +55,9 @@ const TENANT_AUDIT_LABELS: Record<string, { label: string; tone: string }> = {
   "tenant.invitation.revoked": { label: "撤销邀请", tone: "amber" },
   "tenant.invitation.accepted": { label: "接受链接加入", tone: "emerald" },
   "tenant.invitation.auto_redeemed": { label: "OA 登录自动入组", tone: "emerald" },
+  "service_token.created": { label: "签发 MCP 服务令牌", tone: "emerald" },
+  "service_token.revealed": { label: "复制 MCP 服务令牌", tone: "indigo" },
+  "service_token.revoked": { label: "删除/轮换 MCP 服务令牌", tone: "amber" },
 };
 
 function PermissionPicker({

@@ -8,6 +8,7 @@ import {
   formatPollIntervalPhrase,
 } from "../lib/markdown";
 import type {
+  AdminServiceTokenTargetsResponse,
   DeliveryConfig,
   LlmConfig,
   Mp2RssConfig,
@@ -116,21 +117,24 @@ export function SettingsView() {
   const canWriteReports = hasPermission("reports:write");
   const canManageDelivery = hasPermission("settings:manage");
   const canManageTokens = hasPermission("tokens:manage");
+  const canAccessTokens = canManageTokens || isPlatformAdmin;
   const allowedSections = useMemo<SettingsSectionId[]>(() => {
     const sections: SettingsSectionId[] = [];
     if (isPlatformAdmin) sections.push("mp2rss", "llm");
     if (canWriteReports) sections.push("prompts");
     if (canManageDelivery) sections.push("delivery");
-    if (canManageTokens) sections.push("tokens");
+    if (canAccessTokens) sections.push("tokens");
     if (isPlatformAdmin) sections.push("oidc");
     return sections;
-  }, [canManageDelivery, canManageTokens, canWriteReports, isPlatformAdmin]);
+  }, [canAccessTokens, canManageDelivery, canWriteReports, isPlatformAdmin]);
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
     () => allowedSections[0] ?? "delivery",
   );
   const [loaded, setLoaded] = useState(false);
   const [activeTokenCount, setActiveTokenCount] = useState<number | null>(null);
+  const [adminTotalActiveTokens, setAdminTotalActiveTokens] = useState<number | null>(null);
+  const [tokenDeepLink, setTokenDeepLink] = useState<{ userId?: string; tenantId?: string }>({});
 
   const [mp2rss, setMp2Rss] = useState<Mp2RssConfig>(DEFAULT_MP2RSS);
   const [llm, setLlm] = useState<LlmConfig>(DEFAULT_LLM);
@@ -168,9 +172,17 @@ export function SettingsView() {
 
     if (typeof window !== "undefined") {
       setSiteOrigin(window.location.origin);
-      const tabParam = new URLSearchParams(window.location.search).get("tab");
+      const searchParams = new URLSearchParams(window.location.search);
+      const tabParam = searchParams.get("tab");
+      const userIdParam = searchParams.get("userId")?.trim() || undefined;
+      const tenantIdParam = searchParams.get("tenantId")?.trim() || undefined;
+      if (userIdParam || tenantIdParam) {
+        setTokenDeepLink({ userId: userIdParam, tenantId: tenantIdParam });
+      }
       if (tabParam && allowedSections.includes(tabParam as SettingsSectionId)) {
         setActiveSection(tabParam as SettingsSectionId);
+      } else if ((userIdParam || tenantIdParam) && allowedSections.includes("tokens")) {
+        setActiveSection("tokens");
       } else if (allowedSections.length > 0) {
         const fallback = allowedSections[0];
         setActiveSection(fallback);
@@ -187,6 +199,7 @@ export function SettingsView() {
       Promise<DeliveryConfig | null>,
       Promise<OidcConfig | null>,
       Promise<{ items: Array<{ status: string }> } | null>,
+      Promise<AdminServiceTokenTargetsResponse | null>,
     ] = [
       isPlatformAdmin ? api<Mp2RssConfig>("/v1/settings/mp2rss") : Promise.resolve(null),
       isPlatformAdmin ? api<LlmConfig>("/v1/settings/llm") : Promise.resolve(null),
@@ -198,10 +211,13 @@ export function SettingsView() {
       canManageTokens
         ? api<{ items: Array<{ status: string }> }>("/v1/service-tokens").catch(() => null)
         : Promise.resolve(null),
+      isPlatformAdmin
+        ? api<AdminServiceTokenTargetsResponse>("/v1/admin/service-tokens/targets").catch(() => null)
+        : Promise.resolve(null),
     ];
 
     Promise.all(requests)
-      .then(([m, l, p, d, o, tok]) => {
+      .then(([m, l, p, d, o, tok, adminTargets]) => {
         if (cancelled) return;
         const nextMp2Rss = m
           ? { ...DEFAULT_MP2RSS, ...m, pollIntervalSec: m.pollIntervalSec ?? DEFAULT_MP2RSS_POLL_INTERVAL_SEC }
@@ -219,6 +235,7 @@ export function SettingsView() {
         setActiveTokenCount(
           tok ? (tok.items ?? []).filter((item) => item.status === "active").length : null,
         );
+        setAdminTotalActiveTokens(adminTargets ? adminTargets.stats.total_active_tokens : null);
         setSaved({
           mp2rss: nextMp2Rss,
           llm: nextLlm,
@@ -512,19 +529,22 @@ export function SettingsView() {
     {
       id: "tokens",
       label: "MCP 服务令牌",
-      summary:
-        activeTokenCount !== null
+      summary: isPlatformAdmin
+        ? adminTotalActiveTokens !== null
+          ? `全平台 ${adminTotalActiveTokens} 个有效 · 支持按用户代配`
+          : "支持为全平台用户与空间配置令牌"
+        : activeTokenCount !== null
           ? `Octop 数字员工接入 · ${activeTokenCount} 个有效`
           : "Octop 数字员工接入令牌",
       icon: KeyIcon,
       statusText: !loaded
         ? "加载中"
-        : (activeTokenCount ?? 0) > 0
-          ? `${activeTokenCount} 个有效`
+        : ((isPlatformAdmin ? adminTotalActiveTokens : activeTokenCount) ?? 0) > 0
+          ? `${isPlatformAdmin ? adminTotalActiveTokens : activeTokenCount} 个有效`
           : "按需创建",
       tone: !loaded
         ? "neutral"
-        : (activeTokenCount ?? 0) > 0
+        : ((isPlatformAdmin ? adminTotalActiveTokens : activeTokenCount) ?? 0) > 0
           ? "emerald"
           : "neutral",
     },
@@ -564,7 +584,7 @@ export function SettingsView() {
   const visibleNavItems = allNavItems.filter((item) => {
     if (item.adminOnly) return isPlatformAdmin;
     if (item.id === "prompts") return canWriteReports;
-    if (item.id === "tokens") return canManageTokens;
+    if (item.id === "tokens") return canAccessTokens;
     return canManageDelivery;
   });
   const showModuleNav = visibleNavItems.length > 1;
@@ -661,12 +681,19 @@ export function SettingsView() {
         />
       )}
 
-      {effectiveSection === "tokens" && canManageTokens && (
+      {effectiveSection === "tokens" && canAccessTokens && (
         <ServiceTokensSettingsSection
           workspaceLabel={workspaceLabel}
+          currentTenantId={currentTenant?.id}
+          currentTenantType={currentTenant?.type}
+          isPlatformAdmin={isPlatformAdmin}
+          canManageCurrentTenantTokens={canManageTokens}
           siteOrigin={siteOrigin}
+          initialTargetUserId={tokenDeepLink.userId}
+          initialTargetTenantId={tokenDeepLink.tenantId}
           onCopy={(text, label) => void copyText(text, label)}
           onActiveCountChange={setActiveTokenCount}
+          onAdminTotalActiveChange={setAdminTotalActiveTokens}
         />
       )}
 
@@ -703,8 +730,8 @@ export function SettingsView() {
           <p>
             {isPlatformAdmin ? (
               <>
-                Mp2RSS、大模型与统一认证为<strong>平台级全局配置</strong>；研报系统提示词、报告投递通道与 MCP 服务令牌仅作用于当前工作空间{" "}
-                <strong>{workspaceLabel}</strong>。所有敏感密钥均经加密/哈希存储。
+                Mp2RSS、大模型与统一认证为<strong>平台级全局配置</strong>；研报系统提示词与报告投递通道作用于当前工作空间{" "}
+                <strong>{workspaceLabel}</strong>；MCP 服务令牌既支持本空间自助管理，也支持平台管理员集中为任意用户与工作空间配置。所有敏感密钥均经加密/哈希存储。
               </>
             ) : (
               <>
