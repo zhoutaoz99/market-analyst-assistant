@@ -76,7 +76,7 @@ function shortConvTime(iso: string): string {
 }
 
 export function AgentView({ initialReportId = "" }: { initialReportId?: string }) {
-  const { health, pendingAgentPrompt, consumeAgentPrompt, refreshShell } = useAppShell();
+  const { pendingAgentPrompt, consumeAgentPrompt, refreshShell } = useAppShell();
   const { toast } = useToast();
   const { confirm } = useConfirm();
 
@@ -673,7 +673,6 @@ export function AgentView({ initialReportId = "" }: { initialReportId?: string }
         <div className="pane-head">
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <h3>{active?.title || "智能报告助手"}</h3>
-            {health.llmModel && <span className="badge badge-indigo">{health.llmModel}</span>}
           </div>
           {availableReport && (
             <button

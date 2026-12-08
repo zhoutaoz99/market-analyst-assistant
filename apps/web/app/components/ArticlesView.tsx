@@ -311,9 +311,7 @@ export function ArticlesView({
                     </div>
 
                     {doc.summary_status === "ready" ? (
-                      <span className="badge badge-emerald">
-                        AI 摘要{doc.summary_model ? ` · ${doc.summary_model}` : ""}
-                      </span>
+                      <span className="badge badge-emerald">AI 摘要</span>
                     ) : doc.summary_status === "failed" ? (
                       <span className="badge badge-crimson">摘要生成失败</span>
                     ) : (

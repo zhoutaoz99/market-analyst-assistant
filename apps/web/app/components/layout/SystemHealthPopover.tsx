@@ -65,7 +65,7 @@ export function SystemHealthPopover({
           <strong>大语言模型 (LLM)</strong>
           <small>
             {health.llmConfigured
-              ? health.llmModel || "已配置 OpenAI-Compatible 模型"
+              ? "AI 摘要与研报分析服务已就绪"
               : isAdmin
                 ? "未配置 API Key"
                 : "待管理员配置模型"}

@@ -235,7 +235,7 @@ export function ArticleReaderDrawer({
                 <div className="reader-ai-head" style={{ marginBottom: 4 }}>
                   <span className="reader-ai-title">
                     <SparkleIcon width={14} height={14} />
-                    <span>AI 核心摘要{doc.summary_model ? ` · ${doc.summary_model}` : ""}</span>
+                    <span>AI 核心摘要</span>
                   </span>
                   <button type="button" className="btn btn-ghost btn-xs" onClick={() => void handleCopySummary()}>
                     <CopyIcon width={13} height={13} />
@@ -261,7 +261,7 @@ export function ArticleReaderDrawer({
                   <div className="reader-ai-head">
                     <span className="reader-ai-title">
                       <SparkleIcon width={15} height={15} />
-                      <span>AI 核心摘要{doc.summary_model ? ` · ${doc.summary_model}` : ""}</span>
+                      <span>AI 核心摘要</span>
                     </span>
                     <button type="button" className="btn btn-ghost btn-xs" onClick={() => void handleCopySummary()}>
                       <CopyIcon width={13} height={13} />

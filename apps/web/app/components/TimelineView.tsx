@@ -297,9 +297,7 @@ export function TimelineView({
                           {timeOnly(timelineDate(doc))}
                         </strong>
                         {doc.summary_status === "ready" && (
-                          <span className="badge badge-emerald">
-                            AI 摘要已就绪{doc.summary_model ? ` · ${doc.summary_model}` : ""}
-                          </span>
+                          <span className="badge badge-emerald">AI 摘要已就绪</span>
                         )}
                         {doc.summary_status === "pending" && <span className="badge badge-amber">摘要待生成</span>}
                         {doc.summary_status === "failed" && <span className="badge badge-crimson">摘要生成失败</span>}
