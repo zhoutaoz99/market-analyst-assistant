@@ -39,6 +39,17 @@ export class UpdateDeliverySettingsDto {
   @IsString() mailFrom!: string;
   @IsOptional() @IsString() webhookUrl?: string;
   @IsOptional() @IsString() webhookBearerToken?: string;
+  @IsOptional() @IsString() wecomBotId?: string;
+  @IsOptional() @IsString() wecomBotSecret?: string;
+  @IsOptional() @IsString() wecomDefaultChatId?: string;
+}
+
+export class PollWeComQrDto {
+  @IsString() scode!: string;
+}
+
+export class TestWeComDeliveryDto {
+  @IsOptional() @IsString() chatId?: string;
 }
 
 export class UpdateOidcSettingsDto {

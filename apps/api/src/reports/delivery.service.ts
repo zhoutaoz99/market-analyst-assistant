@@ -3,6 +3,7 @@ import nodemailer from "nodemailer";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import { SettingsService } from "../settings/settings.service";
+import { parseWeComChatIds, WeComBotService } from "../settings/wecom-bot.service";
 import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
 
 interface DeliverableReport {
@@ -16,7 +17,11 @@ interface DeliverableReport {
 
 @Injectable()
 export class DeliveryService {
-  constructor(private readonly db: PostgresService, private readonly settings: SettingsService) {}
+  constructor(
+    private readonly db: PostgresService,
+    private readonly settings: SettingsService,
+    private readonly wecomBot: WeComBotService,
+  ) {}
 
   async deliver(
     report: DeliverableReport,
@@ -38,6 +43,27 @@ export class DeliveryService {
       }
       if (channel === "webhook") {
         results.push(await this.deliverOne(report, "webhook", null, resolvedTenantId));
+      }
+      if (channel === "wecom") {
+        const config = await this.settings.getTenantDelivery(resolvedTenantId);
+        const explicitTargets = parseWeComChatIds(recipients);
+        const chatIds = explicitTargets.length
+          ? explicitTargets
+          : parseWeComChatIds(config.wecomDefaultChatId);
+        if (!chatIds.length) {
+          results.push(
+            await this.recordFailure(
+              report.id,
+              "wecom",
+              null,
+              "未配置企业微信接收人（请在投递设置中绑定或填写接收人 UserID）",
+            ),
+          );
+        } else {
+          for (const chatId of chatIds) {
+            results.push(await this.deliverOne(report, "wecom", chatId, resolvedTenantId));
+          }
+        }
       }
     }
     const delivered = results.some((item) => item.status === "delivered");
@@ -70,6 +96,20 @@ export class DeliveryService {
           subject: report.title,
           text: report.content_markdown,
           html: `<div style="font-family:system-ui;white-space:pre-wrap;line-height:1.7">${this.escapeHtml(report.content_markdown)}</div>`,
+        });
+      } else if (channel === "wecom") {
+        if (!config.wecomBotId || !config.wecomBotSecret) {
+          throw new Error("本工作空间尚未绑定企业微信 AI 机器人");
+        }
+        if (!recipient) {
+          throw new Error("未指定企业微信接收人 UserID");
+        }
+        await this.wecomBot.sendMarkdown({
+          botId: config.wecomBotId,
+          secret: config.wecomBotSecret,
+          chatId: recipient,
+          title: report.title,
+          markdown: report.content_markdown,
         });
       } else {
         if (!config.webhookUrl) throw new Error("本工作空间 Webhook URL 未配置");

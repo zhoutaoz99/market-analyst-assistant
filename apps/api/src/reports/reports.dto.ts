@@ -77,7 +77,7 @@ export class CreateReportScheduleDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(31) monthDay?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(3) quarterMonth?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(12) yearMonth?: number;
-  @IsArray() @IsIn(["email", "webhook"], { each: true }) channels!: string[];
+  @IsArray() @IsIn(["email", "webhook", "wecom"], { each: true }) channels!: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) recipients?: string[];
   @IsOptional() @IsString() @MaxLength(64) promptId?: string | null;
   @IsOptional() @IsString() @MaxLength(REPORT_SYSTEM_PROMPT_MAX_LENGTH) systemPrompt?: string | null;
@@ -94,7 +94,7 @@ export class GenerateReportDto {
   @IsOptional() @IsBoolean() saveAsDefaultPrompt?: boolean;
   @IsOptional() @ValidateNested() @Type(() => ReportPromptEntryDto) promptConfig?: ReportPromptEntryDto;
   @IsOptional() @IsBoolean() send?: boolean;
-  @IsOptional() @IsArray() @IsIn(["email", "webhook"], { each: true }) channels?: string[];
+  @IsOptional() @IsArray() @IsIn(["email", "webhook", "wecom"], { each: true }) channels?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) recipients?: string[];
 }
 

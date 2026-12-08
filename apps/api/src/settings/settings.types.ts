@@ -28,6 +28,9 @@ export interface DeliverySettings {
   mailFrom: string;
   webhookUrl: string;
   webhookBearerToken: string;
+  wecomBotId: string;
+  wecomBotSecret: string;
+  wecomDefaultChatId: string;
 }
 
 export type ReportPromptSettings = Record<ReportType, string>;

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -22,8 +23,13 @@ import {
   SkipTenantScope,
 } from "../auth/auth.decorators";
 import { AuthenticatedSession, PublicUser, RequestWithAuth } from "../auth/auth.types";
-import { UpdateDeliverySettingsDto } from "../settings/settings.dto";
+import {
+  PollWeComQrDto,
+  TestWeComDeliveryDto,
+  UpdateDeliverySettingsDto,
+} from "../settings/settings.dto";
 import { SettingsService } from "../settings/settings.service";
+import { parseWeComChatIds, WeComBotService } from "../settings/wecom-bot.service";
 import { TenantRequestContext } from "./tenant.types";
 import {
   AddTenantMemberDto,
@@ -41,6 +47,7 @@ export class TenantsController {
   constructor(
     private readonly tenants: TenantsService,
     private readonly settings: SettingsService,
+    private readonly wecomBot: WeComBotService,
   ) {}
 
   @SkipTenantScope()
@@ -236,6 +243,176 @@ export class TenantsController {
     @Body() dto: UpdateDeliverySettingsDto,
   ) {
     const next = await this.settings.updateTenantDelivery(ctx.tenantId, dto, actor.id);
+    if (next.wecomDefaultChatId) {
+      this.wecomBot.stopBackgroundListenerForTenant(ctx.tenantId);
+    } else if (next.wecomBotId && next.wecomBotSecret) {
+      const currentStatus = this.wecomBot.getBackgroundListenerStatus(ctx.tenantId);
+      if (currentStatus.state !== "listening" || currentStatus.botId !== next.wecomBotId) {
+        this.launchSilentWeComActivation(ctx, actor.id, next.wecomBotId, next.wecomBotSecret);
+      }
+    }
     return this.settings.publicView("delivery", next);
+  }
+
+  @RequirePermissions("settings:manage")
+  @HttpCode(HttpStatus.OK)
+  @Post("current/settings/delivery/wecom/qrcode/generate")
+  async generateWeComQrCode() {
+    return this.wecomBot.generateQrCode();
+  }
+
+  @RequirePermissions("settings:manage")
+  @HttpCode(HttpStatus.OK)
+  @Post("current/settings/delivery/wecom/qrcode/poll")
+  async pollWeComQrCode(
+    @CurrentTenant() ctx: TenantRequestContext,
+    @CurrentUser() actor: PublicUser,
+    @Body() dto: PollWeComQrDto,
+  ) {
+    const result = await this.wecomBot.pollQrCode(dto.scode);
+    if (result.status === "success" && result.botId && result.secret) {
+      const prev = await this.settings.getTenantDelivery(ctx.tenantId);
+      const next = await this.settings.updateTenantDelivery(
+        ctx.tenantId,
+        {
+          wecomBotId: result.botId,
+          wecomBotSecret: result.secret,
+        },
+        actor.id,
+      );
+      // Automatically start silent background activation if recipient is not yet set
+      // or a brand-new bot was just scanned.
+      const botChanged = prev.wecomBotId !== result.botId;
+      const activation =
+        !next.wecomDefaultChatId || botChanged
+          ? this.launchSilentWeComActivation(ctx, actor.id, result.botId, result.secret)
+          : this.wecomBot.getBackgroundListenerStatus(ctx.tenantId);
+      return {
+        status: "success",
+        botId: result.botId,
+        delivery: this.settings.publicView("delivery", next),
+        activation,
+      };
+    }
+    return {
+      status: result.status,
+      ...(result.reason ? { reason: result.reason } : {}),
+    };
+  }
+
+  @RequirePermissions("settings:manage")
+  @Get("current/settings/delivery/wecom/activation")
+  async getWeComActivationStatus(@CurrentTenant() ctx: TenantRequestContext) {
+    const delivery = await this.settings.getTenantDelivery(ctx.tenantId);
+    const activation = this.wecomBot.getBackgroundListenerStatus(ctx.tenantId);
+    return {
+      activation,
+      delivery: this.settings.publicView("delivery", delivery),
+    };
+  }
+
+  @RequirePermissions("settings:manage")
+  @HttpCode(HttpStatus.OK)
+  @Post("current/settings/delivery/wecom/capture-recipient")
+  async captureWeComRecipient(
+    @CurrentTenant() ctx: TenantRequestContext,
+    @CurrentUser() actor: PublicUser,
+  ) {
+    const current = await this.settings.getTenantDelivery(ctx.tenantId);
+    if (!current.wecomBotId || !current.wecomBotSecret) {
+      throw new BadRequestException("请先扫码绑定企业微信 AI 机器人");
+    }
+    const activation = this.launchSilentWeComActivation(
+      ctx,
+      actor.id,
+      current.wecomBotId,
+      current.wecomBotSecret,
+    );
+    return {
+      activation,
+      delivery: this.settings.publicView("delivery", current),
+    };
+  }
+
+  @RequirePermissions("settings:manage")
+  @HttpCode(HttpStatus.OK)
+  @Post("current/settings/delivery/wecom/test")
+  async testWeComDelivery(
+    @CurrentTenant() ctx: TenantRequestContext,
+    @Body() dto: TestWeComDeliveryDto,
+  ) {
+    const config = await this.settings.getTenantDelivery(ctx.tenantId);
+    if (!config.wecomBotId || !config.wecomBotSecret) {
+      throw new BadRequestException("当前工作空间尚未绑定企业微信 AI 机器人");
+    }
+    const targets = parseWeComChatIds(dto.chatId || config.wecomDefaultChatId);
+    if (!targets.length) {
+      throw new BadRequestException("尚未检测到接收人：请在企业微信打开机器人并发送“1”以完成激活");
+    }
+    const nowText = new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+    const markdown = [
+      `> 工作空间：**${ctx.tenant.name}**`,
+      `> 发送时间：${nowText}`,
+      "",
+      "企业微信 AI 机器人私聊投递通道连通正常！后续在「报告中心」手动投递或配置定时推送计划时勾选 **企业微信（私聊）**，研报将自动推送至此窗口。",
+    ].join("\n");
+
+    for (const chatId of targets) {
+      try {
+        await this.wecomBot.sendMarkdown({
+          botId: config.wecomBotId,
+          secret: config.wecomBotSecret,
+          chatId,
+          title: "市场情报助手 · 企业微信连通性测试",
+          markdown,
+        });
+      } catch (error) {
+        throw new BadRequestException(
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
+    return {
+      ok: true,
+      sentTo: targets,
+      message: `测试消息已成功推送至企业微信（${targets.join("、")}）`,
+    };
+  }
+
+  @RequirePermissions("settings:manage")
+  @Delete("current/settings/delivery/wecom")
+  async unbindWeComBot(
+    @CurrentTenant() ctx: TenantRequestContext,
+    @CurrentUser() actor: PublicUser,
+  ) {
+    this.wecomBot.stopBackgroundListenerForTenant(ctx.tenantId, true);
+    const next = await this.settings.clearTenantWeComBot(ctx.tenantId, actor.id);
+    return this.settings.publicView("delivery", next);
+  }
+
+  private launchSilentWeComActivation(
+    ctx: TenantRequestContext,
+    actorId: string,
+    botId: string,
+    secret: string,
+  ) {
+    return this.wecomBot.startBackgroundRecipientListener({
+      tenantId: ctx.tenantId,
+      botId,
+      secret,
+      workspaceName: ctx.tenant.name,
+      onCaptured: async (userId) => {
+        const latest = await this.settings.getTenantDelivery(ctx.tenantId);
+        const merged = parseWeComChatIds([
+          ...parseWeComChatIds(latest.wecomDefaultChatId),
+          userId,
+        ]).join(", ");
+        await this.settings.updateTenantDelivery(
+          ctx.tenantId,
+          { wecomDefaultChatId: merged },
+          actorId,
+        );
+      },
+    });
   }
 }

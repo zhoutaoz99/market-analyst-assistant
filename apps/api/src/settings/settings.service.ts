@@ -183,6 +183,9 @@ function defaultSetting<K extends SettingKey>(key: K): SettingsMap[K] {
     mailFrom: "",
     webhookUrl: "",
     webhookBearerToken: "",
+    wecomBotId: "",
+    wecomBotSecret: "",
+    wecomDefaultChatId: "",
   } satisfies DeliverySettings as SettingsMap[K];
 }
 
@@ -271,7 +274,7 @@ export class SettingsService {
     const secretFields: Record<SettingKey, string[]> = {
       llm: ["apiKey"],
       mp2rss: ["feedKey"],
-      delivery: ["smtpPassword", "webhookBearerToken"],
+      delivery: ["smtpPassword", "webhookBearerToken", "wecomBotSecret"],
       oidc: ["clientSecret"],
     };
     for (const field of secretFields[key]) {
@@ -309,6 +312,34 @@ export class SettingsService {
       smtpPassword: patch.smtpPassword || current.smtpPassword,
       webhookUrl: patch.webhookUrl ?? current.webhookUrl,
       webhookBearerToken: patch.webhookBearerToken || current.webhookBearerToken,
+      wecomBotId: patch.wecomBotId !== undefined ? patch.wecomBotId.trim() : current.wecomBotId,
+      wecomBotSecret: patch.wecomBotSecret?.trim() || current.wecomBotSecret,
+      wecomDefaultChatId:
+        patch.wecomDefaultChatId !== undefined
+          ? patch.wecomDefaultChatId.trim()
+          : current.wecomDefaultChatId,
+    };
+    const sealed = this.encrypt(JSON.stringify(next));
+    await this.db.query(
+      `INSERT INTO tenant_settings(tenant_id, key, value, updated_by_user_id, updated_at)
+       VALUES ($1, 'delivery', $2::jsonb, $3, now())
+       ON CONFLICT(tenant_id, key)
+       DO UPDATE SET value = EXCLUDED.value, updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = now()`,
+      [tenantId, JSON.stringify({ sealed }), updatedByUserId ?? null],
+    );
+    return next;
+  }
+
+  async clearTenantWeComBot(
+    tenantId: string,
+    updatedByUserId?: string | null,
+  ): Promise<DeliverySettings> {
+    const current = await this.getTenantDelivery(tenantId);
+    const next: DeliverySettings = {
+      ...current,
+      wecomBotId: "",
+      wecomBotSecret: "",
+      wecomDefaultChatId: "",
     };
     const sealed = this.encrypt(JSON.stringify(next));
     await this.db.query(
@@ -980,7 +1011,11 @@ export class SettingsService {
       mp2rssPollIntervalSec: mp2rss.pollIntervalSec,
       llmConfigured: Boolean(llm.apiKey),
       llmModel: llm.model || "",
-      deliveryConfigured: Boolean(delivery.smtpHost || delivery.webhookUrl),
+      deliveryConfigured: Boolean(
+        delivery.smtpHost ||
+          delivery.webhookUrl ||
+          (delivery.wecomBotId && delivery.wecomBotSecret),
+      ),
       oidcEnabled: Boolean(oidc.enabled && oidc.issuer && oidc.clientId && oidc.redirectUri),
     };
   }
