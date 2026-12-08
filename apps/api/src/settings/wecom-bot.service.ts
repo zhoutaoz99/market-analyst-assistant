@@ -53,9 +53,11 @@ export interface WeComSendMarkdownFileOptions {
   documentCount?: number;
   filename?: string;
   markdown: string;
-  /** Optional custom short intro sent right before the .md file attachment. */
+  /** AI-generated concise summary bullets (from reports.summary_markdown). */
+  aiSummary?: string | null;
+  /** Optional full custom intro card (e.g. connectivity test), overrides default wrapper. */
   summaryMarkdown?: string;
-  /** Whether to send a short title + excerpt intro before the .md file (default: true). */
+  /** Whether to send the intro card right before the .md file (default: true). */
   includeSummary?: boolean;
   wsUrl?: string;
   timeoutMs?: number;
@@ -204,51 +206,11 @@ export function buildWeComMarkdownFilename(title?: string, periodKey?: string): 
   return `${base || "市场情报研报"}.md`;
 }
 
-export function extractWeComSummaryLines(markdown: string, maxLines = 3, maxChars = 220): string[] {
-  if (!markdown) return [];
-  const stripped = markdown
-    .replace(/```[\s\S]*?```/g, "\n")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
-
-  const lines: string[] = [];
-  let totalChars = 0;
-
-  for (const rawLine of stripped.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    // Skip markdown headings, horizontal rules, tables, and blockquotes that look like metadata
-    if (/^#{1,6}\s+/.test(trimmed)) continue;
-    if (/^[-*_]{3,}$/.test(trimmed)) continue;
-    if (/^\|.*\|$/.test(trimmed)) continue;
-
-    const cleaned = trimmed
-      .replace(/^>\s*/, "")
-      .replace(/^[-*•+]\s+/, "")
-      .replace(/^\d+[.)、]\s*/, "")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/\*\*([^*]+)\*\*/g, "$1")
-      .replace(/__([^_]+)__/g, "$1")
-      .replace(/[*_~]/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
-
-    if (cleaned.length < 8) continue;
-    if (/^(统计周期|生成时间|覆盖范围|报告周期|报告类型|发布时间|时间范围)\s*[:：]/.test(cleaned)) {
-      continue;
-    }
-
-    const remaining = maxChars - totalChars;
-    if (remaining < 16) break;
-    const item = cleaned.length > Math.min(90, remaining)
-      ? `${cleaned.slice(0, Math.min(90, remaining)).trim()}…`
-      : cleaned;
-    lines.push(item);
-    totalChars += item.length;
-    if (lines.length >= maxLines || totalChars >= maxChars) break;
-  }
-
-  return lines;
+function formatFileSizeLabel(bytes?: number): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  return kb >= 10 ? `${Math.round(kb)} KB` : `${kb.toFixed(1)} KB`;
 }
 
 export function buildWeComFileSummaryMarkdown(options: {
@@ -257,36 +219,44 @@ export function buildWeComFileSummaryMarkdown(options: {
   periodKey?: string;
   sourceCount?: number;
   documentCount?: number;
-  markdown: string;
+  fileSizeBytes?: number;
+  aiSummary?: string | null;
 }): string {
   const title = options.title?.trim() || "市场情报研报";
   const metaParts: string[] = [];
   const typeLabel = options.reportType ? REPORT_TYPE_ZH[options.reportType] : "";
-  if (typeLabel) metaParts.push(`**类型**：${typeLabel}`);
+  if (typeLabel) metaParts.push(`**${typeLabel}**`);
+
   const displayPeriod = normalizeDisplayPeriodKey(options.periodKey);
-  if (displayPeriod) metaParts.push(`**周期**：${displayPeriod}`);
+  if (displayPeriod) metaParts.push(displayPeriod);
+
   if (typeof options.sourceCount === "number" && options.sourceCount > 0) {
     const docText =
       typeof options.documentCount === "number" && options.documentCount > 0
         ? ` / ${options.documentCount} 篇文章`
         : "";
-    metaParts.push(`**覆盖**：${options.sourceCount} 个来源${docText}`);
+    metaParts.push(`${options.sourceCount} 个来源${docText}`);
   } else if (typeof options.documentCount === "number" && options.documentCount > 0) {
-    metaParts.push(`**覆盖**：${options.documentCount} 篇文章`);
+    metaParts.push(`${options.documentCount} 篇文章`);
   }
 
-  const excerptLines = extractWeComSummaryLines(options.markdown);
-  const sections: string[] = [`### 📄 ${title}`];
+  const blocks: string[] = [`### 📄 ${title}`];
   if (metaParts.length) {
-    sections.push(`> ${metaParts.join(" · ")}`);
+    blocks.push(`> ${metaParts.join(" · ")}`);
   }
-  if (excerptLines.length) {
-    sections.push(
-      `**核心导读**\n${excerptLines.map((line) => `- ${line}`).join("\n")}`,
-    );
+
+  const cleanSummary = options.aiSummary?.trim() ?? "";
+  if (cleanSummary) {
+    blocks.push(`**核心导读**\n${cleanSummary}`);
   }
-  sections.push("📎 完整研报已打包为下方 Markdown 文档，点击即可查看全文。");
-  return sections.join("\n\n");
+
+  const sizeLabel = formatFileSizeLabel(options.fileSizeBytes);
+  blocks.push(
+    sizeLabel
+      ? `📎 完整研报（${sizeLabel}）见下方文档，点击即可查看全文。`
+      : "📎 完整研报见下方 Markdown 文档，点击即可查看全文。",
+  );
+  return blocks.join("\n\n");
 }
 
 export function buildWeComMarkdownDocument(title: string | undefined, markdown: string): Buffer {
@@ -1088,7 +1058,8 @@ export class WeComBotService implements OnModuleDestroy {
                 periodKey: options.periodKey,
                 sourceCount: options.sourceCount,
                 documentCount: options.documentCount,
-                markdown: options.markdown ?? "",
+                fileSizeBytes: totalSize,
+                aiSummary: options.aiSummary,
               });
             if (summaryContent) {
               await session.sendAndWaitAck(

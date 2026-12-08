@@ -1,3 +1,5 @@
+import { normalizeAiReportSummary } from "../src/llm/llm.service";
+import { buildReportSummaryPrompts } from "../src/llm/prompts/report-summary.prompts";
 import { DeliveryService } from "../src/reports/delivery.service";
 import {
   buildWeComFileSummaryMarkdown,
@@ -368,7 +370,7 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
     service.onModuleDestroy();
   });
 
-  test("buildWeComMarkdownFilename strips internal manual period keys and appends .md", () => {
+  test("buildWeComMarkdownFilename & buildWeComFileSummaryMarkdown wrap pure AI summary cleanly", () => {
     expect(buildWeComMarkdownFilename("益生菌/行业:日报*", "2026-12-08")).toBe(
       "2026-12-08 益生菌 行业 日报.md",
     );
@@ -379,23 +381,52 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
       "2026-12-08 市场日报.md",
     );
 
-    const summary = buildWeComFileSummaryMarkdown({
-      title: "2026年12月 通用行业月报",
+    const normalized = normalizeAiReportSummary(
+      "```markdown\n1. **合规里程碑落地**：婴幼儿可用菌株名单扩至 20 株，国产母乳源菌株完成准入闭环。\n2. **产能与商业化提速**：头部菌株企业集中释放新产线投产与临床验证进展。\n```",
+    );
+    expect(normalized.startsWith("1. **合规里程碑落地**")).toBe(true);
+    expect(normalized).not.toContain("```");
+
+    const prompts = buildReportSummaryPrompts({
+      title: "2026年12月 市场月报",
+      reportType: "monthly",
+      contentMarkdown: "正文中保留原始字面量 {{report_title}} 不被二次展开。",
+    });
+    expect(prompts.systemPrompt).toContain("3 条精炼的中文编号要点");
+    expect(prompts.userPrompt).toContain("报告标题：2026年12月 市场月报");
+    expect(prompts.userPrompt).toContain("报告类型：月报");
+    expect(prompts.userPrompt).toContain("原始字面量 {{report_title}}");
+
+    const summaryCard = buildWeComFileSummaryMarkdown({
+      title: "2026年12月 通用市场情报月报（益生菌与生物制造专题）",
       reportType: "monthly",
       periodKey: "manual:monthly:2026-12-07-183742",
-      sourceCount: 12,
-      documentCount: 86,
-      markdown:
-        "# 2026年12月 通用行业月报\n\n> 统计周期：2026-12\n\n## 一、核心动态\n- 头部益生菌企业公布新产能落地计划并扩大临床验证投入。\n- 行业监管标准进一步收紧，推动原料溯源透明化。",
+      sourceCount: 8,
+      documentCount: 12,
+      fileSizeBytes: 23552,
+      aiSummary: normalized,
     });
-    expect(summary).toContain("### 📄 2026年12月 通用行业月报");
-    expect(summary).toContain("**类型**：月报");
-    expect(summary).toContain("12 个来源 / 86 篇文章");
-    expect(summary).toContain("头部益生菌企业公布新产能落地计划");
-    expect(summary).not.toContain("manual:");
+
+    expect(summaryCard).toContain("### 📄 2026年12月 通用市场情报月报（益生菌与生物制造专题）");
+    expect(summaryCard).toContain("> **月报** · 8 个来源 / 12 篇文章");
+    expect(summaryCard).toContain("**核心导读**");
+    expect(summaryCard).toContain("1. **合规里程碑落地**：婴幼儿可用菌株名单扩至 20 株，国产母乳源菌株完成准入闭环。");
+    expect(summaryCard).toContain("完整研报（23 KB）");
+    expect(summaryCard).not.toContain("manual:");
+
+    // Without AI summary, renders clean header + attachment notice without regex scraping body
+    const minimalCard = buildWeComFileSummaryMarkdown({
+      title: "市场简报",
+      reportType: "daily",
+      fileSizeBytes: 4096,
+      aiSummary: null,
+    });
+    expect(minimalCard).toContain("### 📄 市场简报");
+    expect(minimalCard).not.toContain("**核心导读**");
+    expect(minimalCard).toContain("完整研报（4.0 KB）");
   });
 
-  test("sendMarkdownFile uploads .md media, sends summary card first, then msgtype=file", async () => {
+  test("sendMarkdownFile uploads .md media, sends AI summary card first, then msgtype=file", async () => {
     let lastWs: MockWeComWs | null = null;
     const service = WeComBotService.createForTesting({
       wsFactory: () => {
@@ -437,6 +468,7 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
       sourceCount: 8,
       documentCount: 24,
       markdown: "## 核心要点\n\n今日重点动态一：国内益生菌临床研究迎来多项政策利好。",
+      aiSummary: "1. **政策利好落地**：国内益生菌临床研究迎来多项鼓励举措。",
     });
 
     expect(result.mediaId).toBe("med_xyz_999");
@@ -456,7 +488,7 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
     expect(decoded).toContain("# 市场情报日报");
     expect(decoded).toContain("## 核心要点");
 
-    // Frame 4: short summary markdown card
+    // Frame 4: AI summary markdown card
     expect(lastWs!.sentFrames[4]).toMatchObject({
       cmd: "aibot_send_msg",
       body: {
@@ -466,6 +498,7 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
     });
     const summaryBody = lastWs!.sentFrames[4].body as { markdown: { content: string } };
     expect(summaryBody.markdown.content).toContain("### 📄 市场情报日报");
+    expect(summaryBody.markdown.content).toContain("1. **政策利好落地**");
     expect(summaryBody.markdown.content).toContain("8 个来源 / 24 篇文章");
 
     // Frame 5: .md file attachment right below summary
@@ -479,7 +512,7 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
     });
   });
 
-  test("DeliveryService delivers wecom reports as .md file by default and supports markdown mode", async () => {
+  test("DeliveryService uses stored summary_markdown and lazily generates AI summary when missing", async () => {
     const queries: Array<{ sql: string; params: unknown[] }> = [];
     const db = {
       query: jest.fn(async (sql: string, params: unknown[] = []) => {
@@ -511,13 +544,19 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
         size: 120,
       })),
     };
+    const llm = {
+      generateReportSummary: jest.fn(async () => "1. **AI 补全导读**：今日行业核心动态总结。"),
+    };
 
-    const delivery = new DeliveryService(db as never, settings as never, wecomBot as never);
+    const delivery = new DeliveryService(db as never, settings as never, wecomBot as never, llm as never);
+
+    // Case 1: legacy report without summary_markdown triggers on-demand AI generation & DB cache write
     const results = await delivery.deliver(
       {
         id: "rpt_1",
         tenant_id: "tnt_1",
         title: "2026-12-07 市场日报",
+        summary_markdown: null,
         content_markdown: "今日研报正文",
         report_type: "daily",
         period_key: "2026-12-07",
@@ -530,6 +569,15 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
     );
 
     expect(results).toEqual([{ channel: "wecom", recipient: "0073", status: "delivered" }]);
+    expect(llm.generateReportSummary).toHaveBeenCalledTimes(1);
+    expect(
+      queries.some(
+        (q) =>
+          q.sql.includes("UPDATE reports SET summary_markdown=$2") &&
+          q.params[0] === "rpt_1" &&
+          q.params[1] === "1. **AI 补全导读**：今日行业核心动态总结。",
+      ),
+    ).toBe(true);
     expect(wecomBot.sendMarkdownFile).toHaveBeenCalledWith({
       botId: "aib_tenant_1",
       secret: "sec_tenant_1",
@@ -540,8 +588,34 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
       sourceCount: 6,
       documentCount: 18,
       markdown: "今日研报正文",
+      aiSummary: "1. **AI 补全导读**：今日行业核心动态总结。",
     });
     expect(wecomBot.sendMarkdown).not.toHaveBeenCalled();
     expect(queries.some((q) => q.sql.includes("UPDATE reports SET status=$2") && q.params[1] === "sent")).toBe(true);
+
+    // Case 2: report already has summary_markdown -> reuses directly without calling LLM again
+    llm.generateReportSummary.mockClear();
+    await delivery.deliver(
+      {
+        id: "rpt_2",
+        tenant_id: "tnt_1",
+        title: "2026-12-08 市场日报",
+        summary_markdown: "1. **已有导读**：直接复用已缓存的 AI 导读。",
+        content_markdown: "研报正文二",
+        report_type: "daily",
+        period_key: "2026-12-08",
+        source_count: 5,
+        document_count: 10,
+      },
+      ["wecom"],
+      [],
+      "tnt_1",
+    );
+    expect(llm.generateReportSummary).not.toHaveBeenCalled();
+    expect(wecomBot.sendMarkdownFile).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        aiSummary: "1. **已有导读**：直接复用已缓存的 AI 导读。",
+      }),
+    );
   });
 });

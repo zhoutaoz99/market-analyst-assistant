@@ -110,5 +110,6 @@ export class UpdateReportPromptsDto {
 export class UpdateReportContentDto {
   @IsOptional() @IsString() title?: string;
   @IsString() contentMarkdown!: string;
+  @IsOptional() @IsString() @MaxLength(4000) summaryMarkdown?: string;
   @IsOptional() @IsString() editInstruction?: string;
 }

@@ -1,7 +1,8 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
 import nodemailer from "nodemailer";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
+import { LlmService } from "../llm/llm.service";
 import { SettingsService } from "../settings/settings.service";
 import { parseWeComChatIds, WeComBotService } from "../settings/wecom-bot.service";
 import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
@@ -10,6 +11,7 @@ interface DeliverableReport {
   id: string;
   tenant_id?: string | null;
   title: string;
+  summary_markdown?: string | null;
   content_markdown: string;
   report_type: string;
   period_key: string;
@@ -19,10 +21,13 @@ interface DeliverableReport {
 
 @Injectable()
 export class DeliveryService {
+  private readonly logger = new Logger(DeliveryService.name);
+
   constructor(
     private readonly db: PostgresService,
     private readonly settings: SettingsService,
     private readonly wecomBot: WeComBotService,
+    @Optional() private readonly llm?: LlmService,
   ) {}
 
   async deliver(
@@ -115,6 +120,7 @@ export class DeliveryService {
             markdown: report.content_markdown,
           });
         } else {
+          const aiSummary = await this.ensureReportAiSummary(report);
           await this.wecomBot.sendMarkdownFile({
             botId: config.wecomBotId,
             secret: config.wecomBotSecret,
@@ -125,6 +131,7 @@ export class DeliveryService {
             sourceCount: typeof report.source_count === "number" ? report.source_count : undefined,
             documentCount: typeof report.document_count === "number" ? report.document_count : undefined,
             markdown: report.content_markdown,
+            aiSummary,
           });
         }
       } else {
@@ -141,6 +148,7 @@ export class DeliveryService {
               type: report.report_type,
               period: report.period_key,
               title: report.title,
+              summary_markdown: report.summary_markdown ?? "",
               content_markdown: report.content_markdown,
             },
           }),
@@ -155,6 +163,39 @@ export class DeliveryService {
       return { channel, recipient, status: "delivered" };
     } catch (error) {
       return this.recordFailure(report.id, channel, recipient, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private async ensureReportAiSummary(report: DeliverableReport): Promise<string | null> {
+    const existing = report.summary_markdown?.trim();
+    if (existing) return existing;
+    const content = report.content_markdown?.trim();
+    if (!content || typeof this.llm?.generateReportSummary !== "function") {
+      return null;
+    }
+    try {
+      const generated = await this.llm.generateReportSummary({
+        title: report.title,
+        contentMarkdown: content,
+        reportType: report.report_type,
+      });
+      const cleaned = generated.trim();
+      if (!cleaned) return null;
+      report.summary_markdown = cleaned;
+      await this.db
+        .query("UPDATE reports SET summary_markdown=$2, updated_at=now() WHERE id=$1", [
+          report.id,
+          cleaned,
+        ])
+        .catch(() => undefined);
+      return cleaned;
+    } catch (error) {
+      this.logger.warn(
+        `On-demand AI report summary generation failed (${report.id}): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
     }
   }
 

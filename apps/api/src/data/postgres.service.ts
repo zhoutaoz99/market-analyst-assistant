@@ -245,6 +245,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         report_type VARCHAR(16) NOT NULL,
         period_key TEXT NOT NULL,
         title TEXT NOT NULL,
+        summary_markdown TEXT,
         content_markdown TEXT NOT NULL DEFAULT '',
         source_count INTEGER NOT NULL DEFAULT 0,
         document_count INTEGER NOT NULL DEFAULT 0,
@@ -259,6 +260,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
+      ALTER TABLE reports ADD COLUMN IF NOT EXISTS summary_markdown TEXT;
       ALTER TABLE reports ADD COLUMN IF NOT EXISTS prompt_id VARCHAR(64);
       ALTER TABLE reports ADD COLUMN IF NOT EXISTS prompt_name TEXT;
       ALTER TABLE reports ADD COLUMN IF NOT EXISTS system_prompt TEXT;

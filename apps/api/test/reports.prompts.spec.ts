@@ -606,10 +606,11 @@ describe("custom report system prompts", () => {
             ...current,
             title: params[2],
             content_markdown: params[3],
-            source_count: params[4],
-            document_count: params[5],
+            summary_markdown: params[4],
+            source_count: params[5],
+            document_count: params[6],
             status: "generated",
-            model: params[6],
+            model: params[7],
             error: null,
           });
         }

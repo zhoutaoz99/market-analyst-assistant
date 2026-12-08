@@ -1,5 +1,6 @@
 import { BadGatewayException, BadRequestException, Injectable } from "@nestjs/common";
 import { SettingsService } from "../settings/settings.service";
+import { buildReportSummaryPrompts } from "./prompts/report-summary.prompts";
 
 export interface LlmToolCall {
   id: string;
@@ -58,6 +59,17 @@ export class LlmService {
     ]);
     if (!result.content) throw new BadGatewayException("LLM 未返回有效的总结内容");
     return { content: result.content, model: result.model };
+  }
+
+  async generateReportSummary(input: {
+    title: string;
+    contentMarkdown: string;
+    reportType?: string;
+  }): Promise<string> {
+    if (!input.contentMarkdown.trim()) return "";
+    const { systemPrompt, userPrompt } = buildReportSummaryPrompts(input);
+    const result = await this.complete(systemPrompt, userPrompt);
+    return normalizeAiReportSummary(result.content);
   }
 
   async chat(messages: LlmChatMessage[], tools?: LlmToolDefinition[], signal?: AbortSignal) {
@@ -232,4 +244,12 @@ function createAbortError(): Error {
   const error = new Error("已停止生成");
   error.name = "AbortError";
   return error;
+}
+
+export function normalizeAiReportSummary(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^```(?:markdown|md)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
 }

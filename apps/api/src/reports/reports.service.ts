@@ -335,11 +335,12 @@ export class ReportsService implements OnModuleInit {
       sourceCount = Number(counts.rows[0]?.source_count ?? 0);
     }
     const reportId = createId("rpt");
+    const summaryMarkdown = await this.generateAiSummarySafely(title, content, input.reportType);
     await this.db.transaction(async (client) => {
       await client.query(
-        `INSERT INTO reports(id,tenant_id,created_by_user_id,report_type,period_key,title,content_markdown,source_count,
+        `INSERT INTO reports(id,tenant_id,created_by_user_id,report_type,period_key,title,summary_markdown,content_markdown,source_count,
            document_count,status,model,generated_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'generated',$10,now())`,
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'generated',$11,now())`,
         [
           reportId,
           tenantId,
@@ -347,6 +348,7 @@ export class ReportsService implements OnModuleInit {
           input.reportType,
           `agent:${new Date().toISOString()}:${reportId}`,
           title,
+          summaryMarkdown,
           content,
           sourceCount,
           documentCount,
@@ -369,6 +371,48 @@ export class ReportsService implements OnModuleInit {
     editSource: "manual" | "agent" = "manual",
   ) {
     if (!dto.contentMarkdown.trim()) throw new ConflictException("报告正文不能为空");
+    const existingRes = await this.db.query<{
+      title: string;
+      content_markdown: string;
+      summary_markdown: string | null;
+      report_type: string;
+      status: string;
+    }>(
+      "SELECT title,content_markdown,summary_markdown,report_type,status FROM reports WHERE id=$1 AND tenant_id=$2",
+      [id, tenantId],
+    );
+    if (!existingRes.rowCount) throw new NotFoundException("报告不存在");
+    const existing = existingRes.rows[0];
+    if (existing.status === "pending") {
+      throw new ConflictException("报告正在后台生成中，请稍候完成后再编辑");
+    }
+
+    const normalizedPreview = normalizeReportDocument({
+      contentMarkdown: dto.contentMarkdown,
+      title: dto.title,
+      fallbackTitle: existing.title,
+    });
+    const explicitSummary = dto.summaryMarkdown !== undefined ? dto.summaryMarkdown.trim() : undefined;
+    const contentChanged =
+      normalizedPreview.contentMarkdown !== existing.content_markdown ||
+      normalizedPreview.title !== existing.title;
+
+    let nextSummary: string | null = existing.summary_markdown ?? null;
+    if (explicitSummary !== undefined && explicitSummary.length > 0) {
+      nextSummary = explicitSummary;
+    } else if (explicitSummary === "" || contentChanged || !existing.summary_markdown?.trim()) {
+      const refreshed = await this.generateAiSummarySafely(
+        normalizedPreview.title,
+        normalizedPreview.contentMarkdown,
+        existing.report_type,
+      );
+      if (refreshed) {
+        nextSummary = refreshed;
+      } else if (explicitSummary === "") {
+        nextSummary = null;
+      }
+    }
+
     await this.db.transaction(async (client) => {
       const current = await client.query<{ title: string; content_markdown: string; status: string }>(
         "SELECT title,content_markdown,status FROM reports WHERE id=$1 AND tenant_id=$2 FOR UPDATE",
@@ -404,9 +448,9 @@ export class ReportsService implements OnModuleInit {
         [createId("rv"), id, savedVersion, nextTitle, content, editSource, dto.editInstruction?.trim() || null],
       );
       await client.query(
-        `UPDATE reports SET title=$3,content_markdown=$4,status='generated',error=NULL,
+        `UPDATE reports SET title=$3,content_markdown=$4,summary_markdown=$5,status='generated',error=NULL,
            updated_at=now() WHERE id=$1 AND tenant_id=$2`,
-        [id, tenantId, nextTitle, content],
+        [id, tenantId, nextTitle, content, nextSummary],
       );
     });
     return this.getReport(tenantId, id);
@@ -577,17 +621,23 @@ export class ReportsService implements OnModuleInit {
           contentMarkdown: result.contentMarkdown,
           fallbackTitle: effectiveDefaultTitle,
         });
+        const summaryMarkdown = await this.generateAiSummarySafely(
+          normalized.title,
+          normalized.contentMarkdown,
+          options.reportType,
+        );
 
         await this.db.query(
           `UPDATE reports
-           SET title=$3, content_markdown=$4, source_count=$5, document_count=$6,
-               status='generated', model=$7, error=NULL, generated_at=now(), updated_at=now()
+           SET title=$3, content_markdown=$4, summary_markdown=$5, source_count=$6, document_count=$7,
+               status='generated', model=$8, error=NULL, generated_at=now(), updated_at=now()
            WHERE id=$1 AND tenant_id=$2`,
           [
             reportId,
             tenantId,
             normalized.title,
             normalized.contentMarkdown,
+            summaryMarkdown,
             result.sourceCount,
             result.documentCount,
             result.model,
@@ -672,6 +722,7 @@ export class ReportsService implements OnModuleInit {
     let documentCount = 0;
     let title = defaultTitle;
     let content = "";
+    let summaryMarkdown: string | null = null;
     let model = "rule-based";
     let status = "generated";
     let failure: string | null = null;
@@ -729,6 +780,7 @@ export class ReportsService implements OnModuleInit {
         title = normalized.title;
         content = normalized.contentMarkdown;
         model = completion.model;
+        summaryMarkdown = await this.generateAiSummarySafely(title, content, options.reportType);
       }
     } catch (error) {
       const normalized = normalizeReportDocument({
@@ -743,10 +795,10 @@ export class ReportsService implements OnModuleInit {
 
     try {
       await this.db.query(
-        `INSERT INTO reports(id,tenant_id,created_by_user_id,schedule_id,report_type,period_key,title,content_markdown,source_count,
+        `INSERT INTO reports(id,tenant_id,created_by_user_id,schedule_id,report_type,period_key,title,summary_markdown,content_markdown,source_count,
            document_count,status,model,error,prompt_id,prompt_name,system_prompt,generated_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::varchar(24),$12,$13,$14,$15,$16,
-           CASE WHEN $11::text='generated' THEN now() ELSE NULL END)`,
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::varchar(24),$13,$14,$15,$16,$17,
+           CASE WHEN $12::text='generated' THEN now() ELSE NULL END)`,
         [
           reportId,
           tenantId,
@@ -755,6 +807,7 @@ export class ReportsService implements OnModuleInit {
           options.reportType,
           periodKey,
           title,
+          summaryMarkdown,
           content,
           sourceCount,
           documentCount,
@@ -783,6 +836,32 @@ export class ReportsService implements OnModuleInit {
     if (report.status === "pending") throw new ConflictException("报告正在后台生成中，请稍候完成后再投递");
     if (report.status === "failed") throw new ConflictException("失败的报告不能发送，请先重新生成");
     return this.delivery.deliver(report as never, channels ?? ["email"], recipients ?? [], tenantId);
+  }
+
+  private async generateAiSummarySafely(
+    title: string,
+    contentMarkdown: string,
+    reportType?: string,
+  ): Promise<string | null> {
+    const trimmed = contentMarkdown.trim();
+    if (!trimmed || trimmed.includes("本期暂无符合条件的新文章") || typeof this.llm?.generateReportSummary !== "function") {
+      return null;
+    }
+    try {
+      const summary = await this.llm.generateReportSummary({
+        title,
+        contentMarkdown: trimmed,
+        reportType,
+      });
+      return summary.trim() || null;
+    } catch (error) {
+      this.logger.warn(
+        `AI report summary generation skipped (${title}): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
   }
 
   private async resolveSystemPrompt(
