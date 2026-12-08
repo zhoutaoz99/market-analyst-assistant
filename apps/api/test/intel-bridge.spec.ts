@@ -4,8 +4,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { PostgresService } from "../src/data/postgres.service";
 import { ReportsService } from "../src/reports/reports.service";
-import { IntelBridgeRunContext, IntelBridgeService } from "../src/agent/workspace/intel-bridge.service";
+import {
+  IntelBridgeRunContext,
+  IntelBridgeService,
+  MAX_UDS_SOCKET_PATH_BYTES,
+} from "../src/agent/workspace/intel-bridge.service";
 import { WorkspacePathGuard } from "../src/agent/workspace/workspace-guard";
+import { WorkspaceService } from "../src/agent/workspace/workspace.service";
 
 describe("IntelBridgeService (multi-tenant domain bridge & UDS IPC)", () => {
   let workspaceDir: string;
@@ -295,6 +300,59 @@ describe("IntelBridgeService (multi-tenant domain bridge & UDS IPC)", () => {
     } finally {
       await handle.close();
     }
+  });
+
+  it("keeps UDS bridge paths short for long tenant + report job IDs and rejects paths exceeding sun_path limit", async () => {
+    const workspaceService = new WorkspaceService();
+    const tenantId = "tnt_b0fba6b2033f474ab3ef7f361319156b";
+    const conversationId = "rptjob_rpt_fb6d320cce4943c68d4f1bbed6ae2f23";
+    const bridgeDir = workspaceService.getBridgeDir(tenantId, conversationId);
+
+    const db = {
+      query: jest.fn().mockResolvedValue({ rowCount: 0, rows: [] }),
+    } as unknown as PostgresService;
+    const bridge = new IntelBridgeService(db, {} as ReportsService);
+
+    const handle = await bridge.openRunBridge(
+      {
+        tenantId,
+        userId: "usr_1",
+        conversationId,
+        canWriteReports: false,
+        workspaceDir,
+        bridgeDir,
+        guard,
+      },
+      { transport: "uds", socketDir: bridgeDir },
+    );
+
+    try {
+      expect(handle.socketPath).toBeTruthy();
+      expect(Buffer.byteLength(handle.socketPath!, "utf8")).toBeLessThanOrEqual(
+        MAX_UDS_SOCKET_PATH_BYTES,
+      );
+      const res = await postUds(handle.socketPath!, handle.token, { argv: ["groups"] });
+      expect(res.status).toBe(200);
+      expect(res.body.ok).toBe(true);
+    } finally {
+      await handle.close();
+      await fs.rm(bridgeDir, { recursive: true, force: true });
+    }
+
+    const tooLongDir = path.join(workspaceDir, "a".repeat(100));
+    await expect(
+      bridge.openRunBridge(
+        {
+          tenantId,
+          userId: "usr_1",
+          conversationId,
+          canWriteReports: false,
+          workspaceDir,
+          guard,
+        },
+        { transport: "uds", socketDir: tooLongDir },
+      ),
+    ).rejects.toThrow("Unix Domain Socket 路径过长");
   });
 });
 

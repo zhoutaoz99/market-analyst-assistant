@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -26,10 +27,40 @@ export interface WorkspaceSession {
 const DEFAULT_WORKSPACE_TTL_MS = Math.max(Number(process.env.AGENT_WORKSPACE_TTL_HOURS ?? 24), 1) * 3600_000;
 const CLEANUP_INTERVAL_MS = 30 * 60_000;
 
+export function resolveDefaultBridgeRoot(): string {
+  const configured = process.env.AGENT_BRIDGE_ROOT?.trim();
+  if (configured) return configured;
+  const uidSuffix = typeof process.getuid === "function" ? `-${process.getuid()}` : "";
+  const baseTmp =
+    process.platform !== "win32" && Buffer.byteLength(os.tmpdir(), "utf8") > 40
+      ? "/tmp"
+      : os.tmpdir();
+  return path.join(baseTmp, `wec-brg${uidSuffix}`);
+}
+
+/**
+ * Generates a short deterministic per-session bridge directory so Unix Domain Socket
+ * paths always stay well below Linux's 108-byte (107 + NUL) `sun_path` kernel limit.
+ */
+export function buildShortBridgeDir(
+  bridgeRoot: string,
+  tenantId: string,
+  conversationId: string,
+): string {
+  const safeTenant = sanitizeWorkspaceSegment(tenantId, "tenant");
+  const safeConv = sanitizeWorkspaceSegment(conversationId, "chat");
+  const digest = createHash("sha256")
+    .update(`${safeTenant}:${safeConv}`)
+    .digest("hex")
+    .slice(0, 16);
+  return path.join(bridgeRoot, digest);
+}
+
 @Injectable()
 export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(WorkspaceService.name);
   private readonly baseRoot: string;
+  private readonly bridgeRoot: string;
   private cleanupTimer: NodeJS.Timeout | null = null;
 
   constructor() {
@@ -38,6 +69,7 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
       (process.platform === "darwin"
         ? path.join(os.homedir(), ".cache", "wec-work-agent-workspaces")
         : path.join(os.tmpdir(), "wec-work-agent-workspaces"));
+    this.bridgeRoot = resolveDefaultBridgeRoot();
   }
 
   onModuleInit() {
@@ -64,14 +96,13 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
   }
 
   getBridgeDir(tenantId: string, conversationId: string): string {
-    const safeTenant = sanitizeWorkspaceSegment(tenantId, "tenant");
-    const safeConv = sanitizeWorkspaceSegment(conversationId, "chat");
-    return path.join(this.baseRoot, ".bridges", safeTenant, safeConv);
+    return buildShortBridgeDir(this.bridgeRoot, tenantId, conversationId);
   }
 
   async ensureWorkspace(options: WorkspacePrepareOptions): Promise<WorkspaceSession> {
     const rootDir = this.getWorkspaceDir(options.tenantId, options.conversationId);
     const bridgeDir = this.getBridgeDir(options.tenantId, options.conversationId);
+    await fs.mkdir(this.bridgeRoot, { recursive: true, mode: 0o700 });
     await Promise.all([
       fs.mkdir(rootDir, { recursive: true, mode: 0o700 }),
       fs.mkdir(bridgeDir, { recursive: true, mode: 0o700 }),
@@ -169,12 +200,16 @@ export class WorkspaceService implements OnModuleInit, OnModuleDestroy {
           const stat = await fs.stat(convPath);
           if (stat.mtimeMs < cutoff) {
             await fs.rm(convPath, { recursive: true, force: true });
-            await fs
-              .rm(path.join(this.baseRoot, ".bridges", tenantEntry.name, convEntry.name), {
+            await Promise.all([
+              fs.rm(this.getBridgeDir(tenantEntry.name, convEntry.name), {
                 recursive: true,
                 force: true,
-              })
-              .catch(() => undefined);
+              }),
+              fs.rm(path.join(this.baseRoot, ".bridges", tenantEntry.name, convEntry.name), {
+                recursive: true,
+                force: true,
+              }),
+            ]).catch(() => undefined);
             removed += 1;
           }
         } catch {

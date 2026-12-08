@@ -7,6 +7,7 @@ import { createId } from "../../common/id";
 import type { AgentToolUpdateCallback } from "../kernel/pi-loader";
 import { IntelBridgeRunContext, IntelBridgeService } from "../workspace/intel-bridge.service";
 import { sanitizeWorkspaceSegment } from "../workspace/workspace-guard";
+import { buildShortBridgeDir, resolveDefaultBridgeRoot } from "../workspace/workspace.service";
 
 export type ContainerRuntimeName = "docker" | "podman";
 export type ContainerRuntimePreference = "auto" | ContainerRuntimeName;
@@ -444,7 +445,9 @@ export class ContainerSandboxService implements OnModuleInit, OnModuleDestroy {
 
     const conversationId = runContext.conversationId || "ephemeral";
     const name = containerNameFor(runContext.tenantId, conversationId);
-    const bridgeDir = runContext.bridgeDir || path.join(path.dirname(runContext.workspaceDir), ".bridge");
+    const bridgeDir =
+      runContext.bridgeDir ||
+      buildShortBridgeDir(resolveDefaultBridgeRoot(), runContext.tenantId, conversationId);
     await fs.mkdir(bridgeDir, { recursive: true, mode: 0o700 });
 
     await this.forceRemoveContainer(runtime, name);

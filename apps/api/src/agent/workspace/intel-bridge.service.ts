@@ -13,6 +13,9 @@ import { DEFAULT_TENANT_ID } from "../../tenants/tenant.types";
 import { IntelActionName, INTEL_CLI_HELP, parseIntelArgs } from "./intel-command-parser";
 import { sanitizeWorkspaceSegment, WorkspacePathGuard } from "./workspace-guard";
 
+// Linux sockaddr_un.sun_path is 108 bytes (107 + NUL); macOS is 104 bytes (103 + NUL).
+export const MAX_UDS_SOCKET_PATH_BYTES = 100;
+
 export interface IntelBridgeRunContext {
   tenantId: string;
   userId?: string;
@@ -176,11 +179,17 @@ export class IntelBridgeService {
       };
     }
 
-    const shortId = createId("brg").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24);
+    const shortId = randomBytes(6).toString("hex");
     const socketDir = options.socketDir?.trim() || os.tmpdir();
-    await fs.mkdir(socketDir, { recursive: true, mode: 0o700 });
-    const socketFileName = `wec-${shortId}.sock`;
+    const socketFileName = `${shortId}.sock`;
     const socketPath = path.join(socketDir, socketFileName);
+    const socketPathBytes = Buffer.byteLength(socketPath, "utf8");
+    if (socketPathBytes > MAX_UDS_SOCKET_PATH_BYTES) {
+      throw new Error(
+        `Unix Domain Socket 路径过长（${socketPathBytes} 字节，上限 ${MAX_UDS_SOCKET_PATH_BYTES} 字节）：${socketPath}`,
+      );
+    }
+    await fs.mkdir(socketDir, { recursive: true, mode: 0o700 });
     await fs.rm(socketPath, { force: true }).catch(() => undefined);
 
     await new Promise<void>((resolve, reject) => {
