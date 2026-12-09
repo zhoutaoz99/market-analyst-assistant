@@ -250,6 +250,25 @@ describe("McpAuthGuard & McpController Streamable HTTP", () => {
       expect(deniedDeleteRes.status).toBe(403);
       expect(await deniedDeleteRes.json()).toMatchObject({ error_code: "AUTH_SCOPE_DENIED" });
 
+      const deniedBatchDeleteRes = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 5,
+          method: "tools/call",
+          params: {
+            name: "delete_documents",
+            arguments: {
+              items: [{ document_id: "doc_1", expected_url: "https://news.foodmate.net/1.html" }],
+              reason: "test",
+            },
+          },
+        }),
+      });
+      expect(deniedBatchDeleteRes.status).toBe(403);
+      expect(await deniedBatchDeleteRes.json()).toMatchObject({ error_code: "AUTH_SCOPE_DENIED" });
+
       // 6. Batch JSON-RPC array -> HTTP 400 -32600
       const batchRes = await fetch(url, {
         method: "POST",

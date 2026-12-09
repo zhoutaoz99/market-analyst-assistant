@@ -31,6 +31,9 @@ export class McpRateLimiter {
     if (toolName === "delete_document") {
       return this.consume(`tool:${tokenId}:delete_document`, 10, nowMs);
     }
+    if (toolName === "delete_documents") {
+      return this.consume(`tool:${tokenId}:delete_documents`, 5, nowMs);
+    }
     return { allowed: true, retryAfterSec: 0 };
   }
 

@@ -794,23 +794,26 @@ describe("McpService P2 & P3 workflows", () => {
     }));
   });
 
-  it("exposes delete_document only with documents:delete scope and sets destructiveHint annotation", () => {
+  it("exposes delete_document and delete_documents only with documents:delete scope and sets destructiveHint annotation", () => {
     const { service } = makeDeps({} as unknown as PostgresService);
     const withoutDelete = service.listPermittedTools(AUTH);
     expect(withoutDelete.map((tool) => tool.name)).not.toContain("delete_document");
+    expect(withoutDelete.map((tool) => tool.name)).not.toContain("delete_documents");
 
     const withDelete = service.listPermittedTools({
       ...AUTH,
       scopes: [...AUTH.scopes, "documents:delete"],
     });
-    const deleteTool = withDelete.find((tool) => tool.name === "delete_document");
-    expect(deleteTool).toBeDefined();
-    expect(deleteTool?.annotations).toEqual({
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: false,
-    });
+    for (const toolName of ["delete_document", "delete_documents"]) {
+      const tool = withDelete.find((item) => item.name === toolName);
+      expect(tool).toBeDefined();
+      expect(tool?.annotations).toEqual({
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      });
+    }
   });
 
   it("deletes tenant-owned web_site document when expected_url matches, records tombstone by default, and writes audit", async () => {
@@ -1027,5 +1030,222 @@ describe("McpService P2 & P3 workflows", () => {
       expect(limiter.checkTool("stk_del", "delete_document", t0).allowed).toBe(true);
     }
     expect(limiter.checkTool("stk_del", "delete_document", t0).allowed).toBe(false);
+  });
+
+  it("paginates search_documents with cursor, next_cursor, and total", async () => {
+    const allDocs = [
+      {
+        document_id: "doc_3",
+        source_id: "src_1",
+        title: "益生菌临床进展",
+        url: "https://news.foodmate.net/3.html",
+        published_at: new Date("2026-12-09T10:00:00Z"),
+        content_version: 1,
+        summary: "益生菌摘要",
+      },
+      {
+        document_id: "doc_2",
+        source_id: "src_1",
+        title: "白酒行业报告",
+        url: "https://news.foodmate.net/2.html",
+        published_at: new Date("2026-12-08T10:00:00Z"),
+        content_version: 1,
+        summary: "白酒摘要",
+      },
+      {
+        document_id: "doc_1",
+        source_id: "src_1",
+        title: "包装机械展",
+        url: "https://news.foodmate.net/1.html",
+        published_at: new Date("2026-12-07T10:00:00Z"),
+        content_version: 1,
+        summary: "包装摘要",
+      },
+    ];
+    const db = {
+      query: jest.fn(async (sql: string, values: unknown[]) => {
+        if (sql.includes("COUNT(*)::int AS total")) {
+          return { rowCount: 1, rows: [{ total: allDocs.length }] };
+        }
+        expect(sql).toContain("ORDER BY d.published_at DESC NULLS LAST, d.first_seen_at DESC, d.id DESC");
+        const limitPlusOne = Number(values[values.length - 2]);
+        const offset = Number(values[values.length - 1]);
+        const slice = allDocs.slice(offset, offset + limitPlusOne);
+        return { rowCount: slice.length, rows: slice };
+      }),
+    } as unknown as PostgresService;
+    const { service } = makeDeps(db);
+
+    // Page 1: limit=2 returns 2 docs + next_cursor + total=3
+    const page1 = await service.callTool("search_documents", { limit: 2 }, AUTH);
+    expect(page1.isError).toBe(false);
+    const body1 = page1.structuredContent as {
+      documents: Array<{ document_id: string }>;
+      total: number;
+      next_cursor: string | null;
+    };
+    expect(body1.total).toBe(3);
+    expect(body1.documents.map((d) => d.document_id)).toEqual(["doc_3", "doc_2"]);
+    expect(typeof body1.next_cursor).toBe("string");
+
+    // Page 2 using next_cursor returns remaining 1 doc + next_cursor=null
+    const page2 = await service.callTool(
+      "search_documents",
+      { limit: 2, cursor: body1.next_cursor },
+      AUTH,
+    );
+    expect(page2.isError).toBe(false);
+    const body2 = page2.structuredContent as {
+      documents: Array<{ document_id: string }>;
+      total: number;
+      next_cursor: string | null;
+    };
+    expect(body2.total).toBe(3);
+    expect(body2.documents.map((d) => d.document_id)).toEqual(["doc_1"]);
+    expect(body2.next_cursor).toBeNull();
+  });
+
+  it("batch-deletes documents with per-item partial isolation, deduplication, audit, and rate limit", async () => {
+    const deleteAuth: McpAuthContext = {
+      ...AUTH,
+      scopes: [...AUTH.scopes, "documents:delete"],
+    };
+    const docsById = new Map<string, Record<string, unknown>>([
+      [
+        "doc_a",
+        {
+          id: "doc_a",
+          source_id: "src_1",
+          title: "白酒报告",
+          canonical_url: "https://news.foodmate.net/a.html",
+          owner_tenant_id: "tnt_alpha",
+          platform: "web_site",
+        },
+      ],
+      [
+        "doc_b",
+        {
+          id: "doc_b",
+          source_id: "src_1",
+          title: "包装机械",
+          canonical_url: "https://news.foodmate.net/b.html",
+          owner_tenant_id: "tnt_alpha",
+          platform: "web_site",
+        },
+      ],
+    ]);
+    const deletedIds: string[] = [];
+    const tombstonedUrls: string[] = [];
+    const db = {
+      transaction: jest.fn(async (fn: (c: { query: jest.Mock }) => Promise<unknown>) => {
+        const client = {
+          query: jest.fn(async (sql: string, params: unknown[]) => {
+            if (sql.includes("FOR UPDATE OF d")) {
+              const doc = docsById.get(String(params[1]));
+              return doc ? { rowCount: 1, rows: [doc] } : { rowCount: 0, rows: [] };
+            }
+            if (sql.includes("DELETE FROM documents")) {
+              deletedIds.push(String(params[0]));
+              docsById.delete(String(params[0]));
+            }
+            if (sql.includes("INSERT INTO tenant_document_tombstones")) {
+              tombstonedUrls.push(String(params[1]));
+            }
+            return { rowCount: 1, rows: [] };
+          }),
+        };
+        return fn(client);
+      }),
+    } as unknown as PostgresService;
+    const { service, mcpAudit, authAudit } = makeDeps(db);
+
+    const res = await service.callTool(
+      "delete_documents",
+      {
+        reason: "清理非益生菌行业存量文章",
+        items: [
+          { document_id: "doc_a", expected_url: "https://news.foodmate.net/a.html" },
+          { document_id: "doc_a", expected_url: "https://news.foodmate.net/a.html" }, // duplicate in batch
+          { document_id: "doc_b", expected_url: "https://news.foodmate.net/WRONG.html" }, // URL mismatch
+          { document_id: "doc_gone", expected_url: "https://news.foodmate.net/gone.html" }, // missing
+        ],
+      },
+      deleteAuth,
+    );
+    expect(res.isError).toBe(false);
+    expect(res.structuredContent).toEqual({
+      results: [
+        {
+          document_id: "doc_a",
+          status: "deleted",
+          source_id: "src_1",
+          title: "白酒报告",
+          canonical_url: "https://news.foodmate.net/a.html",
+          tombstone_recorded: true,
+        },
+        {
+          document_id: "doc_a",
+          status: "failed",
+          error_code: "INVALID_ARGUMENT",
+          message: "同一批次中存在重复的 document_id，已跳过",
+        },
+        {
+          document_id: "doc_b",
+          status: "failed",
+          error_code: "DOCUMENT_URL_MISMATCH",
+          message: "expected_url 与目标文章实际 URL 不一致，已拒绝删除以防误删",
+        },
+        {
+          document_id: "doc_gone",
+          status: "failed",
+          error_code: "DOCUMENT_NOT_FOUND",
+          message: "文章不存在或无权访问",
+        },
+      ],
+      stats: { total: 4, deleted: 1, failed: 3, tombstoned: 1 },
+      reason: "清理非益生菌行业存量文章",
+    });
+    expect(deletedIds).toEqual(["doc_a"]);
+    expect(tombstonedUrls).toEqual(["https://news.foodmate.net/a.html"]);
+    // doc_b remains untouched because expected_url did not match.
+    expect(docsById.has("doc_b")).toBe(true);
+    expect(authAudit.record).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: "documents.batch_deleted",
+      tenantId: "tnt_alpha",
+      detail: expect.objectContaining({
+        stats: { total: 4, deleted: 1, failed: 3, tombstoned: 1 },
+        document_ids: ["doc_a"],
+      }),
+    }));
+    expect(mcpAudit.recordAsync).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: "delete_documents",
+      status: "success",
+      detail: expect.objectContaining({
+        stats: { total: 4, deleted: 1, failed: 3, tombstoned: 1 },
+      }),
+    }));
+
+    // Exceeding 50 items per batch fails schema validation.
+    const tooMany = await service.callTool(
+      "delete_documents",
+      {
+        reason: "too many",
+        items: Array.from({ length: 51 }, (_, idx) => ({
+          document_id: `doc_${idx}`,
+          expected_url: `https://news.foodmate.net/${idx}.html`,
+        })),
+      },
+      deleteAuth,
+    );
+    expect(tooMany.isError).toBe(true);
+    expect(JSON.parse(tooMany.content[0].text)).toMatchObject({ error_code: "INVALID_ARGUMENT" });
+
+    // Rate limit caps delete_documents at 5/min per token.
+    const limiter = new McpRateLimiter();
+    const t0 = 1_700_000_000_000;
+    for (let i = 0; i < 5; i += 1) {
+      expect(limiter.checkTool("stk_batch", "delete_documents", t0).allowed).toBe(true);
+    }
+    expect(limiter.checkTool("stk_batch", "delete_documents", t0).allowed).toBe(false);
   });
 });

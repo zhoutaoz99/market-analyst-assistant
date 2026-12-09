@@ -177,6 +177,11 @@ export const searchDocumentsInputSchema = z.object({
   query: z.string().max(256).optional(),
   source_id: z.string().min(1).max(64).optional(),
   published_after: z.string().max(64).optional(),
+  cursor: z
+    .string()
+    .nullable()
+    .optional()
+    .describe("分页游标，传入上次返回的 next_cursor 翻下一页"),
   limit: z.number().int().min(1).max(100).optional(),
 });
 
@@ -205,6 +210,36 @@ export const deleteDocumentInputSchema = z.object({
     .boolean()
     .optional()
     .describe("删除 web_site 文章时是否写入本空间 URL 墓碑防止后续再次采集入库（默认 true；仅当删除残缺稿且希望同 URL 重新入库时传 false）"),
+});
+
+export const deleteDocumentItemSchema = z.object({
+  document_id: z
+    .string()
+    .min(1)
+    .max(64)
+    .describe("要删除的文章 ID（仅允许删除当前工作空间私有文档）"),
+  expected_url: z
+    .string()
+    .min(1)
+    .max(2048)
+    .describe("对应文章的预期原文 URL（服务端按规范化 URL 核对一致后才删除）"),
+});
+
+export const deleteDocumentsInputSchema = z.object({
+  items: z
+    .array(deleteDocumentItemSchema)
+    .min(1)
+    .max(50)
+    .describe("待删除文章列表（1–50 篇；每项必须提供 document_id 与 expected_url 双重校验，单条失败不影响其余条目）"),
+  reason: z
+    .string()
+    .min(1)
+    .max(500)
+    .describe("本批删除原因（写入审计日志并展示在人工审批卡上，如：清理与目标行业无关的存量资讯）"),
+  record_tombstone: z
+    .boolean()
+    .optional()
+    .describe("删除 web_site 文章时是否写入本空间 URL 墓碑防止后续再次采集入库（默认 true）"),
 });
 
 export interface McpToolAnnotations {
@@ -293,7 +328,7 @@ export const MCP_TOOLS: readonly McpToolSpec[] = [
   ),
   buildToolSpec(
     "search_documents",
-    "按关键词、来源与发布时间检索当前工作空间已入库文章元数据（不返回正文）",
+    "按关键词、来源与发布时间分页检索当前工作空间已入库文章元数据（不返回正文；支持 cursor/next_cursor 翻页遍历全库）",
     "documents:read",
     searchDocumentsInputSchema,
   ),
@@ -308,6 +343,18 @@ export const MCP_TOOLS: readonly McpToolSpec[] = [
     "按 ID 单条永久删除当前工作空间私有文档（需核对 expected_url 一致并说明删除原因；高危不可逆操作，调用方应配置为需人工审批）",
     "documents:delete",
     deleteDocumentInputSchema,
+    {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  ),
+  buildToolSpec(
+    "delete_documents",
+    "按 ID 批量永久删除当前工作空间私有文档（单批 1–50 篇，每条均核对 expected_url 一致并支持单条容错隔离；高危不可逆操作，调用方应配置为需人工审批）",
+    "documents:delete",
+    deleteDocumentsInputSchema,
     {
       readOnlyHint: false,
       destructiveHint: true,
