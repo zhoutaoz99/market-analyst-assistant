@@ -3,7 +3,8 @@
 ## 任务参数
 - 建议标题：{{suggested_title}}
 - 报告周期：{{report_label}}（{{report_type}}）
-- 统计区间：{{start_iso}} 至 {{end_iso}}（Asia/Shanghai，当前时间 {{current_time}}）
+- 统计口径：{{period_scope_label}}
+- 统计区间：{{start_iso}} 至 {{end_iso}}（{{timezone}}，当前时间 {{current_time}}）
 - 覆盖分组：{{groups_text}}
 - 单次检索上限参考：最多 {{max_documents}} 篇
 

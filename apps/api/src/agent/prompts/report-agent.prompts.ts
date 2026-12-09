@@ -1,13 +1,16 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { REPORT_TYPE_LABELS, ReportType } from "../../reports/reports.types";
+import { formatPeriodScopeLabel } from "../../reports/report-period";
+import { REPORT_TYPE_LABELS, ReportPeriodScope, ReportType } from "../../reports/reports.types";
 
 export interface ReportAgentPromptVariablesInput {
   reportType: ReportType;
+  periodScope?: ReportPeriodScope;
   suggestedTitle: string;
   userReportPrompt: string;
   startIso: string;
   endIso: string;
+  timezone?: string;
   currentTimeLabel: string;
   groupIds: string[];
   groupNames: string[];
@@ -57,16 +60,20 @@ export function buildReportAgentPrompts(input: ReportAgentPromptVariablesInput):
       : "全部分组（不限制 --group）";
   const groupFlag = input.groupIds.length > 0 ? ` --group ${input.groupIds.join(",")}` : "";
   const searchLimit = Math.min(Math.max(Math.trunc(input.maxDocuments), 1), 100);
-  const initialSearchCmd = `intel articles search --after ${input.startIso}${groupFlag} --limit ${searchLimit}`;
+  const initialSearchCmd = `intel articles search --after ${input.startIso} --before ${input.endIso}${groupFlag} --limit ${searchLimit}`;
+  const periodScopeLabel = formatPeriodScopeLabel(input.reportType, input.periodScope ?? "current");
+  const timezone = input.timezone?.trim() || "Asia/Shanghai";
 
   const systemPrompt = readPromptTemplateFile(SYSTEM_PROMPT_FILE);
   const userTemplate = readPromptTemplateFile(USER_PROMPT_FILE);
   const userPrompt = renderPromptTemplate(userTemplate, {
     report_label: reportLabel,
     report_type: input.reportType,
+    period_scope_label: periodScopeLabel,
     suggested_title: input.suggestedTitle,
     start_iso: input.startIso,
     end_iso: input.endIso,
+    timezone,
     current_time: input.currentTimeLabel,
     groups_text: groupsText,
     max_documents: String(input.maxDocuments),

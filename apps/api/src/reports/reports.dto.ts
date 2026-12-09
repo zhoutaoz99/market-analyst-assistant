@@ -14,7 +14,13 @@ import {
   ValidateNested,
 } from "class-validator";
 import { ReportPromptMode } from "./report-prompt-templates";
-import { REPORT_SYSTEM_PROMPT_MAX_LENGTH, REPORT_TYPES, ReportType } from "./reports.types";
+import {
+  REPORT_PERIOD_SCOPES,
+  REPORT_SYSTEM_PROMPT_MAX_LENGTH,
+  REPORT_TYPES,
+  ReportPeriodScope,
+  ReportType,
+} from "./reports.types";
 
 export class ReportPromptEntryDto {
   @IsIn(["fulltext", "template"]) mode!: ReportPromptMode;
@@ -77,6 +83,7 @@ export class CreateReportScheduleDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(31) monthDay?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(3) quarterMonth?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(12) yearMonth?: number;
+  @IsOptional() @IsIn(REPORT_PERIOD_SCOPES) periodScope?: ReportPeriodScope;
   @IsArray() @IsIn(["email", "webhook", "wecom"], { each: true }) channels!: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) recipients?: string[];
   @IsOptional() @IsString() @MaxLength(64) promptId?: string | null;
@@ -88,6 +95,7 @@ export class UpdateReportScheduleDto extends CreateReportScheduleDto {}
 
 export class GenerateReportDto {
   @IsIn(REPORT_TYPES) reportType!: ReportType;
+  @IsOptional() @IsIn(REPORT_PERIOD_SCOPES) periodScope?: ReportPeriodScope;
   @IsOptional() @IsArray() @IsString({ each: true }) groupIds?: string[];
   @IsOptional() @IsString() @MaxLength(64) promptId?: string | null;
   @IsOptional() @IsString() @MaxLength(REPORT_SYSTEM_PROMPT_MAX_LENGTH) systemPrompt?: string;

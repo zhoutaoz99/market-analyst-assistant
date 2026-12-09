@@ -211,6 +211,8 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
           CHECK (quarter_month BETWEEN 1 AND 3),
         year_month INTEGER NOT NULL DEFAULT 12 CONSTRAINT report_schedules_year_month_check
           CHECK (year_month BETWEEN 1 AND 12),
+        period_scope VARCHAR(16) NOT NULL DEFAULT 'current' CONSTRAINT report_schedules_period_scope_check
+          CHECK (period_scope IN ('current', 'previous')),
         channels JSONB NOT NULL DEFAULT '["email"]'::jsonb,
         recipients JSONB NOT NULL DEFAULT '[]'::jsonb,
         prompt_id VARCHAR(64),
@@ -224,6 +226,21 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS month_day INTEGER NOT NULL DEFAULT 31;
       ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS quarter_month INTEGER NOT NULL DEFAULT 3;
       ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS year_month INTEGER NOT NULL DEFAULT 12;
+      ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS period_scope VARCHAR(16);
+      UPDATE report_schedules
+      SET period_scope = CASE
+        WHEN report_type = 'daily'
+          AND split_part(send_time, ':', 1) ~ '^\d{1,2}$'
+          AND split_part(send_time, ':', 1)::int < 12 THEN 'previous'
+        WHEN report_type = 'weekly' AND week_day = 1 THEN 'previous'
+        WHEN report_type = 'monthly' AND month_day = 1 THEN 'previous'
+        WHEN report_type = 'quarterly' AND quarter_month = 1 AND month_day = 1 THEN 'previous'
+        WHEN report_type = 'yearly' AND year_month = 1 AND month_day = 1 THEN 'previous'
+        ELSE 'current'
+      END
+      WHERE period_scope IS NULL;
+      ALTER TABLE report_schedules ALTER COLUMN period_scope SET DEFAULT 'current';
+      ALTER TABLE report_schedules ALTER COLUMN period_scope SET NOT NULL;
       ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS prompt_id VARCHAR(64);
       ALTER TABLE report_schedules ADD COLUMN IF NOT EXISTS system_prompt TEXT;
       ALTER TABLE report_schedules DROP CONSTRAINT IF EXISTS report_schedules_report_type_check;
@@ -238,6 +255,9 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
       ALTER TABLE report_schedules DROP CONSTRAINT IF EXISTS report_schedules_year_month_check;
       ALTER TABLE report_schedules ADD CONSTRAINT report_schedules_year_month_check
         CHECK (year_month BETWEEN 1 AND 12);
+      ALTER TABLE report_schedules DROP CONSTRAINT IF EXISTS report_schedules_period_scope_check;
+      ALTER TABLE report_schedules ADD CONSTRAINT report_schedules_period_scope_check
+        CHECK (period_scope IN ('current', 'previous'));
 
       CREATE TABLE IF NOT EXISTS reports (
         id VARCHAR(40) PRIMARY KEY,

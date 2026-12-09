@@ -283,8 +283,12 @@ export class DocumentsService {
     publishedAfter: string,
     groupIds: string[],
     limit: number,
+    publishedBefore?: string,
   ) {
     const values: unknown[] = [tenantId, publishedAfter];
+    const beforeClause = publishedBefore
+      ? `AND d.published_at <= $${values.push(publishedBefore)}`
+      : "";
     const groupClause = groupIds.length
       ? `AND ts.group_id = ANY($${values.push(groupIds)}::varchar[])`
       : "";
@@ -302,7 +306,7 @@ export class DocumentsService {
            SELECT 1 FROM tenant_document_exclusions ex
            WHERE ex.tenant_id = $1 AND ex.document_id = d.id
          )
-         AND d.published_at >= $2 ${groupClause}
+         AND d.published_at >= $2 ${beforeClause} ${groupClause}
        ORDER BY d.published_at DESC, d.first_seen_at DESC
        LIMIT ${limitParam}`,
       values,

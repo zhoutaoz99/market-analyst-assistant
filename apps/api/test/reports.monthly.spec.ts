@@ -65,6 +65,7 @@ describe("monthly reports", () => {
       "2026-07-31T16:00:00.000Z",
       [],
       40,
+      "2026-08-21T02:30:00.000Z",
     );
     expect(llm.complete).toHaveBeenCalledWith(
       expect.stringContaining("形成月报"),
@@ -108,6 +109,7 @@ describe("monthly reports", () => {
     expect(reports.generate).toHaveBeenCalledWith({
       tenantId: TENANT_A,
       reportType: "monthly",
+      periodScope: "current",
       groupIds: ["group-1"],
       scheduleId: "schedule-1",
       periodKey: "monthly:2026-02",

@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { Injectable, Logger } from "@nestjs/common";
 import { PostgresService } from "../data/postgres.service";
-import { ReportType } from "../reports/reports.types";
+import { ReportPeriodScope, ReportType } from "../reports/reports.types";
 import { PiAgentRunner } from "./kernel/pi-agent-runner";
 import type { AssistantMessage } from "./kernel/pi-loader";
 import { buildReportAgentPrompts } from "./prompts/report-agent.prompts";
@@ -15,10 +15,12 @@ export interface ReportAgentGenerateInput {
   reportId: string;
   createdByUserId?: string | null;
   reportType: ReportType;
+  periodScope?: ReportPeriodScope;
   suggestedTitle: string;
   systemPrompt: string;
   startIso: string;
   endIso: string;
+  timezone?: string;
   currentTimeLabel: string;
   groupIds: string[];
   groupNames: string[];
@@ -92,10 +94,12 @@ export class ReportAgentService {
 
       const { systemPrompt, userPrompt } = buildReportAgentPrompts({
         reportType: input.reportType,
+        periodScope: input.periodScope,
         suggestedTitle: input.suggestedTitle,
         userReportPrompt: input.systemPrompt,
         startIso: input.startIso,
         endIso: input.endIso,
+        timezone: input.timezone,
         currentTimeLabel: input.currentTimeLabel,
         groupIds: input.groupIds,
         groupNames: input.groupNames,

@@ -392,6 +392,7 @@ describe("custom report system prompts", () => {
       expect.any(String),
       ["grp_probiotics"],
       40,
+      expect.any(String),
     );
     expect(llm.complete).toHaveBeenCalledWith(
       "你是一名益生菌行业分析师，请输出季报。",
@@ -742,7 +743,7 @@ describe("custom report system prompts", () => {
     expect(userPrompt).toContain("建议标题：2026年第49周 益生菌周报");
     expect(userPrompt).toContain("覆盖分组：生物制造（grp_bio）");
     expect(userPrompt).toContain(
-      "intel articles search --after 2026-12-01T00:00:00.000+08:00 --group grp_bio --limit 40",
+      "intel articles search --after 2026-12-01T00:00:00.000+08:00 --before 2026-12-07T18:00:00.000+08:00 --group grp_bio --limit 40",
     );
     expect(userPrompt).toContain("聚焦益生菌赛道，保留原始标记 {{report_label}} 不被二次展开。");
     expect(userPrompt).not.toContain("{{suggested_title}}");

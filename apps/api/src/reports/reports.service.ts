@@ -22,6 +22,12 @@ import { LlmService } from "./llm.service";
 import { renderReportPromptTemplate, ReportPromptMode } from "./report-prompt-templates";
 import { normalizeReportDocument } from "./report-document";
 import {
+  formatPeriodScopeLabel,
+  formatReportTitleDate,
+  inferDefaultPeriodScope,
+  resolveReportPeriodWindow,
+} from "./report-period";
+import {
   CreateReportPromptProfileDto,
   CreateReportPromptTemplateDto,
   CreateReportScheduleDto,
@@ -35,8 +41,8 @@ import {
 import {
   buildDefaultReportSystemPrompt,
   normalizeCustomSystemPrompt,
-  REPORT_PERIOD_UNITS,
   REPORT_TYPE_LABELS,
+  ReportPeriodScope,
   ReportType,
 } from "./reports.types";
 
@@ -44,6 +50,7 @@ interface GenerateOptions {
   tenantId: string;
   createdByUserId?: string | null;
   reportType: ReportType;
+  periodScope?: ReportPeriodScope;
   groupIds: string[];
   promptId?: string | null;
   promptMode?: ReportPromptMode;
@@ -178,12 +185,26 @@ export class ReportsService implements OnModuleInit {
     }
     const profileName = await this.assertPromptProfileBelongsToTenant(tenantId, promptId);
     const scheduleName = dto.name?.trim() || profileName || `${REPORT_TYPE_LABELS[dto.reportType]}定时推送`;
+    const weekDay = dto.weekDay ?? 5;
+    const monthDay = dto.monthDay ?? 31;
+    const quarterMonth = dto.quarterMonth ?? 3;
+    const yearMonth = dto.yearMonth ?? 12;
+    const periodScope =
+      dto.periodScope ??
+      inferDefaultPeriodScope({
+        reportType: dto.reportType,
+        sendTime: dto.sendTime,
+        weekDay,
+        monthDay,
+        quarterMonth,
+        yearMonth,
+      });
     const result = await this.db.query(
       `INSERT INTO report_schedules(
          id, tenant_id, created_by_user_id, name, report_type, group_ids, timezone,
-         send_time, week_day, month_day, quarter_month, year_month, channels, recipients, prompt_id, system_prompt, enabled
+         send_time, week_day, month_day, quarter_month, year_month, period_scope, channels, recipients, prompt_id, system_prompt, enabled
        )
-       VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17) RETURNING *`,
+       VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::jsonb,$16,$17,$18) RETURNING *`,
       [
         createId("sch"),
         tenantId,
@@ -193,10 +214,11 @@ export class ReportsService implements OnModuleInit {
         JSON.stringify(dto.groupIds ?? []),
         dto.timezone ?? "Asia/Shanghai",
         dto.sendTime,
-        dto.weekDay ?? 5,
-        dto.monthDay ?? 31,
-        dto.quarterMonth ?? 3,
-        dto.yearMonth ?? 12,
+        weekDay,
+        monthDay,
+        quarterMonth,
+        yearMonth,
+        periodScope,
         JSON.stringify(dto.channels),
         JSON.stringify(dto.recipients ?? []),
         promptId,
@@ -222,6 +244,7 @@ export class ReportsService implements OnModuleInit {
     }
     const scheduleName = dto.name?.trim() || profileName || `${REPORT_TYPE_LABELS[dto.reportType]}定时推送`;
     const shouldUpdatePrompt = dto.systemPrompt !== undefined;
+    const shouldUpdatePeriodScope = dto.periodScope !== undefined;
     const result = await this.db.query(
       `UPDATE report_schedules
        SET name=$3, report_type=$4, group_ids=$5::jsonb, timezone=$6, send_time=$7,
@@ -229,6 +252,7 @@ export class ReportsService implements OnModuleInit {
            channels=$12::jsonb, recipients=$13::jsonb, enabled=$14,
            prompt_id = CASE WHEN $15::boolean THEN $16 ELSE prompt_id END,
            system_prompt = CASE WHEN $17::boolean THEN $18 ELSE system_prompt END,
+           period_scope = CASE WHEN $19::boolean THEN $20 ELSE period_scope END,
            updated_at=now()
        WHERE id=$1 AND tenant_id=$2 RETURNING *`,
       [
@@ -250,6 +274,8 @@ export class ReportsService implements OnModuleInit {
         normalizedPromptId,
         shouldUpdatePrompt,
         shouldUpdatePrompt ? normalizeCustomSystemPrompt(dto.systemPrompt) : null,
+        shouldUpdatePeriodScope,
+        shouldUpdatePeriodScope ? dto.periodScope : null,
       ],
     );
     if (!result.rowCount) throw new NotFoundException("报告计划不存在");
@@ -513,6 +539,7 @@ export class ReportsService implements OnModuleInit {
       tenantId,
       createdByUserId,
       reportType: dto.reportType,
+      periodScope: dto.periodScope ?? "current",
       groupIds: effectiveGroupIds ?? [],
       promptId: dto.promptId ?? null,
       promptMode: dto.promptConfig?.mode,
@@ -543,7 +570,8 @@ export class ReportsService implements OnModuleInit {
     const tenantId = options.tenantId || DEFAULT_TENANT_ID;
     const zone = options.timezone ?? "Asia/Shanghai";
     const now = DateTime.now().setZone(zone);
-    const start = now.startOf(REPORT_PERIOD_UNITS[options.reportType]);
+    const periodScope = options.periodScope ?? "current";
+    const window = resolveReportPeriodWindow(options.reportType, now, periodScope);
     const periodKey = options.periodKey ?? `manual:${options.reportType}:${now.toFormat("yyyy-LL-dd-HHmmss")}`;
 
     if (options.scheduleId) {
@@ -556,7 +584,7 @@ export class ReportsService implements OnModuleInit {
 
     const reportId = createId("rpt");
     const reportLabel = REPORT_TYPE_LABELS[options.reportType];
-    const titleDate = formatReportTitleDate(options.reportType, now);
+    const titleDate = formatReportTitleDate(options.reportType, window);
     const defaultTitle = `${titleDate} 市场情报${reportLabel}`;
     const llmConfig = await this.settings.get("llm");
 
@@ -607,10 +635,12 @@ export class ReportsService implements OnModuleInit {
           reportId,
           createdByUserId: options.createdByUserId,
           reportType: options.reportType,
+          periodScope,
           suggestedTitle: effectiveDefaultTitle,
           systemPrompt: llmSystemPrompt,
-          startIso: start.toISO()!,
-          endIso: now.toISO()!,
+          startIso: window.start.toISO()!,
+          endIso: window.end.toISO()!,
+          timezone: zone,
           currentTimeLabel: now.toFormat("yyyy-LL-dd HH:mm"),
           groupIds: options.groupIds,
           groupNames,
@@ -703,7 +733,8 @@ export class ReportsService implements OnModuleInit {
     const tenantId = options.tenantId || DEFAULT_TENANT_ID;
     const zone = options.timezone ?? "Asia/Shanghai";
     const now = DateTime.now().setZone(zone);
-    const start = now.startOf(REPORT_PERIOD_UNITS[options.reportType]);
+    const periodScope = options.periodScope ?? "current";
+    const window = resolveReportPeriodWindow(options.reportType, now, periodScope);
     const periodKey = options.periodKey ?? `manual:${options.reportType}:${now.toFormat("yyyy-LL-dd-HHmmss")}`;
     if (options.scheduleId) {
       const exists = await this.db.query<{ id: string }>(
@@ -715,7 +746,7 @@ export class ReportsService implements OnModuleInit {
 
     const reportId = createId("rpt");
     const reportLabel = REPORT_TYPE_LABELS[options.reportType];
-    const titleDate = formatReportTitleDate(options.reportType, now);
+    const titleDate = formatReportTitleDate(options.reportType, window);
     const defaultTitle = `${titleDate} 市场情报${reportLabel}`;
     const llmConfig = await this.settings.get("llm");
     let sourceCount = 0;
@@ -746,9 +777,10 @@ export class ReportsService implements OnModuleInit {
 
       const documents = await this.documents.listForReport(
         tenantId,
-        start.toUTC().toISO()!,
+        window.start.toUTC().toISO()!,
         options.groupIds,
         llmConfig.maxDocuments,
+        window.end.toUTC().toISO()!,
       );
       documentCount = documents.length;
       sourceCount = new Set(documents.map((item) => item.source_name)).size;
@@ -771,7 +803,7 @@ export class ReportsService implements OnModuleInit {
         ).join("\n\n");
         const completion = await this.llm.complete(
           llmSystemPrompt,
-          `建议标题：${effectiveDefaultTitle}\n统计周期：${start.toISO()} 至 ${now.toISO()}\n文章共 ${documentCount} 篇，来源 ${sourceCount} 个。\n\n${input}`,
+          `建议标题：${effectiveDefaultTitle}\n统计口径：${formatPeriodScopeLabel(options.reportType, periodScope)}\n统计周期：${window.start.toISO()} 至 ${window.end.toISO()}\n文章共 ${documentCount} 篇，来源 ${sourceCount} 个。\n\n${input}`,
         );
         const normalized = normalizeReportDocument({
           contentMarkdown: completion.content,
@@ -940,11 +972,4 @@ export class ReportsService implements OnModuleInit {
       throw new BadRequestException("包含不存在或不属于当前工作空间的分组");
     }
   }
-}
-
-function formatReportTitleDate(reportType: ReportType, now: DateTime): string {
-  if (reportType === "monthly") return now.toFormat("yyyy年LL月");
-  if (reportType === "quarterly") return `${now.year}年第${now.quarter}季度`;
-  if (reportType === "yearly") return `${now.year}年`;
-  return now.toFormat("yyyy年LL月dd日");
 }

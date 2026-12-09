@@ -8,7 +8,7 @@
      - `intel articles get <articleId>`
      - `intel sources [--group <id[,id...]>]`
      - `intel groups`
-   - 先按用户消息给定的统计区间（`--after`）与覆盖分组（`--group`，如指定）检索当期文章；检索结果会自动物化到 `articles/<id>.md` 与 `articles/index.jsonl`，可用 `read` 阅读重点文章正文。
+   - 先按用户消息给定的统计区间（`--after` 与 `--before`）与覆盖分组（`--group`，如指定）检索当期文章，严格以该统计区间为准，不要纳入区间外的文章；检索结果会自动物化到 `articles/<id>.md` 与 `articles/index.jsonl`，可用 `read` 阅读重点文章正文。
    - 按用户消息中的「报告写作要求」筛选高相关文章并完成撰写，严禁杜撰任何原文中不存在的事实、数字或来源。
 
 2. **当期无文章时的简洁处理（严禁杜撰）**：

@@ -3,8 +3,14 @@ import { Interval } from "@nestjs/schedule";
 import { DateTime } from "luxon";
 import { PostgresService } from "../data/postgres.service";
 import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
+import {
+  formatScheduledPeriodKey,
+  inferDefaultPeriodScope,
+  normalizePeriodScope,
+  resolveReportPeriodWindow,
+} from "./report-period";
 import { ReportsService } from "./reports.service";
-import { normalizeCustomSystemPrompt, ReportType } from "./reports.types";
+import { normalizeCustomSystemPrompt, ReportPeriodScope, ReportType } from "./reports.types";
 
 interface ScheduleRow {
   id: string;
@@ -17,6 +23,7 @@ interface ScheduleRow {
   month_day: number;
   quarter_month?: number;
   year_month?: number;
+  period_scope?: ReportPeriodScope | null;
   channels: string[];
   recipients: string[];
   prompt_id?: string | null;
@@ -60,21 +67,25 @@ export class ReportsScheduler {
             && now.month === (schedule.year_month ?? 12)
             && now.day === clampedMonthDay);
         if (!dueByTime || !dueByDay) continue;
-        const periodKey = schedule.report_type === "daily"
-          ? `daily:${now.toFormat("yyyy-LL-dd")}`
-          : schedule.report_type === "weekly"
-            ? `weekly:${now.weekYear}-W${String(now.weekNumber).padStart(2, "0")}`
-            : schedule.report_type === "monthly"
-              ? `monthly:${now.toFormat("yyyy-LL")}`
-              : schedule.report_type === "quarterly"
-                ? `quarterly:${now.year}-Q${now.quarter}`
-                : `yearly:${now.year}`;
+        const periodScope =
+          normalizePeriodScope(schedule.period_scope) ??
+          inferDefaultPeriodScope({
+            reportType: schedule.report_type,
+            sendTime: schedule.send_time,
+            weekDay: schedule.week_day,
+            monthDay: schedule.month_day,
+            quarterMonth: schedule.quarter_month,
+            yearMonth: schedule.year_month,
+          });
+        const window = resolveReportPeriodWindow(schedule.report_type, now, periodScope);
+        const periodKey = formatScheduledPeriodKey(schedule.report_type, window);
         try {
           const customPrompt = normalizeCustomSystemPrompt(schedule.system_prompt);
           const promptId = schedule.prompt_id?.trim() || null;
           await this.reports.generate({
             tenantId: schedule.tenant_id || DEFAULT_TENANT_ID,
             reportType: schedule.report_type,
+            periodScope,
             groupIds: schedule.group_ids ?? [],
             ...(promptId ? { promptId } : {}),
             ...(customPrompt ? { systemPrompt: customPrompt } : {}),

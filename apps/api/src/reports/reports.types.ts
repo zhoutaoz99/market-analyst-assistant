@@ -2,6 +2,10 @@ export const REPORT_TYPES = ["daily", "weekly", "monthly", "quarterly", "yearly"
 
 export type ReportType = (typeof REPORT_TYPES)[number];
 
+export const REPORT_PERIOD_SCOPES = ["current", "previous"] as const;
+
+export type ReportPeriodScope = (typeof REPORT_PERIOD_SCOPES)[number];
+
 export const REPORT_TYPE_LABELS: Record<ReportType, string> = {
   daily: "日报",
   weekly: "周报",
