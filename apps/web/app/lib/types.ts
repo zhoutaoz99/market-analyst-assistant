@@ -154,6 +154,9 @@ export interface AuthUser {
   activeSessionCount?: number;
   personalActiveTokenCount?: number;
   activeTokenCount?: number;
+  personalSourceCount?: number;
+  sourceCount?: number;
+  alertSourceCount?: number;
 }
 
 export interface AuthSessionInfo {
@@ -301,6 +304,99 @@ export interface Source {
   last_error_at?: string | null;
   last_error?: string;
   document_count: number;
+}
+
+export interface AdminSourceWorkspaceSummary {
+  id: string;
+  name: string;
+  type: "personal" | "team";
+  disabled: boolean;
+  owner_user_id: string;
+  owner_display_name: string | null;
+  owner_username: string | null;
+  owner_employee_no: string | null;
+  member_count: number;
+  source_count: number;
+  enabled_source_count: number;
+  mp2rss_source_count: number;
+  mcp_source_count: number;
+  alert_source_count: number;
+  document_count: number;
+}
+
+export interface AdminSourceUserTeamTenant {
+  id: string;
+  name: string;
+  role: TenantRole;
+  disabled: boolean;
+  source_count: number;
+  enabled_source_count: number;
+  alert_source_count: number;
+  document_count: number;
+}
+
+export interface AdminSourceUserTarget {
+  id: string;
+  username: string;
+  display_name: string;
+  employee_no: string | null;
+  department: string | null;
+  email: string | null;
+  role: UserRole;
+  disabled: boolean;
+  personal_tenant: AdminSourceWorkspaceSummary | null;
+  team_tenants: AdminSourceUserTeamTenant[];
+}
+
+export interface AdminSourceTargetsResponse {
+  users: AdminSourceUserTarget[];
+  team_tenants: AdminSourceWorkspaceSummary[];
+  stats: {
+    total_subscriptions: number;
+    unique_sources: number;
+    enabled_subscriptions: number;
+    mp2rss_subscriptions: number;
+    mcp_subscriptions: number;
+    alert_subscriptions: number;
+    total_documents: number;
+    users_with_sources: number;
+    total_users: number;
+    team_tenants_with_sources: number;
+    total_team_tenants: number;
+  };
+}
+
+export interface AdminSourceGroupItem {
+  id: string;
+  tenant_id: string;
+  name: string;
+  description: string;
+  color: string;
+  source_count: number;
+  enabled_source_count: number;
+}
+
+export interface AdminSourceItem extends Source {
+  tenant_source_id: string;
+  tenant_id: string;
+  tenant_name: string;
+  tenant_type: "personal" | "team";
+  tenant_disabled: boolean;
+  owner_user_id: string;
+  owner_display_name: string | null;
+  owner_username: string | null;
+  owner_employee_no: string | null;
+  created_by_user_id: string | null;
+  created_by_display_name: string | null;
+  created_by_username: string | null;
+}
+
+export interface AdminSourcesListResponse {
+  items: AdminSourceItem[];
+  groups: AdminSourceGroupItem[];
+  target_tenant: AdminSourceWorkspaceSummary | null;
+  target_user: AdminSourceUserTarget | null;
+  personal_tenant_initialized?: boolean;
 }
 
 export interface DocumentSummary {

@@ -10,8 +10,9 @@ import {
   MP2RSS_POLL_INTERVAL_OPTIONS,
   SOURCE_STATUS_META,
 } from "../lib/markdown";
-import type { Group, Mp2RssConfig, Source } from "../lib/types";
+import type { AdminSourceTargetsResponse, Group, Mp2RssConfig, Source } from "../lib/types";
 import { useAppShell } from "./layout/AppContext";
+import { AdminSourcesMode, AdminSourcesSection } from "./sources/AdminSourcesSection";
 import { useConfirm } from "./ui/ConfirmDialog";
 import {
   AlertIcon,
@@ -23,6 +24,7 @@ import {
   InfoIcon,
   PlusIcon,
   SearchIcon,
+  ShieldIcon,
   SyncIcon,
   TrashIcon,
 } from "./ui/Icons";
@@ -175,11 +177,18 @@ function syncCounts(result: SyncResult) {
 }
 
 export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: string) => void }) {
-  const { navigate, refreshShell, dataVersion, hasPermission, health, isPlatformAdmin } = useAppShell();
+  const { navigate, refreshShell, dataVersion, hasPermission, health, isPlatformAdmin, currentTenant } = useAppShell();
   const { toast } = useToast();
   const { confirm } = useConfirm();
+  const canReadSources = hasPermission("sources:read");
   const canWriteSources = hasPermission("sources:write");
   const canManageTokens = hasPermission("tokens:manage");
+
+  const [adminView, setAdminView] = useState<"current" | AdminSourcesMode>(() =>
+    canReadSources ? "current" : isPlatformAdmin ? "users" : "current",
+  );
+  const [adminDeepLink, setAdminDeepLink] = useState<{ userId?: string; tenantId?: string }>({});
+  const [adminStats, setAdminStats] = useState<AdminSourceTargetsResponse["stats"] | null>(null);
 
   const [groups, setGroups] = useState<Group[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
@@ -224,6 +233,10 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   const [editingGroupColor, setEditingGroupColor] = useState(GROUP_COLOR_SWATCHES[0]);
 
   const load = useCallback(async () => {
+    if (!canReadSources) {
+      setLoading(false);
+      return true;
+    }
     try {
       const [nextGroups, nextSources] = await Promise.all([
         api<Group[]>("/v1/groups"),
@@ -239,7 +252,7 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [canReadSources, toast]);
 
   async function handleRefresh() {
     if (refreshing) return;
@@ -258,6 +271,50 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   useEffect(() => {
     void load();
   }, [load, dataVersion]);
+
+  // Read URL deep-link parameters & preload platform-wide source counters for platform admins
+  useEffect(() => {
+    if (!isPlatformAdmin) {
+      setAdminView("current");
+      return;
+    }
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const viewParam = params.get("view");
+      const userIdParam = params.get("userId")?.trim() || undefined;
+      const tenantIdParam = params.get("tenantId")?.trim() || undefined;
+      if (userIdParam || tenantIdParam) {
+        setAdminDeepLink({ userId: userIdParam, tenantId: tenantIdParam });
+      }
+      if (viewParam === "users" || viewParam === "overview") {
+        setAdminView(viewParam);
+      } else if (userIdParam || tenantIdParam) {
+        setAdminView("users");
+      } else if (!canReadSources) {
+        setAdminView("users");
+      }
+    }
+
+    let cancelled = false;
+    api<AdminSourceTargetsResponse>("/v1/admin/sources/targets")
+      .then((res) => {
+        if (!cancelled) setAdminStats(res.stats);
+      })
+      .catch(() => {
+        // non-blocking badge count preload
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canReadSources, isPlatformAdmin]);
+
+  const selectAdminView = useCallback((next: "current" | AdminSourcesMode) => {
+    setAdminView(next);
+    if (typeof window !== "undefined") {
+      const targetUrl = next === "current" ? "/sources" : `/sources?view=${next}`;
+      window.history.replaceState(null, "", targetUrl);
+    }
+  }, []);
 
   useEffect(() => {
     if (health.loaded && health.mp2rssPollIntervalSec > 0) {
@@ -775,14 +832,20 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
   );
   const hasBulkSelection = canWriteSources && selectedSources.length > 0;
 
+  const isAdminInspectMode = isPlatformAdmin && adminView !== "current";
+
   return (
     <div className="container">
       <div className="page-header">
         <div>
           <h2>订阅源管理</h2>
-          <p>统一管理微信公众号（Mp2RSS）与行业网站（MCP 数字员工）来源，支持按研究主题分组治理。</p>
+          <p>
+            {isAdminInspectMode
+              ? "平台管理员只读视角：跨空间查看各用户个人空间与团队空间的公众号、行业网站订阅、运行状态与收录文章。"
+              : "统一管理微信公众号（Mp2RSS）与行业网站（MCP 数字员工）来源，支持按研究主题分组治理。"}
+          </p>
         </div>
-        {canWriteSources && (
+        {!isAdminInspectMode && canWriteSources && (
           <div className="page-actions">
             <button
               type="button"
@@ -817,9 +880,86 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
             </button>
           </div>
         )}
+        {isAdminInspectMode && (
+          <span className="badge badge-indigo" style={{ padding: "5px 12px", fontSize: 12.5 }}>
+            <ShieldIcon width={14} height={14} />
+            <span>平台管理员 · 只读查看</span>
+          </span>
+        )}
       </div>
 
-      <div className="group-filter-bar">
+      {isPlatformAdmin && (
+        <div className="sources-admin-mode-bar">
+          <div className="segmented token-admin-segmented" role="tablist" aria-label="订阅源查看视角">
+            {canReadSources && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={adminView === "current"}
+                className={adminView === "current" ? "active" : ""}
+                onClick={() => selectAdminView("current")}
+              >
+                当前空间
+              </button>
+            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={adminView === "users"}
+              className={adminView === "users" ? "active" : ""}
+              onClick={() => selectAdminView("users")}
+            >
+              按用户 / 空间查看
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={adminView === "overview"}
+              className={adminView === "overview" ? "active" : ""}
+              onClick={() => selectAdminView("overview")}
+            >
+              全平台总览{adminStats ? ` (${adminStats.total_subscriptions})` : ""}
+            </button>
+          </div>
+
+          <div className="sources-admin-mode-hint">
+            {isAdminInspectMode ? (
+              <span>
+                支持查看任意用户及团队空间的订阅源、研究分组、站点画像与收录文章正文
+              </span>
+            ) : (
+              <span>
+                当前管理空间：<strong>{currentTenant?.name ?? "默认工作空间"}</strong>
+                {adminStats && adminStats.alert_subscriptions > 0 && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <button
+                      type="button"
+                      className="admin-inline-alert-link num"
+                      onClick={() => selectAdminView("overview")}
+                    >
+                      全平台 {adminStats.alert_subscriptions} 个来源异常/限流
+                    </button>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {isAdminInspectMode ? (
+        <AdminSourcesSection
+          mode={adminView}
+          initialTargetUserId={adminDeepLink.userId}
+          initialTargetTenantId={adminDeepLink.tenantId}
+          onSwitchMode={(next) => selectAdminView(next)}
+          onStatsLoaded={setAdminStats}
+        />
+      ) : (
+        <>
+          <div className="group-filter-bar">
         <div className="pill-row">
           <button
             type="button"
@@ -2417,6 +2557,8 @@ export function SourcesView({ onOpenTimeline }: { onOpenTimeline?: (sourceId: st
           </Modal>
         );
       })()}
+        </>
+      )}
     </div>
   );
 }

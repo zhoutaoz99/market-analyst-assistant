@@ -25,6 +25,9 @@ interface ArticleReaderDrawerProps {
   onSelectDocument: (id: string) => void;
   onClose: () => void;
   onDeleted?: (id: string) => void;
+  fetchUrl?: (documentId: string) => string;
+  readOnly?: boolean;
+  contextBadge?: string;
 }
 
 export function ArticleReaderDrawer({
@@ -33,10 +36,13 @@ export function ArticleReaderDrawer({
   onSelectDocument,
   onClose,
   onDeleted,
+  fetchUrl,
+  readOnly = false,
+  contextBadge,
 }: ArticleReaderDrawerProps) {
   const { sendPromptToAgent, bumpDataVersion, refreshShell, hasPermission } = useAppShell();
-  const canUseAgent = hasPermission("agent:use");
-  const canDelete = hasPermission("documents:delete");
+  const canUseAgent = !readOnly && hasPermission("agent:use");
+  const canDelete = !readOnly && hasPermission("documents:delete");
   const { toast } = useToast();
   const { confirm } = useConfirm();
 
@@ -52,7 +58,8 @@ export function ArticleReaderDrawer({
     let active = true;
     setLoading(true);
     setError("");
-    api<DocumentDetail>(`/v1/documents/${documentId}`)
+    const url = fetchUrl ? fetchUrl(documentId) : `/v1/documents/${documentId}`;
+    api<DocumentDetail>(url)
       .then((detail) => {
         if (!active) return;
         setDoc(detail);
@@ -67,7 +74,7 @@ export function ArticleReaderDrawer({
     return () => {
       active = false;
     };
-  }, [documentId]);
+  }, [documentId, fetchUrl]);
 
   const currentIdx = siblingIds.indexOf(documentId);
   const prevId = currentIdx > 0 ? siblingIds[currentIdx - 1] : null;
@@ -125,6 +132,11 @@ export function ArticleReaderDrawer({
     >
       <header className="reader-head">
         <div className="reader-head-left">
+          {contextBadge && (
+            <span className="badge badge-indigo" style={{ flexShrink: 0 }}>
+              {contextBadge}
+            </span>
+          )}
           {doc ? (
             <>
               <span
@@ -290,7 +302,7 @@ export function ArticleReaderDrawer({
                     {doc.content_markdown}
                   </ReactMarkdown>
                 ) : (
-                  <p style={{ color: "var(--ink-3)" }}>正文尚未获取，可点击下方按钮前往微信查看原文。</p>
+                  <p style={{ color: "var(--ink-3)" }}>正文尚未获取，可点击下方按钮打开原文链接查看。</p>
                 )}
               </article>
 
@@ -322,7 +334,9 @@ export function ArticleReaderDrawer({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  <span>打开微信原文</span>
+                  <span>
+                    {doc.canonical_url.includes("mp.weixin.qq.com") ? "打开微信原文" : "打开原文链接"}
+                  </span>
                   <ExternalIcon width={14} height={14} />
                 </a>
               </footer>

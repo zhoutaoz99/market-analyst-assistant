@@ -70,6 +70,7 @@ export const NAV_GROUPS: Array<{ label: string; items: NavItemConfig[] }> = [
         icon: SourcesIcon,
         badge: (h) => (h.loaded ? String(h.sourceCount) : undefined),
         requiredPermission: "sources:read",
+        allowIfPlatformAdmin: true,
       },
       {
         id: "timeline",

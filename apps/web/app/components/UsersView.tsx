@@ -5,6 +5,7 @@ import { api, formatDate } from "../lib/api";
 import type { AuthAuditLogItem, AuthUser, UserRole } from "../lib/types";
 import { useAppShell } from "./layout/AppContext";
 import { UserServiceTokensDrawer } from "./settings/UserServiceTokensDrawer";
+import { UserSourcesDrawer } from "./sources/UserSourcesDrawer";
 import { useConfirm } from "./ui/ConfirmDialog";
 import { EditIcon, KeyIcon, LogoutIcon, PlusIcon, SearchIcon, ShieldIcon, TrashIcon } from "./ui/Icons";
 import { Modal } from "./ui/Modal";
@@ -77,8 +78,9 @@ export function UsersView() {
   const [resetTarget, setResetTarget] = useState<AuthUser | null>(null);
   const [resetPwd, setResetPwd] = useState("");
 
-  // MCP service tokens drawer
+  // MCP service tokens drawer & user sources drawer
   const [tokenDrawerUser, setTokenDrawerUser] = useState<AuthUser | null>(null);
+  const [sourceDrawerUser, setSourceDrawerUser] = useState<AuthUser | null>(null);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -403,6 +405,7 @@ export function UsersView() {
                     <th>角色</th>
                     <th>来源 &amp; 部门</th>
                     <th>状态 &amp; 会话</th>
+                    <th>订阅源</th>
                     <th>MCP 令牌</th>
                     <th>最近登录</th>
                     <th style={{ textAlign: "right" }}>操作</th>
@@ -467,6 +470,62 @@ export function UsersView() {
                         </td>
                         <td>
                           {(() => {
+                            const personalCount = item.personalSourceCount ?? 0;
+                            const totalCount = item.sourceCount ?? personalCount;
+                            const teamExtra = Math.max(0, totalCount - personalCount);
+                            const alertCount = item.alertSourceCount ?? 0;
+                            return (
+                              <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                                {personalCount > 0 ? (
+                                  <button
+                                    type="button"
+                                    className="users-source-trigger"
+                                    title={
+                                      teamExtra > 0
+                                        ? `个人空间 ${personalCount} 个订阅源，所属团队空间另有 ${teamExtra} 个订阅源（点击查看详情）`
+                                        : `个人空间 ${personalCount} 个订阅源（点击查看详情）`
+                                    }
+                                    onClick={() => setSourceDrawerUser(item)}
+                                  >
+                                    <span className="badge badge-emerald num">
+                                      {personalCount} 来源{teamExtra > 0 ? ` · +${teamExtra}` : ""}
+                                    </span>
+                                  </button>
+                                ) : teamExtra > 0 ? (
+                                  <button
+                                    type="button"
+                                    className="users-source-trigger"
+                                    title={`个人空间暂无订阅，所属团队空间共有 ${teamExtra} 个订阅源（点击查看详情）`}
+                                    onClick={() => setSourceDrawerUser(item)}
+                                  >
+                                    <span className="badge badge-indigo num">团队 {teamExtra}</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="users-source-trigger"
+                                    title="点击查看该用户的订阅源工作空间"
+                                    onClick={() => setSourceDrawerUser(item)}
+                                  >
+                                    <span style={{ color: "var(--ink-4)", fontSize: 12.5 }}>暂无订阅</span>
+                                  </button>
+                                )}
+                                {alertCount > 0 && (
+                                  <button
+                                    type="button"
+                                    className="users-source-trigger"
+                                    title={`该用户所属空间有 ${alertCount} 个异常或限流的订阅源（点击排查）`}
+                                    onClick={() => setSourceDrawerUser(item)}
+                                  >
+                                    <span className="badge badge-crimson num">{alertCount} 异常</span>
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </td>
+                        <td>
+                          {(() => {
                             const personalCount = item.personalActiveTokenCount ?? 0;
                             const totalCount = item.activeTokenCount ?? personalCount;
                             const teamExtra = Math.max(0, totalCount - personalCount);
@@ -504,6 +563,14 @@ export function UsersView() {
                         </td>
                         <td>
                           <div className="row-actions">
+                            <button
+                              type="button"
+                              className="btn btn-soft btn-xs"
+                              title={`查看「${item.displayName}」个人空间与团队空间的订阅源及收录文章`}
+                              onClick={() => setSourceDrawerUser(item)}
+                            >
+                              订阅源
+                            </button>
                             <button
                               type="button"
                               className="btn btn-soft btn-xs"
@@ -796,6 +863,15 @@ export function UsersView() {
           onClose={() => setTokenDrawerUser(null)}
           onOpenFullPage={(userId) => navigate("settings", { tab: "tokens", userId })}
           onMutated={() => void loadUsers()}
+        />
+      )}
+
+      {/* User Sources Read-Only Drawer */}
+      {sourceDrawerUser && (
+        <UserSourcesDrawer
+          user={sourceDrawerUser}
+          onClose={() => setSourceDrawerUser(null)}
+          onOpenFullPage={(userId) => navigate("sources", { view: "users", userId })}
         />
       )}
     </div>
