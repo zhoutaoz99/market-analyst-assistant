@@ -216,7 +216,7 @@ describe("McpAuthGuard & McpController Streamable HTTP", () => {
         "start_source_sync",
       ]);
 
-      // 5. tools/call without documents:read scope -> HTTP 403 AUTH_SCOPE_DENIED
+      // 5. tools/call without documents:read / documents:delete scope -> HTTP 403 AUTH_SCOPE_DENIED
       const deniedRes = await fetch(url, {
         method: "POST",
         headers,
@@ -229,6 +229,26 @@ describe("McpAuthGuard & McpController Streamable HTTP", () => {
       });
       expect(deniedRes.status).toBe(403);
       expect(await deniedRes.json()).toMatchObject({ error_code: "AUTH_SCOPE_DENIED" });
+
+      const deniedDeleteRes = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: {
+            name: "delete_document",
+            arguments: {
+              document_id: "doc_1",
+              expected_url: "https://news.foodmate.net/1.html",
+              reason: "test",
+            },
+          },
+        }),
+      });
+      expect(deniedDeleteRes.status).toBe(403);
+      expect(await deniedDeleteRes.json()).toMatchObject({ error_code: "AUTH_SCOPE_DENIED" });
 
       // 6. Batch JSON-RPC array -> HTTP 400 -32600
       const batchRes = await fetch(url, {

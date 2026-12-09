@@ -23,6 +23,7 @@ import { McpRateLimiter } from "./mcp.rate-limit";
 import {
   checkKnownUrlsInputSchema,
   completeSourceSyncInputSchema,
+  deleteDocumentInputSchema,
   getDocumentInputSchema,
   getSourceInputSchema,
   ingestArticlesInputSchema,
@@ -202,6 +203,7 @@ export class McpService {
         name: tool.name,
         description: tool.description,
         inputSchema: tool.jsonSchema,
+        ...(tool.annotations ? { annotations: tool.annotations } : {}),
       }));
   }
 
@@ -359,6 +361,15 @@ export class McpService {
         skipped: Array.isArray(data.skipped) ? data.skipped.slice(0, 20) : [],
       };
     }
+    if (toolName === "delete_document") {
+      return {
+        document_id: data.document_id,
+        source_id: data.source_id,
+        canonical_url: data.canonical_url,
+        tombstone_recorded: data.tombstone_recorded,
+        reason: typeof data.reason === "string" ? data.reason.slice(0, 200) : null,
+      };
+    }
     return {};
   }
 
@@ -388,6 +399,8 @@ export class McpService {
         return this.searchDocuments(auth, input as ReturnType<typeof searchDocumentsInputSchema.parse>);
       case "get_document":
         return this.getDocument(auth, input as ReturnType<typeof getDocumentInputSchema.parse>);
+      case "delete_document":
+        return this.deleteDocument(auth, input as ReturnType<typeof deleteDocumentInputSchema.parse>);
       default:
         throw new McpToolError("INVALID_ARGUMENT", `未知工具：${toolName}`, false);
     }
@@ -1574,6 +1587,121 @@ export class McpService {
         ...(input.include_content ? { content_markdown: contentMarkdown } : {}),
       },
     };
+  }
+
+  async deleteDocument(
+    auth: McpAuthContext,
+    input: ReturnType<typeof deleteDocumentInputSchema.parse>,
+  ) {
+    const documentId = input.document_id.trim();
+    const expectedCanonical = canonicalizeUrl(input.expected_url);
+    if (!expectedCanonical) {
+      throw new McpToolError("INVALID_ARGUMENT", "expected_url 不是有效的 URL", false);
+    }
+    const reason = input.reason.trim();
+    if (!reason) {
+      throw new McpToolError("INVALID_ARGUMENT", "reason 不能为空", false);
+    }
+    const recordTombstone = input.record_tombstone ?? true;
+
+    const deleted = await this.db.transaction(async (client) => {
+      const visible = await client.query<{
+        id: string;
+        source_id: string;
+        title: string;
+        canonical_url: string;
+        owner_tenant_id: string | null;
+        platform: string | null;
+      }>(
+        `SELECT d.id, d.source_id, d.title, d.canonical_url, d.owner_tenant_id, d.platform
+         FROM documents d
+         LEFT JOIN tenant_sources ts ON ts.tenant_id = $1 AND ts.source_id = d.source_id
+         WHERE d.id = $2
+           AND (d.owner_tenant_id = $1 OR (d.owner_tenant_id IS NULL AND ts.id IS NOT NULL))
+           AND NOT EXISTS (
+             SELECT 1 FROM tenant_document_exclusions ex
+             WHERE ex.tenant_id = $1 AND ex.document_id = d.id
+           )
+         FOR UPDATE OF d`,
+        [auth.tenantId, documentId],
+      );
+      if (!visible.rowCount) {
+        throw new McpToolError("DOCUMENT_NOT_FOUND", "文章不存在或无权访问", false, {
+          document_id: documentId,
+        });
+      }
+
+      const doc = visible.rows[0];
+      if (doc.owner_tenant_id !== auth.tenantId) {
+        throw new McpToolError(
+          "INVALID_ARGUMENT",
+          "仅允许通过 MCP 删除当前工作空间私有文章，不支持删除共享文档",
+          false,
+          { document_id: doc.id },
+        );
+      }
+
+      const actualCanonical = canonicalizeUrl(doc.canonical_url) || doc.canonical_url;
+      if (actualCanonical !== expectedCanonical) {
+        throw new McpToolError(
+          "DOCUMENT_URL_MISMATCH",
+          "expected_url 与目标文章实际 URL 不一致，已拒绝删除以防误删",
+          false,
+          {
+            document_id: doc.id,
+            actual_url: doc.canonical_url,
+            actual_title: doc.title,
+          },
+        );
+      }
+
+      await client.query("DELETE FROM provider_receipts WHERE document_id = $1", [doc.id]);
+      await client.query("DELETE FROM outbox_events WHERE aggregate_id = $1", [doc.id]);
+      await client.query("DELETE FROM documents WHERE id = $1 AND owner_tenant_id = $2", [
+        doc.id,
+        auth.tenantId,
+      ]);
+
+      const tombstoneRecorded = recordTombstone && doc.platform === "web_site";
+      if (tombstoneRecorded) {
+        await client.query(
+          `INSERT INTO tenant_document_tombstones(tenant_id, canonical_url, source_id, deleted_document_id)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (tenant_id, canonical_url) DO UPDATE SET
+             source_id = EXCLUDED.source_id,
+             deleted_document_id = EXCLUDED.deleted_document_id,
+             deleted_at = now()`,
+          [auth.tenantId, doc.canonical_url, doc.source_id, doc.id],
+        );
+      }
+
+      return {
+        deleted: true as const,
+        document_id: doc.id,
+        source_id: doc.source_id,
+        title: doc.title,
+        canonical_url: doc.canonical_url,
+        tombstone_recorded: tombstoneRecorded,
+        reason,
+      };
+    });
+
+    await this.authAudit.record({
+      eventType: "document.deleted",
+      tenantId: auth.tenantId,
+      meta: { ipAddress: auth.ipAddress, userAgent: "mcp" },
+      detail: {
+        document_id: deleted.document_id,
+        source_id: deleted.source_id,
+        service_token_id: auth.tokenId,
+        canonical_url: deleted.canonical_url,
+        title: deleted.title,
+        tombstone_recorded: deleted.tombstone_recorded,
+        reason: deleted.reason,
+      },
+    });
+
+    return deleted;
   }
 
   private async lockTenantSourceContext(

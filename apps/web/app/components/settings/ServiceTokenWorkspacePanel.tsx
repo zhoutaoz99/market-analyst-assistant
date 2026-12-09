@@ -98,6 +98,7 @@ export const SCOPE_META: Array<{
   { code: "sync:claim", label: "同步状态与错误回报", desc: "start_source_sync、complete_source_sync、report_source_error" },
   { code: "documents:write", label: "文章批量入库", desc: "ingest_articles（写入本空间私有文档库）" },
   { code: "documents:read", label: "检索与读正文", desc: "search_documents、get_document（可选只读）" },
+  { code: "documents:delete", label: "删除单篇文章（高危）", desc: "delete_document（按 ID 单条删除本空间私有文档；务必在数字员工侧设为需人工审批）" },
 ];
 
 export const SCOPE_PRESETS: Array<{ label: string; scopes: ServiceTokenScope[] }> = [

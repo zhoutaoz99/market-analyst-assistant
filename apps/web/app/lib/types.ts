@@ -547,7 +547,8 @@ export type ServiceTokenScope =
   | "sources:profile"
   | "sync:claim"
   | "documents:write"
-  | "documents:read";
+  | "documents:read"
+  | "documents:delete";
 
 export interface ServiceTokenItem {
   id: string;

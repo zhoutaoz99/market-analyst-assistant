@@ -6,6 +6,7 @@ export const MCP_SERVICE_TOKEN_SCOPES = [
   "sync:claim",
   "documents:write",
   "documents:read",
+  "documents:delete",
 ] as const;
 
 export type ServiceTokenScope = (typeof MCP_SERVICE_TOKEN_SCOPES)[number];

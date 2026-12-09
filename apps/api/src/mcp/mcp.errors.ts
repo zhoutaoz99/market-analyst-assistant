@@ -15,6 +15,8 @@ export type McpErrorCode =
   | "ARTICLE_LIMIT_EXCEEDED"
   | "EMPTY_CONTENT"
   | "INVALID_PUBLISHED_AT"
+  | "DOCUMENT_NOT_FOUND"
+  | "DOCUMENT_URL_MISMATCH"
   | "INTERNAL";
 
 export class McpToolError extends Error {

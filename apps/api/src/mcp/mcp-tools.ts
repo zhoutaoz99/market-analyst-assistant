@@ -185,12 +185,42 @@ export const getDocumentInputSchema = z.object({
   include_content: z.boolean().optional(),
 });
 
+export const deleteDocumentInputSchema = z.object({
+  document_id: z
+    .string()
+    .min(1)
+    .max(64)
+    .describe("要删除的文章 ID（仅允许删除当前工作空间私有文档）"),
+  expected_url: z
+    .string()
+    .min(1)
+    .max(2048)
+    .describe("要删除文章的预期原文 URL（服务端按规范化 URL 核对一致后才执行删除，防止填错 ID 误删）"),
+  reason: z
+    .string()
+    .min(1)
+    .max(500)
+    .describe("删除原因（写入审计日志并展示在人工审批卡上，如：补录写错网址产生的重复记录）"),
+  record_tombstone: z
+    .boolean()
+    .optional()
+    .describe("删除 web_site 文章时是否写入本空间 URL 墓碑防止后续再次采集入库（默认 true；仅当删除残缺稿且希望同 URL 重新入库时传 false）"),
+});
+
+export interface McpToolAnnotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 export interface McpToolSpec {
   name: string;
   description: string;
   requiredScope: ServiceTokenScope;
   inputSchema: z.ZodTypeAny;
   jsonSchema: Record<string, unknown>;
+  annotations?: McpToolAnnotations;
 }
 
 function buildToolSpec(
@@ -198,6 +228,7 @@ function buildToolSpec(
   description: string,
   requiredScope: ServiceTokenScope,
   inputSchema: z.ZodTypeAny,
+  annotations?: McpToolAnnotations,
 ): McpToolSpec {
   const rawSchema = z.toJSONSchema(inputSchema) as Record<string, unknown>;
   const { $schema: _ignored, ...cleanSchema } = rawSchema;
@@ -207,6 +238,7 @@ function buildToolSpec(
     requiredScope,
     inputSchema,
     jsonSchema: cleanSchema,
+    ...(annotations ? { annotations } : {}),
   };
 }
 
@@ -270,6 +302,18 @@ export const MCP_TOOLS: readonly McpToolSpec[] = [
     "读取单篇已入库文章的元数据，可选返回截断至 200KB 内的 Markdown 正文",
     "documents:read",
     getDocumentInputSchema,
+  ),
+  buildToolSpec(
+    "delete_document",
+    "按 ID 单条永久删除当前工作空间私有文档（需核对 expected_url 一致并说明删除原因；高危不可逆操作，调用方应配置为需人工审批）",
+    "documents:delete",
+    deleteDocumentInputSchema,
+    {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
   ),
 ];
 

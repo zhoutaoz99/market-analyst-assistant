@@ -793,4 +793,239 @@ describe("McpService P2 & P3 workflows", () => {
       detail: { message: expect.stringContaining("profile.strategy") },
     }));
   });
+
+  it("exposes delete_document only with documents:delete scope and sets destructiveHint annotation", () => {
+    const { service } = makeDeps({} as unknown as PostgresService);
+    const withoutDelete = service.listPermittedTools(AUTH);
+    expect(withoutDelete.map((tool) => tool.name)).not.toContain("delete_document");
+
+    const withDelete = service.listPermittedTools({
+      ...AUTH,
+      scopes: [...AUTH.scopes, "documents:delete"],
+    });
+    const deleteTool = withDelete.find((tool) => tool.name === "delete_document");
+    expect(deleteTool).toBeDefined();
+    expect(deleteTool?.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
+  });
+
+  it("deletes tenant-owned web_site document when expected_url matches, records tombstone by default, and writes audit", async () => {
+    const deleteAuth: McpAuthContext = {
+      ...AUTH,
+      scopes: [...AUTH.scopes, "documents:delete"],
+    };
+    const executedSql: string[] = [];
+    const client = {
+      query: jest.fn(async (sql: string) => {
+        executedSql.push(sql);
+        if (sql.includes("FROM documents d") && sql.includes("FOR UPDATE OF d")) {
+          return {
+            rowCount: 1,
+            rows: [{
+              id: "doc_wrong_url",
+              source_id: "src_foodmate",
+              title: "食品领域公示",
+              canonical_url: "https://news.foodmate.net/2026-12-758887.html",
+              owner_tenant_id: "tnt_alpha",
+              platform: "web_site",
+            }],
+          };
+        }
+        return { rowCount: 1, rows: [] };
+      }),
+    };
+    const db = {
+      transaction: jest.fn(async (fn: (c: typeof client) => Promise<unknown>) => fn(client)),
+    } as unknown as PostgresService;
+    const { service, mcpAudit, authAudit } = makeDeps(db);
+
+    // Tracking params on expected_url normalize cleanly to match canonical_url.
+    const res = await service.callTool(
+      "delete_document",
+      {
+        document_id: "doc_wrong_url",
+        expected_url: "https://news.foodmate.net/2026-12-758887.html?utm_source=test#top",
+        reason: "补录写错网址产生的重复记录",
+      },
+      deleteAuth,
+    );
+    expect(res.isError).toBe(false);
+    expect(res.structuredContent).toEqual({
+      deleted: true,
+      document_id: "doc_wrong_url",
+      source_id: "src_foodmate",
+      title: "食品领域公示",
+      canonical_url: "https://news.foodmate.net/2026-12-758887.html",
+      tombstone_recorded: true,
+      reason: "补录写错网址产生的重复记录",
+    });
+    expect(executedSql.some((s) => s.includes("DELETE FROM provider_receipts"))).toBe(true);
+    expect(executedSql.some((s) => s.includes("DELETE FROM outbox_events"))).toBe(true);
+    expect(executedSql.some((s) => s.includes("DELETE FROM documents"))).toBe(true);
+    expect(executedSql.some((s) => s.includes("INSERT INTO tenant_document_tombstones"))).toBe(true);
+    expect(authAudit.record).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: "document.deleted",
+      tenantId: "tnt_alpha",
+      detail: expect.objectContaining({
+        document_id: "doc_wrong_url",
+        tombstone_recorded: true,
+        reason: "补录写错网址产生的重复记录",
+      }),
+    }));
+    expect(mcpAudit.recordAsync).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: "delete_document",
+      status: "success",
+      detail: expect.objectContaining({
+        document_id: "doc_wrong_url",
+        tombstone_recorded: true,
+      }),
+    }));
+  });
+
+  it("supports record_tombstone=false without writing tenant_document_tombstones", async () => {
+    const deleteAuth: McpAuthContext = {
+      ...AUTH,
+      scopes: [...AUTH.scopes, "documents:delete"],
+    };
+    const executedSql: string[] = [];
+    const client = {
+      query: jest.fn(async (sql: string) => {
+        executedSql.push(sql);
+        if (sql.includes("FROM documents d") && sql.includes("FOR UPDATE OF d")) {
+          return {
+            rowCount: 1,
+            rows: [{
+              id: "doc_retry",
+              source_id: "src_foodmate",
+              title: "待重采文章",
+              canonical_url: "https://news.foodmate.net/2026/12/758887.html",
+              owner_tenant_id: "tnt_alpha",
+              platform: "web_site",
+            }],
+          };
+        }
+        return { rowCount: 1, rows: [] };
+      }),
+    };
+    const db = {
+      transaction: jest.fn(async (fn: (c: typeof client) => Promise<unknown>) => fn(client)),
+    } as unknown as PostgresService;
+    const { service } = makeDeps(db);
+
+    const res = await service.callTool(
+      "delete_document",
+      {
+        document_id: "doc_retry",
+        expected_url: "https://news.foodmate.net/2026/12/758887.html",
+        reason: "删除残缺稿以便重新抓取",
+        record_tombstone: false,
+      },
+      deleteAuth,
+    );
+    expect(res.isError).toBe(false);
+    expect(res.structuredContent).toMatchObject({
+      deleted: true,
+      document_id: "doc_retry",
+      tombstone_recorded: false,
+    });
+    expect(executedSql.some((s) => s.includes("DELETE FROM provider_receipts"))).toBe(true);
+    expect(executedSql.some((s) => s.includes("DELETE FROM documents"))).toBe(true);
+    expect(executedSql.some((s) => s.includes("INSERT INTO tenant_document_tombstones"))).toBe(false);
+  });
+
+  it("rejects delete_document on URL mismatch, shared document, missing document, or rate limit without deleting", async () => {
+    const deleteAuth: McpAuthContext = {
+      ...AUTH,
+      scopes: [...AUTH.scopes, "documents:delete"],
+    };
+    const makeTxDb = (rows: Array<Record<string, unknown>>) => {
+      const executedSql: string[] = [];
+      const client = {
+        query: jest.fn(async (sql: string) => {
+          executedSql.push(sql);
+          if (sql.includes("FOR UPDATE OF d")) {
+            return { rowCount: rows.length, rows };
+          }
+          return { rowCount: 1, rows: [] };
+        }),
+      };
+      const db = {
+        transaction: jest.fn(async (fn: (c: typeof client) => Promise<unknown>) => fn(client)),
+      } as unknown as PostgresService;
+      return { db, executedSql };
+    };
+
+    // 1. expected_url mismatch -> DOCUMENT_URL_MISMATCH, zero deletes
+    const mismatch = makeTxDb([{
+      id: "doc_real",
+      source_id: "src_1",
+      title: "正确文章",
+      canonical_url: "https://news.foodmate.net/2026/12/real.html",
+      owner_tenant_id: "tnt_alpha",
+      platform: "web_site",
+    }]);
+    const mismatchRes = await makeDeps(mismatch.db).service.callTool(
+      "delete_document",
+      {
+        document_id: "doc_real",
+        expected_url: "https://news.foodmate.net/2026/12/wrong.html",
+        reason: "删错链",
+      },
+      deleteAuth,
+    );
+    expect(mismatchRes.isError).toBe(true);
+    expect(JSON.parse(mismatchRes.content[0].text)).toMatchObject({
+      error_code: "DOCUMENT_URL_MISMATCH",
+      details: { document_id: "doc_real", actual_url: "https://news.foodmate.net/2026/12/real.html" },
+    });
+    expect(mismatch.executedSql.some((s) => s.includes("DELETE FROM"))).toBe(false);
+
+    // 2. Shared document (owner_tenant_id = null) -> rejected, zero deletes
+    const shared = makeTxDb([{
+      id: "doc_shared",
+      source_id: "src_1",
+      title: "共享文章",
+      canonical_url: "https://news.foodmate.net/2026/12/shared.html",
+      owner_tenant_id: null,
+      platform: "wechat",
+    }]);
+    const sharedRes = await makeDeps(shared.db).service.callTool(
+      "delete_document",
+      {
+        document_id: "doc_shared",
+        expected_url: "https://news.foodmate.net/2026/12/shared.html",
+        reason: "尝试删共享",
+      },
+      deleteAuth,
+    );
+    expect(sharedRes.isError).toBe(true);
+    expect(JSON.parse(sharedRes.content[0].text)).toMatchObject({ error_code: "INVALID_ARGUMENT" });
+    expect(shared.executedSql.some((s) => s.includes("DELETE FROM"))).toBe(false);
+
+    // 3. Missing / other-tenant document -> DOCUMENT_NOT_FOUND
+    const missing = makeTxDb([]);
+    const missingRes = await makeDeps(missing.db).service.callTool(
+      "delete_document",
+      {
+        document_id: "doc_other_tenant",
+        expected_url: "https://news.foodmate.net/2026/12/x.html",
+        reason: "不存在",
+      },
+      deleteAuth,
+    );
+    expect(missingRes.isError).toBe(true);
+    expect(JSON.parse(missingRes.content[0].text)).toMatchObject({ error_code: "DOCUMENT_NOT_FOUND" });
+
+    // 4. Rate limit caps delete_document at 10/min per token
+    const limiter = new McpRateLimiter();
+    const t0 = 1_700_000_000_000;
+    for (let i = 0; i < 10; i += 1) {
+      expect(limiter.checkTool("stk_del", "delete_document", t0).allowed).toBe(true);
+    }
+    expect(limiter.checkTool("stk_del", "delete_document", t0).allowed).toBe(false);
+  });
 });
