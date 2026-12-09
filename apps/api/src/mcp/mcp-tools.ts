@@ -8,7 +8,12 @@ export const listSourcesInputSchema = z.object({
     .optional()
     .describe("仅返回当前已启用且已到期可采集的来源（next_poll_at <= now()），并附带完整 provider_config 与 cursor"),
   group_id: z.string().min(1).max(64).optional(),
-  cursor: z.string().nullable().optional(),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe("分页偏移量（非负整数，默认 0；翻下一页时传上次返回的 next_offset）"),
   limit: z.number().int().min(1).max(100).optional(),
 });
 
@@ -177,11 +182,12 @@ export const searchDocumentsInputSchema = z.object({
   query: z.string().max(256).optional(),
   source_id: z.string().min(1).max(64).optional(),
   published_after: z.string().max(64).optional(),
-  cursor: z
-    .string()
-    .nullable()
+  offset: z
+    .number()
+    .int()
+    .min(0)
     .optional()
-    .describe("分页游标，传入上次返回的 next_cursor 翻下一页"),
+    .describe("分页偏移量（非负整数，默认 0；翻下一页时传上次返回的 next_offset，不要传超过 total 的值）"),
   limit: z.number().int().min(1).max(100).optional(),
 });
 
@@ -328,7 +334,7 @@ export const MCP_TOOLS: readonly McpToolSpec[] = [
   ),
   buildToolSpec(
     "search_documents",
-    "按关键词、来源与发布时间分页检索当前工作空间已入库文章元数据（不返回正文；支持 cursor/next_cursor 翻页遍历全库）",
+    "按关键词、来源与发布时间分页检索当前工作空间已入库文章元数据（不返回正文；使用数字 offset/limit 翻页遍历全库，next_offset 为 null 时停止）",
     "documents:read",
     searchDocumentsInputSchema,
   ),

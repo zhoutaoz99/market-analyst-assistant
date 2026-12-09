@@ -1032,7 +1032,7 @@ describe("McpService P2 & P3 workflows", () => {
     expect(limiter.checkTool("stk_del", "delete_document", t0).allowed).toBe(false);
   });
 
-  it("paginates search_documents with cursor, next_cursor, and total", async () => {
+  it("paginates search_documents with numeric offset, next_offset, total, and rejects out-of-range offset", async () => {
     const allDocs = [
       {
         document_id: "doc_3",
@@ -1076,33 +1076,49 @@ describe("McpService P2 & P3 workflows", () => {
     } as unknown as PostgresService;
     const { service } = makeDeps(db);
 
-    // Page 1: limit=2 returns 2 docs + next_cursor + total=3
+    // Page 1: limit=2 returns 2 docs + next_offset=2 + total=3
     const page1 = await service.callTool("search_documents", { limit: 2 }, AUTH);
     expect(page1.isError).toBe(false);
     const body1 = page1.structuredContent as {
       documents: Array<{ document_id: string }>;
       total: number;
-      next_cursor: string | null;
+      offset: number;
+      next_offset: number | null;
     };
     expect(body1.total).toBe(3);
+    expect(body1.offset).toBe(0);
     expect(body1.documents.map((d) => d.document_id)).toEqual(["doc_3", "doc_2"]);
-    expect(typeof body1.next_cursor).toBe("string");
+    expect(body1.next_offset).toBe(2);
 
-    // Page 2 using next_cursor returns remaining 1 doc + next_cursor=null
+    // Page 2 using numeric next_offset returns remaining 1 doc + next_offset=null
     const page2 = await service.callTool(
       "search_documents",
-      { limit: 2, cursor: body1.next_cursor },
+      { limit: 2, offset: body1.next_offset },
       AUTH,
     );
     expect(page2.isError).toBe(false);
     const body2 = page2.structuredContent as {
       documents: Array<{ document_id: string }>;
       total: number;
-      next_cursor: string | null;
+      offset: number;
+      next_offset: number | null;
     };
     expect(body2.total).toBe(3);
+    expect(body2.offset).toBe(2);
     expect(body2.documents.map((d) => d.document_id)).toEqual(["doc_1"]);
-    expect(body2.next_cursor).toBeNull();
+    expect(body2.next_offset).toBeNull();
+
+    // Out-of-range offset >= total fails explicitly with INVALID_ARGUMENT.
+    const outOfRange = await service.callTool(
+      "search_documents",
+      { limit: 50, offset: 761 },
+      AUTH,
+    );
+    expect(outOfRange.isError).toBe(true);
+    expect(JSON.parse(outOfRange.content[0].text)).toMatchObject({
+      error_code: "INVALID_ARGUMENT",
+      details: { offset: 761, total: 3 },
+    });
   });
 
   it("batch-deletes documents with per-item partial isolation, deduplication, audit, and rate limit", async () => {

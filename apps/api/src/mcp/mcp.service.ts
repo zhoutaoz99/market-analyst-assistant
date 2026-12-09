@@ -133,21 +133,6 @@ function parseIsoDateStrict(value: string): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function decodeOffsetCursor(cursor: string | null | undefined): number {
-  if (!cursor) return 0;
-  try {
-    const decoded = Buffer.from(cursor, "base64url").toString("utf8");
-    const parsed = Number(decoded);
-    return Number.isInteger(parsed) && parsed >= 0 ? parsed : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function encodeOffsetCursor(offset: number): string {
-  return Buffer.from(String(offset), "utf8").toString("base64url");
-}
-
 function computeSyncState(row: {
   binding_status: string | null;
   last_success_at: Date | string | null;
@@ -420,7 +405,7 @@ export class McpService {
     input: ReturnType<typeof listSourcesInputSchema.parse>,
   ) {
     const limit = input.limit ?? 50;
-    const offset = decodeOffsetCursor(input.cursor);
+    const offset = input.offset ?? 0;
     const values: unknown[] = [auth.tenantId];
     const where: string[] = [
       "ts.tenant_id = $1",
@@ -537,7 +522,8 @@ export class McpService {
 
     return {
       sources,
-      next_cursor: hasMore ? encodeOffsetCursor(offset + limit) : null,
+      offset,
+      next_offset: hasMore ? offset + limit : null,
       server_time: new Date(nowMs).toISOString(),
     };
   }
@@ -1479,7 +1465,7 @@ export class McpService {
     input: ReturnType<typeof searchDocumentsInputSchema.parse>,
   ) {
     const limit = input.limit ?? 20;
-    const offset = decodeOffsetCursor(input.cursor);
+    const offset = input.offset ?? 0;
     const baseValues: unknown[] = [auth.tenantId];
     const where: string[] = [
       `(d.owner_tenant_id = $1 OR (d.owner_tenant_id IS NULL AND ts.id IS NOT NULL))`,
@@ -1545,6 +1531,15 @@ export class McpService {
     const rows = hasMore ? result.rows.slice(0, limit) : result.rows;
     const total = Number(countRes.rows[0]?.total ?? rows.length);
 
+    if (offset > 0 && offset >= total) {
+      throw new McpToolError(
+        "INVALID_ARGUMENT",
+        `分页 offset=${offset} 已超出或等于总记录数 total=${total}，没有更多数据，请停止翻页`,
+        false,
+        { offset, total },
+      );
+    }
+
     return {
       documents: rows.map((row) => ({
         document_id: row.document_id,
@@ -1556,7 +1551,8 @@ export class McpService {
         summary: row.summary,
       })),
       total,
-      next_cursor: hasMore ? encodeOffsetCursor(offset + limit) : null,
+      offset,
+      next_offset: hasMore ? offset + limit : null,
     };
   }
 
