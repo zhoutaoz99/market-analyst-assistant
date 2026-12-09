@@ -3,8 +3,15 @@
 import { useState, type FormEvent } from "react";
 import { api } from "../../lib/api";
 import { REPORT_TYPE_LABELS, REPORT_TYPES } from "../../lib/markdown";
+import {
+  describeScheduleWindowHint,
+  getScheduleScopeOptions,
+  inferDefaultPeriodScope,
+  resolveSchedulePeriodScope,
+} from "../../lib/report-period";
 import type {
   Group,
+  ReportPeriodScope,
   ReportPromptConfig,
   ReportSchedule,
   ReportType,
@@ -46,19 +53,38 @@ export function ScheduleEditorDrawer({
   const initialProfileId = profileIds.has(candidateId) ? candidateId : profiles[0]?.id ?? "";
   const initialProfile = profiles.find((item) => item.id === initialProfileId) ?? null;
 
+  const initialReportType: ReportType =
+    editingSchedule?.report_type ?? initialProfile?.reportType ?? "daily";
+  const initialSendTime = editingSchedule?.send_time || "18:00";
+  const initialWeekDay = editingSchedule?.week_day ?? 5;
+  const initialMonthDay = editingSchedule?.month_day ?? 31;
+  const initialQuarterMonth = editingSchedule?.quarter_month ?? 3;
+  const initialYearMonth = editingSchedule?.year_month ?? 12;
+
   const [promptId, setPromptId] = useState(initialProfileId);
-  const [reportType, setReportType] = useState<ReportType>(
-    editingSchedule?.report_type ?? initialProfile?.reportType ?? "daily",
-  );
+  const [reportType, setReportType] = useState<ReportType>(initialReportType);
   const [groupIds, setGroupIds] = useState<string[]>(
     editingSchedule?.group_ids ?? initialProfile?.groupIds ?? [],
   );
   const [timezone] = useState(editingSchedule?.timezone || "Asia/Shanghai");
-  const [sendTime, setSendTime] = useState(editingSchedule?.send_time || "18:00");
-  const [weekDay, setWeekDay] = useState(editingSchedule?.week_day ?? 5);
-  const [monthDay, setMonthDay] = useState(editingSchedule?.month_day ?? 31);
-  const [quarterMonth, setQuarterMonth] = useState(editingSchedule?.quarter_month ?? 3);
-  const [yearMonth, setYearMonth] = useState(editingSchedule?.year_month ?? 12);
+  const [sendTime, setSendTime] = useState(initialSendTime);
+  const [weekDay, setWeekDay] = useState(initialWeekDay);
+  const [monthDay, setMonthDay] = useState(initialMonthDay);
+  const [quarterMonth, setQuarterMonth] = useState(initialQuarterMonth);
+  const [yearMonth, setYearMonth] = useState(initialYearMonth);
+  const [periodScope, setPeriodScope] = useState<ReportPeriodScope>(() =>
+    editingSchedule
+      ? resolveSchedulePeriodScope(editingSchedule)
+      : inferDefaultPeriodScope({
+          reportType: initialReportType,
+          sendTime: initialSendTime,
+          weekDay: initialWeekDay,
+          monthDay: initialMonthDay,
+          quarterMonth: initialQuarterMonth,
+          yearMonth: initialYearMonth,
+        }),
+  );
+  const [periodScopeTouched, setPeriodScopeTouched] = useState(false);
   const [channels, setChannels] = useState<string[]>(
     editingSchedule?.channels?.length ? editingSchedule.channels : ["wecom"],
   );
@@ -73,11 +99,42 @@ export function ScheduleEditorDrawer({
 
   const selectedProfile = profiles.find((item) => item.id === promptId) ?? null;
 
+  function syncInferredPeriodScope(next: {
+    reportType?: ReportType;
+    sendTime?: string;
+    weekDay?: number;
+    monthDay?: number;
+    quarterMonth?: number;
+    yearMonth?: number;
+  }) {
+    if (periodScopeTouched) return;
+    const prevInferred = inferDefaultPeriodScope({
+      reportType,
+      sendTime,
+      weekDay,
+      monthDay,
+      quarterMonth,
+      yearMonth,
+    });
+    const nextInferred = inferDefaultPeriodScope({
+      reportType: next.reportType ?? reportType,
+      sendTime: next.sendTime ?? sendTime,
+      weekDay: next.weekDay ?? weekDay,
+      monthDay: next.monthDay ?? monthDay,
+      quarterMonth: next.quarterMonth ?? quarterMonth,
+      yearMonth: next.yearMonth ?? yearMonth,
+    });
+    if (periodScope === prevInferred && nextInferred !== prevInferred) {
+      setPeriodScope(nextInferred);
+    }
+  }
+
   function handleSelectProfile(nextId: string) {
     setPromptId(nextId);
     const nextProfile = profiles.find((item) => item.id === nextId);
     if (nextProfile) {
       setReportType(nextProfile.reportType);
+      syncInferredPeriodScope({ reportType: nextProfile.reportType });
       if (!editingSchedule) {
         setGroupIds(nextProfile.groupIds ?? []);
       }
@@ -106,6 +163,7 @@ export function ScheduleEditorDrawer({
         monthDay,
         quarterMonth,
         yearMonth,
+        periodScope,
         channels,
         recipients: [
           ...recipients
@@ -197,7 +255,11 @@ export function ScheduleEditorDrawer({
                 id="sched-drawer-type"
                 className="select"
                 value={reportType}
-                onChange={(event) => setReportType(event.target.value as ReportType)}
+                onChange={(event) => {
+                  const nextType = event.target.value as ReportType;
+                  setReportType(nextType);
+                  syncInferredPeriodScope({ reportType: nextType });
+                }}
               >
                 {REPORT_TYPES.map((type) => (
                   <option key={type} value={type}>
@@ -215,7 +277,11 @@ export function ScheduleEditorDrawer({
                 type="time"
                 required
                 value={sendTime}
-                onChange={(event) => setSendTime(event.target.value)}
+                onChange={(event) => {
+                  const nextTime = event.target.value;
+                  setSendTime(nextTime);
+                  syncInferredPeriodScope({ sendTime: nextTime });
+                }}
               />
             </div>
 
@@ -226,7 +292,11 @@ export function ScheduleEditorDrawer({
                   id="sched-drawer-weekday"
                   className="select"
                   value={weekDay}
-                  onChange={(event) => setWeekDay(Number(event.target.value))}
+                  onChange={(event) => {
+                    const nextDay = Number(event.target.value);
+                    setWeekDay(nextDay);
+                    syncInferredPeriodScope({ weekDay: nextDay });
+                  }}
                 >
                   {WEEK_DAYS.map((day, idx) => (
                     <option key={day} value={idx + 1}>
@@ -247,7 +317,11 @@ export function ScheduleEditorDrawer({
                   min={1}
                   max={31}
                   value={monthDay}
-                  onChange={(event) => setMonthDay(Number(event.target.value))}
+                  onChange={(event) => {
+                    const nextDay = Number(event.target.value);
+                    setMonthDay(nextDay);
+                    syncInferredPeriodScope({ monthDay: nextDay });
+                  }}
                 />
               </div>
             )}
@@ -260,7 +334,11 @@ export function ScheduleEditorDrawer({
                     id="sched-drawer-qmonth"
                     className="select"
                     value={quarterMonth}
-                    onChange={(event) => setQuarterMonth(Number(event.target.value))}
+                    onChange={(event) => {
+                      const nextMonth = Number(event.target.value);
+                      setQuarterMonth(nextMonth);
+                      syncInferredPeriodScope({ quarterMonth: nextMonth });
+                    }}
                   >
                     {QUARTER_MONTH_LABELS.map((label, idx) => (
                       <option key={label} value={idx + 1}>
@@ -278,7 +356,11 @@ export function ScheduleEditorDrawer({
                     min={1}
                     max={31}
                     value={monthDay}
-                    onChange={(event) => setMonthDay(Number(event.target.value))}
+                    onChange={(event) => {
+                      const nextDay = Number(event.target.value);
+                      setMonthDay(nextDay);
+                      syncInferredPeriodScope({ monthDay: nextDay });
+                    }}
                   />
                 </div>
               </>
@@ -292,7 +374,11 @@ export function ScheduleEditorDrawer({
                     id="sched-drawer-ymonth"
                     className="select"
                     value={yearMonth}
-                    onChange={(event) => setYearMonth(Number(event.target.value))}
+                    onChange={(event) => {
+                      const nextMonth = Number(event.target.value);
+                      setYearMonth(nextMonth);
+                      syncInferredPeriodScope({ yearMonth: nextMonth });
+                    }}
                   >
                     {Array.from({ length: 12 }, (_, idx) => idx + 1).map((month) => (
                       <option key={month} value={month}>
@@ -310,11 +396,37 @@ export function ScheduleEditorDrawer({
                     min={1}
                     max={31}
                     value={monthDay}
-                    onChange={(event) => setMonthDay(Number(event.target.value))}
+                    onChange={(event) => {
+                      const nextDay = Number(event.target.value);
+                      setMonthDay(nextDay);
+                      syncInferredPeriodScope({ monthDay: nextDay });
+                    }}
                   />
                 </div>
               </>
             )}
+
+            <div className="span-2">
+              <label className="field-label" htmlFor="sched-drawer-scope">统计范围</label>
+              <select
+                id="sched-drawer-scope"
+                className="select"
+                value={periodScope}
+                onChange={(event) => {
+                  setPeriodScope(event.target.value as ReportPeriodScope);
+                  setPeriodScopeTouched(true);
+                }}
+              >
+                {getScheduleScopeOptions(reportType).map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <span className="field-hint">
+                {describeScheduleWindowHint(reportType, periodScope, sendTime)}
+              </span>
+            </div>
 
             <div className="span-2">
               <span className="field-label">覆盖研究分组（不勾选则包含全部）</span>

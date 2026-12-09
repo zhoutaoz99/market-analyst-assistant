@@ -4,6 +4,10 @@ import { useMemo, useState, type FormEvent } from "react";
 import { api } from "../../lib/api";
 import { REPORT_TYPE_BADGE_CLASS, REPORT_TYPE_LABELS, REPORT_TYPES } from "../../lib/markdown";
 import {
+  formatManualWindowPreview,
+  getManualScopeOptions,
+} from "../../lib/report-period";
+import {
   cloneEntryConfig,
   createEmptyEntryConfig,
   getPromptItemKind,
@@ -14,6 +18,7 @@ import {
 import type {
   Group,
   Report,
+  ReportPeriodScope,
   ReportPromptConfig,
   ReportPromptEntryConfig,
   ReportPromptProfile,
@@ -25,11 +30,11 @@ import { Modal } from "../ui/Modal";
 import { useToast } from "../ui/ToastProvider";
 
 const GENERATE_PERIOD_LABELS: Record<ReportType, string> = {
-  daily: "日报（今日）",
-  weekly: "周报（本周）",
-  monthly: "月报（本月）",
-  quarterly: "季报（本季度）",
-  yearly: "年报（本年度）",
+  daily: "日报",
+  weekly: "周报",
+  monthly: "月报",
+  quarterly: "季报",
+  yearly: "年报",
 };
 
 function firstTemplateId(config: ReportPromptConfig | null): string | null {
@@ -107,6 +112,7 @@ export function GenerateReportModal({
     initialProfile?.id ?? initialBuiltinPrompt?.id ?? "",
   );
   const [reportType, setReportType] = useState<ReportType>(initialProfile?.reportType ?? "daily");
+  const [periodScope, setPeriodScope] = useState<ReportPeriodScope>("current");
   const [groupIds, setGroupIds] = useState<string[]>(initialProfile?.groupIds ?? []);
   const [entry, setEntry] = useState<ReportPromptEntryConfig>(() => {
     if (initialProfile && promptConfig) {
@@ -206,12 +212,14 @@ export function GenerateReportModal({
     try {
       const payload: {
         reportType: ReportType;
+        periodScope: ReportPeriodScope;
         groupIds: string[];
         promptId?: string;
         systemPrompt?: string;
         promptConfig?: ReportPromptEntryConfig;
       } = {
         reportType,
+        periodScope,
         groupIds,
       };
       if (profileId) {
@@ -326,7 +334,7 @@ export function GenerateReportModal({
         )}
 
         <div>
-          <span className="field-label">统计时间周期</span>
+          <span className="field-label">报告周期</span>
           <div className="pill-row">
             {REPORT_TYPES.map((key) => (
               <button
@@ -339,6 +347,25 @@ export function GenerateReportModal({
               </button>
             ))}
           </div>
+        </div>
+
+        <div>
+          <span className="field-label">统计范围</span>
+          <div className="pill-row">
+            {getManualScopeOptions(reportType).map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                className={`filter-pill ${periodScope === option.value ? "active" : ""}`}
+                onClick={() => setPeriodScope(option.value)}
+              >
+                {option.shortLabel}
+              </button>
+            ))}
+          </div>
+          <span className="field-hint">
+            统计区间（Asia/Shanghai）：{formatManualWindowPreview(reportType, periodScope)}
+          </span>
         </div>
 
         <div>

@@ -8,8 +8,15 @@ import {
   renderReportPromptTemplate,
   syncPeriodValuesInTemplate,
 } from "../../lib/report-prompt-templates";
+import {
+  describeScheduleWindowHint,
+  getScheduleScopeOptions,
+  inferDefaultPeriodScope,
+  resolveSchedulePeriodScope,
+} from "../../lib/report-period";
 import type {
   Group,
+  ReportPeriodScope,
   ReportPromptConfig,
   ReportPromptEntryConfig,
   ReportPromptMode,
@@ -141,16 +148,35 @@ export function ReportSchemeDrawer({
 
   // Embedded primary schedule state
   const existingSchedule = editingProfile ? primarySchedule ?? null : null;
+  const initialSendTime = existingSchedule?.send_time ?? "18:00";
+  const initialWeekDay = existingSchedule?.week_day ?? 5;
+  const initialMonthDay = existingSchedule?.month_day ?? 31;
+  const initialQuarterMonth = existingSchedule?.quarter_month ?? 3;
+  const initialYearMonth = existingSchedule?.year_month ?? 12;
+
   const [scheduleEnabled, setScheduleEnabled] = useState<boolean>(() => {
     if (autoFocusSchedule) return true;
     if (existingSchedule) return existingSchedule.enabled;
     return Boolean(starter?.enableSchedule);
   });
-  const [sendTime, setSendTime] = useState(existingSchedule?.send_time ?? "18:00");
-  const [weekDay, setWeekDay] = useState(existingSchedule?.week_day ?? 5);
-  const [monthDay, setMonthDay] = useState(existingSchedule?.month_day ?? 31);
-  const [quarterMonth, setQuarterMonth] = useState(existingSchedule?.quarter_month ?? 3);
-  const [yearMonth, setYearMonth] = useState(existingSchedule?.year_month ?? 12);
+  const [sendTime, setSendTime] = useState(initialSendTime);
+  const [weekDay, setWeekDay] = useState(initialWeekDay);
+  const [monthDay, setMonthDay] = useState(initialMonthDay);
+  const [quarterMonth, setQuarterMonth] = useState(initialQuarterMonth);
+  const [yearMonth, setYearMonth] = useState(initialYearMonth);
+  const [periodScope, setPeriodScope] = useState<ReportPeriodScope>(() =>
+    existingSchedule
+      ? resolveSchedulePeriodScope(existingSchedule)
+      : inferDefaultPeriodScope({
+          reportType: initialType,
+          sendTime: initialSendTime,
+          weekDay: initialWeekDay,
+          monthDay: initialMonthDay,
+          quarterMonth: initialQuarterMonth,
+          yearMonth: initialYearMonth,
+        }),
+  );
+  const [periodScopeTouched, setPeriodScopeTouched] = useState(false);
   const [channels, setChannels] = useState<string[]>(
     existingSchedule?.channels?.length ? existingSchedule.channels : ["wecom"],
   );
@@ -185,6 +211,36 @@ export function ReportSchemeDrawer({
     );
   }
 
+  function syncInferredPeriodScope(next: {
+    reportType?: ReportType;
+    sendTime?: string;
+    weekDay?: number;
+    monthDay?: number;
+    quarterMonth?: number;
+    yearMonth?: number;
+  }) {
+    if (periodScopeTouched) return;
+    const prevInferred = inferDefaultPeriodScope({
+      reportType,
+      sendTime,
+      weekDay,
+      monthDay,
+      quarterMonth,
+      yearMonth,
+    });
+    const nextInferred = inferDefaultPeriodScope({
+      reportType: next.reportType ?? reportType,
+      sendTime: next.sendTime ?? sendTime,
+      weekDay: next.weekDay ?? weekDay,
+      monthDay: next.monthDay ?? monthDay,
+      quarterMonth: next.quarterMonth ?? quarterMonth,
+      yearMonth: next.yearMonth ?? yearMonth,
+    });
+    if (periodScope === prevInferred && nextInferred !== prevInferred) {
+      setPeriodScope(nextInferred);
+    }
+  }
+
   function handleChangeReportType(nextType: ReportType) {
     const prevCandidates = new Set(
       [config.defaults[reportType].trim(), getDefaultFulltextForType(reportType).trim()].filter(
@@ -193,6 +249,7 @@ export function ReportSchemeDrawer({
     );
     const nextDefault = getDefaultFulltextForType(nextType);
     setReportType(nextType);
+    syncInferredPeriodScope({ reportType: nextType });
     setEntry((curr) => {
       const tpl = config.templates.find((item) => item.id === curr.templateId) ?? defaultTemplate;
       const syncedValues = syncPeriodValuesInTemplate(tpl, curr.templateValues, nextType);
@@ -289,6 +346,7 @@ export function ReportSchemeDrawer({
           monthDay,
           quarterMonth,
           yearMonth,
+          periodScope,
           channels: channels.length ? channels : ["wecom"],
           recipients: parsedRecipients,
           promptId: profileRes.profile.id,
@@ -524,17 +582,13 @@ export function ReportSchemeDrawer({
                         type="time"
                         required
                         value={sendTime}
-                        onChange={(event) => setSendTime(event.target.value)}
+                        onChange={(event) => {
+                          const nextTime = event.target.value;
+                          setSendTime(nextTime);
+                          syncInferredPeriodScope({ sendTime: nextTime });
+                        }}
                       />
                     </div>
-
-                    {reportType === "daily" && (
-                      <div style={{ display: "flex", alignItems: "flex-end" }}>
-                        <span className="field-hint" style={{ margin: "0 0 8px" }}>
-                          每天按此时间汇总当日新增文章并自动推送。
-                        </span>
-                      </div>
-                    )}
 
                     {reportType === "weekly" && (
                       <div>
@@ -543,7 +597,11 @@ export function ReportSchemeDrawer({
                           id="scheme-weekday"
                           className="select"
                           value={weekDay}
-                          onChange={(event) => setWeekDay(Number(event.target.value))}
+                          onChange={(event) => {
+                            const nextDay = Number(event.target.value);
+                            setWeekDay(nextDay);
+                            syncInferredPeriodScope({ weekDay: nextDay });
+                          }}
                         >
                           {WEEK_DAYS.map((day, idx) => (
                             <option key={day} value={idx + 1}>
@@ -564,7 +622,11 @@ export function ReportSchemeDrawer({
                           min={1}
                           max={31}
                           value={monthDay}
-                          onChange={(event) => setMonthDay(Number(event.target.value))}
+                          onChange={(event) => {
+                            const nextDay = Number(event.target.value);
+                            setMonthDay(nextDay);
+                            syncInferredPeriodScope({ monthDay: nextDay });
+                          }}
                         />
                       </div>
                     )}
@@ -577,7 +639,11 @@ export function ReportSchemeDrawer({
                             id="scheme-qmonth"
                             className="select"
                             value={quarterMonth}
-                            onChange={(event) => setQuarterMonth(Number(event.target.value))}
+                            onChange={(event) => {
+                              const nextMonth = Number(event.target.value);
+                              setQuarterMonth(nextMonth);
+                              syncInferredPeriodScope({ quarterMonth: nextMonth });
+                            }}
                           >
                             {QUARTER_MONTH_LABELS.map((label, idx) => (
                               <option key={label} value={idx + 1}>
@@ -595,7 +661,11 @@ export function ReportSchemeDrawer({
                             min={1}
                             max={31}
                             value={monthDay}
-                            onChange={(event) => setMonthDay(Number(event.target.value))}
+                            onChange={(event) => {
+                              const nextDay = Number(event.target.value);
+                              setMonthDay(nextDay);
+                              syncInferredPeriodScope({ monthDay: nextDay });
+                            }}
                           />
                         </div>
                       </>
@@ -609,7 +679,11 @@ export function ReportSchemeDrawer({
                             id="scheme-ymonth"
                             className="select"
                             value={yearMonth}
-                            onChange={(event) => setYearMonth(Number(event.target.value))}
+                            onChange={(event) => {
+                              const nextMonth = Number(event.target.value);
+                              setYearMonth(nextMonth);
+                              syncInferredPeriodScope({ yearMonth: nextMonth });
+                            }}
                           >
                             {Array.from({ length: 12 }, (_, idx) => idx + 1).map((month) => (
                               <option key={month} value={month}>
@@ -627,11 +701,39 @@ export function ReportSchemeDrawer({
                             min={1}
                             max={31}
                             value={monthDay}
-                            onChange={(event) => setMonthDay(Number(event.target.value))}
+                            onChange={(event) => {
+                              const nextDay = Number(event.target.value);
+                              setMonthDay(nextDay);
+                              syncInferredPeriodScope({ monthDay: nextDay });
+                            }}
                           />
                         </div>
                       </>
                     )}
+
+                    <div className="span-2">
+                      <label className="field-label" htmlFor="scheme-period-scope">
+                        统计范围
+                      </label>
+                      <select
+                        id="scheme-period-scope"
+                        className="select"
+                        value={periodScope}
+                        onChange={(event) => {
+                          setPeriodScope(event.target.value as ReportPeriodScope);
+                          setPeriodScopeTouched(true);
+                        }}
+                      >
+                        {getScheduleScopeOptions(reportType).map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="field-hint">
+                        {describeScheduleWindowHint(reportType, periodScope, sendTime)}
+                      </span>
+                    </div>
 
                     <div className="span-2">
                       <span className="field-label">投递渠道</span>

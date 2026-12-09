@@ -11,6 +11,10 @@ import {
   REPORT_TYPE_SHORT,
   REPORT_TYPES,
 } from "../lib/markdown";
+import {
+  getPeriodScopeShortLabel,
+  resolveSchedulePeriodScope,
+} from "../lib/report-period";
 import { getPromptItemKind, isPeriodPlaceholderKey } from "../lib/report-prompt-templates";
 import type {
   Group,
@@ -383,6 +387,7 @@ export function ReportsView() {
           monthDay: schedule.month_day,
           quarterMonth: schedule.quarter_month ?? 3,
           yearMonth: schedule.year_month ?? 12,
+          periodScope: resolveSchedulePeriodScope(schedule),
           channels: schedule.channels,
           recipients: schedule.recipients,
           ...(hasBoundProfile ? { promptId: schedule.prompt_id } : {}),
@@ -840,6 +845,10 @@ export function ReportsView() {
                                   (schedule.channels ?? [])
                                     .map((c) => (c === "wecom" ? "企业微信" : c === "email" ? "邮件" : "Webhook"))
                                     .join(" + ") || "未选通道";
+                                const scopeText = getPeriodScopeShortLabel(
+                                  schedule.report_type,
+                                  resolveSchedulePeriodScope(schedule),
+                                );
                                 return (
                                   <div key={schedule.id} className="scheme-schedule-row">
                                     <div className="scheme-schedule-info">
@@ -851,7 +860,7 @@ export function ReportsView() {
                                       <div className="scheme-schedule-text">
                                         <strong>
                                           {scheduleTiming(schedule)}
-                                          {schedule.send_time}
+                                          {schedule.send_time} · {scopeText}
                                         </strong>
                                         <span>
                                           {channelText} ·{" "}
@@ -1119,7 +1128,12 @@ export function ReportsView() {
                         </div>
                         <div style={{ fontSize: 13, color: "var(--ink-3)", marginTop: 4 }}>
                           {scheduleTiming(schedule)}
-                          {schedule.send_time}（{schedule.timezone}） · 通道：
+                          {schedule.send_time}（{schedule.timezone} ·{" "}
+                          {getPeriodScopeShortLabel(
+                            schedule.report_type,
+                            resolveSchedulePeriodScope(schedule),
+                          )}
+                          ） · 通道：
                           {channelLabels.join(" + ") || "未选"} · 上次执行：
                           {schedule.last_run_at ? relativeTime(schedule.last_run_at) : "尚未执行"}
                         </div>

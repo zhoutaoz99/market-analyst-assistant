@@ -342,6 +342,8 @@ export interface TimelineSource {
 
 export type ReportType = "daily" | "weekly" | "monthly" | "quarterly" | "yearly";
 
+export type ReportPeriodScope = "current" | "previous";
+
 export interface ReportDelivery {
   id: string;
   report_id: string;
@@ -396,6 +398,7 @@ export interface ReportSchedule {
   month_day: number;
   quarter_month?: number;
   year_month?: number;
+  period_scope?: ReportPeriodScope;
   channels: string[];
   recipients: string[];
   prompt_id?: string | null;
