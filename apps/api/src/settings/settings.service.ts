@@ -60,7 +60,7 @@ export interface UpsertReportPromptProfileInput {
   description?: string;
   reportType: ReportType;
   groupIds?: string[];
-  mode: ReportPromptMode;
+  mode?: ReportPromptMode;
   fulltext?: string;
   templateId?: string | null;
   templateValues?: Record<string, string>;

@@ -102,7 +102,7 @@ export function ReportSchemeDrawer({
     null;
   const defaultFulltextPrompt =
     fulltextOnlyItems.find((item) => item.id === `builtin_plain_${initialType}`)?.content ??
-    fulltextOnlyItems[0]?.content ??
+    fulltextOnlyItems.find((item) => item.id === "builtin_plain_standard")?.content ??
     config.defaults[initialType];
 
   const [name, setName] = useState(
@@ -118,13 +118,12 @@ export function ReportSchemeDrawer({
     if (source) {
       return {
         mode: source.mode,
-        fulltext: source.fulltext || config.defaults[source.reportType],
+        fulltext: source.fulltext || source.renderedPrompt || config.defaults[source.reportType],
         templateId: source.templateId ?? defaultTemplate?.id ?? null,
         templateValues: { ...source.templateValues },
       };
     }
-    const wantsTemplate =
-      starter?.mode === "template" || (starter?.mode === undefined && Boolean(starter?.templateId));
+    const wantsTemplate = starter?.mode === "template";
     if (wantsTemplate && defaultTemplate) {
       const baseValues = syncPeriodValuesInTemplate(
         defaultTemplate,
@@ -142,7 +141,11 @@ export function ReportSchemeDrawer({
       mode: "fulltext",
       fulltext: starter?.fulltext?.trim() || defaultFulltextPrompt,
       templateId: defaultTemplate?.id ?? null,
-      templateValues: syncPeriodValuesInTemplate(defaultTemplate, {}, initialType),
+      templateValues: syncPeriodValuesInTemplate(
+        defaultTemplate,
+        starter?.templateValues ?? {},
+        initialType,
+      ),
     };
   });
 
@@ -193,7 +196,7 @@ export function ReportSchemeDrawer({
     editing: ReportPromptTemplate | null;
     copySource: ReportPromptTemplate | null;
     initialKind: ReportPromptMode;
-  }>({ open: false, editing: null, copySource: null, initialKind: "template" });
+  }>({ open: false, editing: null, copySource: null, initialKind: "fulltext" });
 
   useEffect(() => {
     if (!autoFocusSchedule) return;
@@ -514,7 +517,7 @@ export function ReportSchemeDrawer({
                     open: true,
                     editing: null,
                     copySource: null,
-                    initialKind: initialKind ?? "template",
+                    initialKind: initialKind ?? "fulltext",
                   })
                 }
                 onOpenDuplicateTemplate={(tpl) =>
@@ -822,7 +825,7 @@ export function ReportSchemeDrawer({
               open: false,
               editing: null,
               copySource: null,
-              initialKind: "template",
+              initialKind: "fulltext",
             })
           }
           onSaved={(savedTemplate, nextSettings) => {
@@ -830,7 +833,7 @@ export function ReportSchemeDrawer({
               open: false,
               editing: null,
               copySource: null,
-              initialKind: "template",
+              initialKind: "fulltext",
             });
             onConfigReloaded(nextSettings);
             if (getPromptItemKind(savedTemplate) === "fulltext") {

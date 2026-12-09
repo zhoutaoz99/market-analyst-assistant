@@ -23,7 +23,7 @@ import {
 } from "./reports.types";
 
 export class ReportPromptEntryDto {
-  @IsIn(["fulltext", "template"]) mode!: ReportPromptMode;
+  @IsOptional() @IsIn(["fulltext", "template"]) mode?: ReportPromptMode;
   @IsOptional() @IsString() @MaxLength(REPORT_SYSTEM_PROMPT_MAX_LENGTH) fulltext?: string;
   @IsOptional() @IsString() @MaxLength(80) templateId?: string | null;
   @IsOptional() @IsObject() templateValues?: Record<string, string>;
@@ -42,7 +42,7 @@ export class CreateReportPromptProfileDto {
   @IsOptional() @IsString() @MaxLength(240) description?: string;
   @IsIn(REPORT_TYPES) reportType!: ReportType;
   @IsOptional() @IsArray() @IsString({ each: true }) groupIds?: string[];
-  @IsIn(["fulltext", "template"]) mode!: ReportPromptMode;
+  @IsOptional() @IsIn(["fulltext", "template"]) mode?: ReportPromptMode;
   @IsOptional() @IsString() @MaxLength(REPORT_SYSTEM_PROMPT_MAX_LENGTH) fulltext?: string;
   @IsOptional() @IsString() @MaxLength(80) templateId?: string | null;
   @IsOptional() @IsObject() templateValues?: Record<string, string>;

@@ -589,7 +589,7 @@ export function ReportPromptSingleTypeEditor({
       onChange({
         ...entry,
         mode: "fulltext",
-        fulltext: entry.fulltext.trim() ? entry.fulltext : defaultPrompt,
+        fulltext: entry.fulltext.trim() ? entry.fulltext : renderedTemplatePrompt || defaultPrompt,
       });
     }
   }
@@ -968,7 +968,7 @@ export function ReportTemplateLibrary({
     editing: ReportPromptTemplate | null;
     copySource: ReportPromptTemplate | null;
     initialKind: ReportPromptMode;
-  }>({ open: false, editing: null, copySource: null, initialKind: "template" });
+  }>({ open: false, editing: null, copySource: null, initialKind: "fulltext" });
 
   const templateItems = config.templates
     .filter((item) => getPromptItemKind(item) === "template")
@@ -1212,14 +1212,14 @@ export function ReportTemplateLibrary({
           copySource={drawerState.copySource}
           initialKind={drawerState.initialKind}
           onClose={() =>
-            setDrawerState({ open: false, editing: null, copySource: null, initialKind: "template" })
+            setDrawerState({ open: false, editing: null, copySource: null, initialKind: "fulltext" })
           }
           onSaved={(_template, nextSettings) => {
             setDrawerState({
               open: false,
               editing: null,
               copySource: null,
-              initialKind: "template",
+              initialKind: "fulltext",
             });
             onConfigChange(nextSettings);
           }}

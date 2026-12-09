@@ -47,7 +47,7 @@ function buildEntryFromProfile(
 ): ReportPromptEntryConfig {
   return {
     mode: profile.mode,
-    fulltext: profile.fulltext || config.defaults[profile.reportType],
+    fulltext: profile.fulltext || profile.renderedPrompt || config.defaults[profile.reportType],
     templateId: profile.templateId ?? firstTemplateId(config),
     templateValues: { ...profile.templateValues },
   };
