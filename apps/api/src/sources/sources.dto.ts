@@ -5,6 +5,7 @@ import {
   IsArray,
   IsBoolean,
   IsHexColor,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -70,4 +71,47 @@ export class BatchDeleteSourcesDto {
   @IsString({ each: true })
   @IsNotEmpty({ each: true })
   ids!: string[];
+}
+
+export class AdminListSourceDocumentsDto {
+  @IsString()
+  @IsNotEmpty()
+  tenantId!: string;
+
+  @IsOptional()
+  @IsString()
+  sourceId?: string;
+
+  @IsOptional()
+  @IsString()
+  source_id?: string;
+
+  @IsOptional()
+  @IsString()
+  groupId?: string;
+
+  @IsOptional()
+  @IsString()
+  group_id?: string;
+
+  @IsOptional()
+  @IsString()
+  search?: string;
+
+  @IsOptional()
+  @IsIn(["pending", "ready", "failed"])
+  summary_status?: "pending" | "ready" | "failed";
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit = 30;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset = 0;
 }

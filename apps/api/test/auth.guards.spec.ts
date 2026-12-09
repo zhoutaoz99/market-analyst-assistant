@@ -12,6 +12,7 @@ import { ProvidersController } from "../src/providers/providers.controller";
 import { ReportsController } from "../src/reports/reports.controller";
 import { AdminServiceTokensController } from "../src/service-tokens/admin-service-tokens.controller";
 import { SettingsController } from "../src/settings/settings.controller";
+import { AdminSourcesController } from "../src/sources/admin-sources.controller";
 
 function createHttpContext(req: Record<string, unknown>): ExecutionContext {
   return {
@@ -115,6 +116,10 @@ describe("SessionAuthGuard, RolesGuard & UsersService RBAC", () => {
       [AdminServiceTokensController, "rotate"],
       [AdminServiceTokensController, "revoke"],
       [AdminServiceTokensController, "usage"],
+      [AdminSourcesController, "listTargets"],
+      [AdminSourcesController, "list"],
+      [AdminSourcesController, "listDocuments"],
+      [AdminSourcesController, "getDocument"],
       [ProvidersController, "testSettings"],
       [ReportsController, "testLlm"],
     ];

@@ -17,6 +17,7 @@ import { ReportsController } from "../src/reports/reports.controller";
 import { AdminServiceTokensController } from "../src/service-tokens/admin-service-tokens.controller";
 import { ServiceTokensController } from "../src/service-tokens/service-tokens.controller";
 import { SettingsController } from "../src/settings/settings.controller";
+import { AdminSourcesController } from "../src/sources/admin-sources.controller";
 import { SourcesController } from "../src/sources/sources.controller";
 import { InvitationsController } from "../src/tenants/invitations.controller";
 import {
@@ -193,6 +194,10 @@ describe("TenantContextGuard, PermissionsGuard & Controller Permission Matrix", 
       [AdminServiceTokensController, "rotate"],
       [AdminServiceTokensController, "revoke"],
       [AdminServiceTokensController, "usage"],
+      [AdminSourcesController, "listTargets"],
+      [AdminSourcesController, "list"],
+      [AdminSourcesController, "listDocuments"],
+      [AdminSourcesController, "getDocument"],
       [ProvidersController, "testSettings"],
       [ReportsController, "testLlm"],
       [TenantsController, "listMyTenants"],

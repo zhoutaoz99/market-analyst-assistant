@@ -59,6 +59,9 @@ export class UsersService {
           active_session_count: number;
           personal_active_token_count: number;
           accessible_active_token_count: number;
+          personal_source_count: number;
+          accessible_source_count: number;
+          accessible_alert_source_count: number;
         }
       >(
         `SELECT u.*,
@@ -75,7 +78,33 @@ export class UsersService {
                  FROM service_tokens st
                  JOIN tenant_members tm ON tm.tenant_id = st.tenant_id AND tm.user_id = u.id AND tm.status = 'active'
                  WHERE st.revoked_at IS NULL
-                   AND (st.expires_at IS NULL OR st.expires_at > now())) AS accessible_active_token_count
+                   AND (st.expires_at IS NULL OR st.expires_at > now())) AS accessible_active_token_count,
+                (SELECT count(*)::int
+                 FROM tenant_sources ts
+                 JOIN tenants t ON t.id = ts.tenant_id
+                 WHERE t.owner_user_id = u.id
+                   AND t.type = 'personal') AS personal_source_count,
+                (SELECT count(DISTINCT ts.id)::int
+                 FROM tenant_sources ts
+                 JOIN tenant_members tm ON tm.tenant_id = ts.tenant_id AND tm.user_id = u.id AND tm.status = 'active') AS accessible_source_count,
+                (SELECT count(DISTINCT ts.id)::int
+                 FROM tenant_sources ts
+                 JOIN tenant_members tm ON tm.tenant_id = ts.tenant_id AND tm.user_id = u.id AND tm.status = 'active'
+                 JOIN sources src ON src.id = ts.source_id
+                 LEFT JOIN LATERAL (
+                   SELECT provider, status, sync_active_at
+                   FROM source_provider_bindings b0
+                   WHERE b0.source_id = src.id AND b0.enabled
+                   ORDER BY b0.priority LIMIT 1
+                 ) b ON true
+                 WHERE ts.enabled
+                   AND b.status IN ('degraded', 'auth_required', 'rate_limited')
+                   AND NOT (
+                     b.provider = 'mcp'
+                     AND src.enabled
+                     AND b.sync_active_at IS NOT NULL
+                     AND b.sync_active_at > now() - interval '30 minutes'
+                   )) AS accessible_alert_source_count
          FROM users u
          ${where}
          ORDER BY CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END, u.created_at ASC`,
@@ -108,6 +137,9 @@ export class UsersService {
         activeSessionCount: row.active_session_count ?? 0,
         personalActiveTokenCount: row.personal_active_token_count ?? 0,
         activeTokenCount: row.accessible_active_token_count ?? 0,
+        personalSourceCount: row.personal_source_count ?? 0,
+        sourceCount: row.accessible_source_count ?? 0,
+        alertSourceCount: row.accessible_alert_source_count ?? 0,
       })),
       stats: {
         total: statsRow.total,
