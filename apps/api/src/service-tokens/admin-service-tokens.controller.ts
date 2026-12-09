@@ -1,8 +1,8 @@
-import { Body, Controller, Delete, Get, Param, Post, Query, Req } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req } from "@nestjs/common";
 import { extractRequestMeta } from "../auth/auth.crypto";
 import { CurrentUser, Roles, SkipTenantScope } from "../auth/auth.decorators";
 import { PublicUser, RequestWithAuth } from "../auth/auth.types";
-import { AdminCreateServiceTokenDto } from "./service-tokens.dto";
+import { AdminCreateServiceTokenDto, UpdateServiceTokenScopesDto } from "./service-tokens.dto";
 import { ServiceTokensService } from "./service-tokens.service";
 
 @SkipTenantScope()
@@ -50,6 +50,16 @@ export class AdminServiceTokensController {
     @Param("id") id: string,
   ) {
     return this.tokens.rotateForAdmin(id, actor.id, extractRequestMeta(req));
+  }
+
+  @Patch(":id/scopes")
+  updateScopes(
+    @CurrentUser() actor: PublicUser,
+    @Req() req: RequestWithAuth,
+    @Param("id") id: string,
+    @Body() dto: UpdateServiceTokenScopesDto,
+  ) {
+    return this.tokens.updateScopesForAdmin(id, dto, actor.id, extractRequestMeta(req));
   }
 
   @Delete(":id")

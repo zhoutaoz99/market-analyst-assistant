@@ -692,4 +692,166 @@ describe("ServiceTokensService", () => {
       }),
     }));
   });
+
+  it("updates scopes in-place for active token, writes audit, and rejects inactive or invalid scopes", async () => {
+    const updatedRow = {
+      id: "stk_edit_1",
+      tenant_id: "tnt_alpha",
+      name: "octop-collector",
+      token_prefix: "mcp_abcdefgh",
+      has_ciphertext: true,
+      scopes: ["sources:read", "documents:write", "documents:read", "documents:delete"],
+      expires_at: null,
+      last_used_at: null,
+      revoked_at: null,
+      created_by_user_id: "usr_1",
+      created_at: new Date("2026-12-09T01:00:00Z"),
+    };
+    const txClient = {
+      query: jest.fn()
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [{
+            ...updatedRow,
+            scopes: ["sources:read", "documents:write"],
+          }],
+        })
+        .mockResolvedValueOnce({
+          rowCount: 1,
+          rows: [updatedRow],
+        }),
+    };
+    const db = {
+      transaction: jest.fn(async (fn: (c: typeof txClient) => Promise<unknown>) => fn(txClient)),
+    } as unknown as PostgresService;
+    const audit = makeAudit();
+    const service = new ServiceTokensService(db, audit);
+
+    const res = await service.updateScopes(
+      "tnt_alpha",
+      "stk_edit_1",
+      { scopes: ["sources:read", "documents:write", "documents:read", "documents:delete"] },
+      "usr_1",
+    );
+    expect(res.scopes).toEqual(["sources:read", "documents:write", "documents:read", "documents:delete"]);
+    expect(res.status).toBe("active");
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: "service_token.scopes_updated",
+      tenantId: "tnt_alpha",
+      actorUserId: "usr_1",
+      detail: expect.objectContaining({
+        id: "stk_edit_1",
+        previous_scopes: ["sources:read", "documents:write"],
+        scopes: ["sources:read", "documents:write", "documents:read", "documents:delete"],
+      }),
+    }));
+
+    // Empty / invalid scopes rejected before hitting DB.
+    await expect(
+      service.updateScopes("tnt_alpha", "stk_edit_1", { scopes: [] }, "usr_1"),
+    ).rejects.toMatchObject({ response: { code: "INVALID_SCOPES" } });
+
+    // Expired token rejected with TOKEN_INACTIVE.
+    const expiredDb = {
+      transaction: jest.fn(async (fn: (c: { query: jest.Mock }) => Promise<unknown>) =>
+        fn({
+          query: jest.fn().mockResolvedValueOnce({
+            rowCount: 1,
+            rows: [{
+              ...updatedRow,
+              expires_at: new Date("2020-01-01T00:00:00Z"),
+            }],
+          }),
+        }),
+      ),
+    } as unknown as PostgresService;
+    await expect(
+      new ServiceTokensService(expiredDb, makeAudit()).updateScopes(
+        "tnt_alpha",
+        "stk_edit_1",
+        { scopes: ["sources:read"] },
+        "usr_1",
+      ),
+    ).rejects.toMatchObject({ response: { code: "TOKEN_INACTIVE" } });
+
+    // Missing token rejected with TOKEN_NOT_FOUND.
+    const missingDb = {
+      transaction: jest.fn(async (fn: (c: { query: jest.Mock }) => Promise<unknown>) =>
+        fn({ query: jest.fn().mockResolvedValueOnce({ rowCount: 0, rows: [] }) }),
+      ),
+    } as unknown as PostgresService;
+    await expect(
+      new ServiceTokensService(missingDb, makeAudit()).updateScopes(
+        "tnt_alpha",
+        "stk_missing",
+        { scopes: ["sources:read"] },
+        "usr_1",
+      ),
+    ).rejects.toMatchObject({ response: { code: "TOKEN_NOT_FOUND" } });
+  });
+
+  it("updates scopes via admin path and guards against disabled tenant or owner", async () => {
+    const targetRow = {
+      id: "stk_admin_edit",
+      tenant_id: "tnt_alice",
+      tenant_name: "张三的工作空间",
+      tenant_type: "personal",
+      tenant_disabled: false,
+      owner_user_id: "usr_alice",
+      owner_display_name: "张三",
+      owner_username: "alice",
+      owner_employee_no: "W00123",
+      owner_disabled: false,
+    };
+    const tokenRow = {
+      id: "stk_admin_edit",
+      tenant_id: "tnt_alice",
+      name: "octop-alice",
+      token_prefix: "mcp_admin123",
+      has_ciphertext: true,
+      scopes: ["sources:read", "documents:read", "documents:delete"],
+      expires_at: null,
+      last_used_at: null,
+      revoked_at: null,
+      created_by_user_id: "usr_admin",
+      created_at: new Date("2026-12-09T01:00:00Z"),
+    };
+    const db = {
+      query: jest.fn()
+        .mockResolvedValueOnce({ rowCount: 1, rows: [targetRow] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ ...targetRow, tenant_disabled: true }] }),
+      transaction: jest.fn(async (fn: (c: { query: jest.Mock }) => Promise<unknown>) =>
+        fn({
+          query: jest.fn()
+            .mockResolvedValueOnce({ rowCount: 1, rows: [{ ...tokenRow, scopes: ["sources:read"] }] })
+            .mockResolvedValueOnce({ rowCount: 1, rows: [tokenRow] }),
+        }),
+      ),
+    } as unknown as PostgresService;
+    const audit = makeAudit();
+    const service = new ServiceTokensService(db, audit);
+
+    const updated = await service.updateScopesForAdmin(
+      "stk_admin_edit",
+      { scopes: ["sources:read", "documents:read", "documents:delete"] },
+      "usr_admin",
+    );
+    expect(updated.scopes).toEqual(["sources:read", "documents:read", "documents:delete"]);
+    expect(updated.tenant_name).toBe("张三的工作空间");
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: "service_token.scopes_updated",
+      tenantId: "tnt_alice",
+      userId: "usr_alice",
+      actorUserId: "usr_admin",
+      detail: expect.objectContaining({
+        managed_by_admin: true,
+        previous_scopes: ["sources:read"],
+        scopes: ["sources:read", "documents:read", "documents:delete"],
+      }),
+    }));
+
+    await expect(
+      service.updateScopesForAdmin("stk_admin_edit", { scopes: ["sources:read"] }, "usr_admin"),
+    ).rejects.toMatchObject({ response: { code: "TENANT_DISABLED" } });
+  });
 });

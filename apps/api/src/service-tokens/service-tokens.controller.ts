@@ -1,8 +1,8 @@
-import { Body, Controller, Delete, Get, Param, Post, Req } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Patch, Post, Req } from "@nestjs/common";
 import { CurrentTenantId, CurrentUser, RequirePermissions } from "../auth/auth.decorators";
 import { firstHeaderValue } from "../auth/auth.crypto";
 import { PublicUser, RequestMeta, RequestWithAuth } from "../auth/auth.types";
-import { CreateServiceTokenDto } from "./service-tokens.dto";
+import { CreateServiceTokenDto, UpdateServiceTokenScopesDto } from "./service-tokens.dto";
 import { ServiceTokensService } from "./service-tokens.service";
 
 function extractRequestMeta(req: RequestWithAuth): RequestMeta {
@@ -41,6 +41,17 @@ export class ServiceTokensController {
     @Param("id") id: string,
   ) {
     return this.tokens.revoke(tenantId, id, actor?.id, extractRequestMeta(req));
+  }
+
+  @Patch(":id/scopes")
+  updateScopes(
+    @CurrentTenantId() tenantId: string,
+    @CurrentUser() actor: PublicUser,
+    @Req() req: RequestWithAuth,
+    @Param("id") id: string,
+    @Body() dto: UpdateServiceTokenScopesDto,
+  ) {
+    return this.tokens.updateScopes(tenantId, id, dto, actor?.id, extractRequestMeta(req));
   }
 
   @Post(":id/rotate")

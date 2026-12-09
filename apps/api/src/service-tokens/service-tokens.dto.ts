@@ -20,3 +20,8 @@ export class AdminCreateServiceTokenDto extends CreateServiceTokenDto {
   @IsString()
   userId?: string;
 }
+
+export class UpdateServiceTokenScopesDto {
+  @IsArray()
+  scopes!: unknown[];
+}

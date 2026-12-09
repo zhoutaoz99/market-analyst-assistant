@@ -15,7 +15,7 @@ import type {
   TenantRole,
 } from "../../lib/types";
 import { useConfirm } from "../ui/ConfirmDialog";
-import { AlertIcon, CopyIcon, HistoryIcon, KeyIcon, PlusIcon, SyncIcon, TrashIcon } from "../ui/Icons";
+import { AlertIcon, CopyIcon, EditIcon, HistoryIcon, KeyIcon, PlusIcon, SyncIcon, TrashIcon } from "../ui/Icons";
 import { Modal } from "../ui/Modal";
 import { useToast } from "../ui/ToastProvider";
 
@@ -408,6 +408,10 @@ export function ServiceTokenWorkspacePanel({
   const [scopes, setScopes] = useState<ServiceTokenScope[]>([...SCOPE_PRESETS[0].scopes]);
   const [expiresInDays, setExpiresInDays] = useState(DEFAULT_EXPIRY_DAYS);
 
+  // Edit scopes modal
+  const [editScopesTarget, setEditScopesTarget] = useState<ServiceTokenItem | null>(null);
+  const [editScopes, setEditScopes] = useState<ServiceTokenScope[]>([]);
+
   // Secret reveal modal
   const [revealedToken, setRevealedToken] = useState<RevealedTokenState | null>(null);
 
@@ -521,6 +525,47 @@ export function ServiceTokenWorkspacePanel({
     setScopes((curr) =>
       curr.includes(code) ? curr.filter((item) => item !== code) : [...curr, code],
     );
+  }
+
+  function toggleEditScope(code: ServiceTokenScope) {
+    setEditScopes((curr) =>
+      curr.includes(code) ? curr.filter((item) => item !== code) : [...curr, code],
+    );
+  }
+
+  function openEditScopesModal(item: ServiceTokenItem) {
+    setEditScopesTarget(item);
+    setEditScopes([...item.scopes]);
+  }
+
+  async function handleUpdateScopes(event: FormEvent) {
+    event.preventDefault();
+    if (!editScopesTarget) return;
+    if (editScopes.length === 0) {
+      toast("请至少勾选一个 scope 权限", "error");
+      return;
+    }
+    const tokenId = editScopesTarget.id;
+    const tokenName = editScopesTarget.name;
+    setBusy(`scopes:${tokenId}`);
+    try {
+      const path =
+        target.mode === "admin"
+          ? `/v1/admin/service-tokens/${tokenId}/scopes`
+          : `/v1/service-tokens/${tokenId}/scopes`;
+      await api<ServiceTokenItem>(path, {
+        method: "PATCH",
+        body: JSON.stringify({ scopes: editScopes }),
+      });
+      setEditScopesTarget(null);
+      toast(`已更新「${tokenName}」的权限范围，立即生效`, "ok");
+      await load();
+      onTokensMutated?.();
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
   }
 
   function openCreateModal() {
@@ -912,6 +957,18 @@ export function ServiceTokenWorkspacePanel({
                               type="button"
                               className="btn btn-ghost btn-sm"
                               disabled={Boolean(busy) || Boolean(target.disabledReason)}
+                              title={target.disabledReason ?? "修改此令牌的权限范围（无需更换令牌，保存后立即生效）"}
+                              onClick={() => openEditScopesModal(item)}
+                            >
+                              <EditIcon width={13} height={13} />
+                              <span>权限</span>
+                            </button>
+                          )}
+                          {item.status === "active" && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              disabled={Boolean(busy) || Boolean(target.disabledReason)}
                               title={target.disabledReason ?? undefined}
                               onClick={() => void handleRotate(item)}
                             >
@@ -1148,6 +1205,96 @@ export function ServiceTokenWorkspacePanel({
                 {expiresInDays === 0
                   ? "默认不限时，持续有效直至手动轮换或删除；建议定期轮换以降低泄露风险。"
                   : "过期后不可续期，到期前可通过「轮换」平滑切换。"}
+              </small>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Edit Scopes Modal */}
+      {editScopesTarget && (
+        <Modal
+          title={`修改权限范围 · ${editScopesTarget.name}`}
+          onClose={() => {
+            if (!busy) setEditScopesTarget(null);
+          }}
+          footer={(
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={Boolean(busy)}
+                onClick={() => setEditScopesTarget(null)}
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                form="edit-service-token-scopes-form"
+                className="btn btn-primary"
+                disabled={Boolean(busy) || editScopes.length === 0}
+              >
+                {busy === `scopes:${editScopesTarget.id}` ? "保存中…" : "保存权限"}
+              </button>
+            </>
+          )}
+        >
+          <form
+            id="edit-service-token-scopes-form"
+            onSubmit={handleUpdateScopes}
+            style={{ display: "flex", flexDirection: "column", gap: 16 }}
+          >
+            <div className="token-target-banner">
+              <strong>当前令牌：</strong>
+              <span>
+                {editScopesTarget.name}（<code>{editScopesTarget.token_prefix}…</code>）
+                {targetContextLabel ? ` · ${targetContextLabel}` : ""}
+              </span>
+            </div>
+
+            <div>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+                <label className="field-label" style={{ margin: 0 }}>权限范围（Scopes）</label>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {SCOPE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className="btn btn-soft btn-sm"
+                      style={{ height: 26, padding: "0 9px", fontSize: 12 }}
+                      onClick={() => setEditScopes([...preset.scopes])}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="token-scope-grid">
+                {SCOPE_META.map((item) => {
+                  const checked = editScopes.includes(item.code);
+                  return (
+                    <label key={item.code} className={`token-scope-option ${checked ? "selected" : ""}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleEditScope(item.code)}
+                      />
+                      <div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <strong>{item.label}</strong>
+                          <code>{item.code}</code>
+                        </div>
+                        <small>{item.desc}</small>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+              <small className="field-hint" style={{ display: "block", marginTop: 8 }}>
+                保存后立即生效，无需更换 Bearer 令牌；新增或移除工具权限后，请在 Octop 数字员工侧刷新 MCP 工具列表。
+                {editScopes.includes("documents:delete")
+                  ? " 已勾选高危删除权限：请务必在数字员工工具设置中将 delete_document / delete_documents 设为「需人工审批」。"
+                  : ""}
               </small>
             </div>
           </form>

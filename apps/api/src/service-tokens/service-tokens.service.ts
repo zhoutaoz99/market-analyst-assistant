@@ -14,7 +14,11 @@ import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import type { TenantRole } from "../tenants/tenant.types";
 import { TenantsService } from "../tenants/tenants.service";
-import { AdminCreateServiceTokenDto, CreateServiceTokenDto } from "./service-tokens.dto";
+import {
+  AdminCreateServiceTokenDto,
+  CreateServiceTokenDto,
+  UpdateServiceTokenScopesDto,
+} from "./service-tokens.dto";
 import {
   AdminCreateServiceTokenResponse,
   AdminRevealServiceTokenResponse,
@@ -354,6 +358,80 @@ export class ServiceTokensService {
       deleted_at: deletedAt,
       revoked_at: deletedAt,
     };
+  }
+
+  async updateScopes(
+    tenantId: string,
+    id: string,
+    dto: UpdateServiceTokenScopesDto,
+    actorUserId?: string,
+    meta?: RequestMeta,
+    auditExtra?: ServiceTokenAuditExtra,
+  ): Promise<ServiceTokenPublicView> {
+    const scopes = this.validateScopes(dto.scopes);
+
+    const { updatedRow, previousScopes } = await this.db.transaction(async (client) => {
+      const existing = await client.query<ServiceTokenRow>(
+        `SELECT st.id, st.tenant_id, st.name, st.token_prefix,
+                (st.token_ciphertext IS NOT NULL) AS has_ciphertext,
+                st.scopes, st.expires_at, st.last_used_at, st.revoked_at,
+                st.created_by_user_id, st.created_at
+         FROM service_tokens st
+         WHERE st.id = $1 AND st.tenant_id = $2
+         FOR UPDATE`,
+        [id, tenantId],
+      );
+      if (!existing.rowCount) {
+        throw new NotFoundException({
+          code: "TOKEN_NOT_FOUND",
+          message: "服务令牌不存在或不属于当前工作空间",
+        });
+      }
+      const prev = existing.rows[0];
+      const expiresAtIso = toIso(prev.expires_at);
+      if (prev.revoked_at || (expiresAtIso && Date.parse(expiresAtIso) <= Date.now())) {
+        throw new BadRequestException({
+          code: "TOKEN_INACTIVE",
+          message: "仅支持修改有效状态的服务令牌权限范围",
+        });
+      }
+
+      const prevScopes = normalizeStoredScopes(prev.scopes);
+      const updated = await client.query<ServiceTokenRow>(
+        `UPDATE service_tokens
+         SET scopes = $1::jsonb
+         WHERE id = $2 AND tenant_id = $3
+         RETURNING id, tenant_id, name, token_prefix,
+                   (token_ciphertext IS NOT NULL) AS has_ciphertext,
+                   scopes, expires_at, last_used_at, revoked_at,
+                   created_by_user_id, created_at`,
+        [JSON.stringify(scopes), id, tenantId],
+      );
+      return {
+        updatedRow: updated.rows[0],
+        previousScopes: prevScopes,
+      };
+    });
+
+    await this.audit.record({
+      eventType: "service_token.scopes_updated",
+      tenantId,
+      userId: auditExtra?.userId ?? null,
+      employeeNo: auditExtra?.employeeNo ?? null,
+      actorUserId: actorUserId ?? null,
+      meta,
+      detail: {
+        id: updatedRow.id,
+        name: updatedRow.name,
+        prefix: updatedRow.token_prefix,
+        previous_scopes: previousScopes,
+        scopes,
+        ...(auditExtra?.managedByAdmin ? { managed_by_admin: true } : {}),
+        ...(auditExtra?.tenantName ? { tenant_name: auditExtra.tenantName } : {}),
+      },
+    });
+
+    return toPublicView(updatedRow);
   }
 
   async rotate(
@@ -995,6 +1073,43 @@ export class ServiceTokensService {
       tenant_id: target.tenant_id,
       tenant_name: target.tenant_name,
       tenant_type: target.tenant_type === "personal" ? "personal" : "team",
+      owner_display_name: target.owner_display_name ?? null,
+      owner_username: target.owner_username ?? null,
+      owner_employee_no: target.owner_employee_no ?? null,
+    };
+  }
+
+  async updateScopesForAdmin(
+    tokenId: string,
+    dto: UpdateServiceTokenScopesDto,
+    actorUserId: string,
+    meta?: RequestMeta,
+  ): Promise<AdminServiceTokenView> {
+    const target = await this.lookupTokenAdminTarget(tokenId);
+    if (target.tenant_disabled) {
+      throw new BadRequestException({
+        code: "TENANT_DISABLED",
+        message: "目标工作空间已停用，无法修改服务令牌权限范围",
+      });
+    }
+    if (target.tenant_type === "personal" && target.owner_disabled) {
+      throw new BadRequestException({
+        code: "USER_DISABLED",
+        message: "该用户账号已停用，无法修改其个人空间的服务令牌权限范围",
+      });
+    }
+    const updated = await this.updateScopes(target.tenant_id, tokenId, dto, actorUserId, meta, {
+      userId: target.owner_user_id,
+      employeeNo: target.owner_employee_no,
+      managedByAdmin: true,
+      tenantName: target.tenant_name,
+    });
+    return {
+      ...updated,
+      tenant_name: target.tenant_name,
+      tenant_type: target.tenant_type === "personal" ? "personal" : "team",
+      tenant_disabled: Boolean(target.tenant_disabled),
+      owner_user_id: target.owner_user_id,
       owner_display_name: target.owner_display_name ?? null,
       owner_username: target.owner_username ?? null,
       owner_employee_no: target.owner_employee_no ?? null,
