@@ -10,7 +10,7 @@ import {
   Max,
   Min,
 } from "class-validator";
-import { OidcTokenAuthMethod, WeComSendMode } from "./settings.types";
+import { MicrosoftMailCloud, OidcTokenAuthMethod, WeComSendMode } from "./settings.types";
 
 export class UpdateLlmSettingsDto {
   @IsString() baseUrl!: string;
@@ -31,18 +31,28 @@ export class UpdateMp2RssPollIntervalDto {
 }
 
 export class UpdateDeliverySettingsDto {
-  @IsString() smtpHost!: string;
-  @Type(() => Number) @IsInt() @Min(1) @Max(65535) smtpPort!: number;
-  @IsBoolean() smtpSecure!: boolean;
-  @IsString() smtpUser!: string;
-  @IsOptional() @IsString() smtpPassword?: string;
-  @IsString() mailFrom!: string;
   @IsOptional() @IsString() webhookUrl?: string;
   @IsOptional() @IsString() webhookBearerToken?: string;
   @IsOptional() @IsString() wecomBotId?: string;
   @IsOptional() @IsString() wecomBotSecret?: string;
   @IsOptional() @IsString() wecomDefaultChatId?: string;
   @IsOptional() @IsIn(["file", "markdown"]) wecomSendMode?: WeComSendMode;
+}
+
+export class UpdateMicrosoftMailSettingsDto {
+  @IsOptional() @IsBoolean() enabled?: boolean;
+  @IsOptional() @IsIn(["global", "china"]) cloud?: MicrosoftMailCloud;
+  @IsString() tenantId!: string;
+  @IsString() clientId!: string;
+  @IsOptional() @IsString() clientSecret?: string;
+  @IsOptional() @IsString() secretExpiresOn?: string;
+  @IsOptional() @IsString() redirectUri?: string;
+  @IsOptional() @IsString() expectedSenderEmail?: string;
+  @IsOptional() @IsBoolean() saveToSentItems?: boolean;
+}
+
+export class TestMicrosoftMailDto {
+  @IsOptional() @IsString() to?: string;
 }
 
 export class PollWeComQrDto {

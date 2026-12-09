@@ -28,12 +28,18 @@ import {
 import {
   DeliverySettings,
   LlmSettings,
+  MicrosoftMailCloud,
+  MicrosoftMailSettings,
   Mp2RssSettings,
   OidcSettings,
   OidcTokenAuthMethod,
   ReportPromptSettings,
   ReportPromptSettingsView,
 } from "./settings.types";
+import {
+  buildMicrosoftMailPublicView,
+  isMicrosoftMailReady,
+} from "./microsoft-mail.utils";
 
 interface StoredReportPromptSettings {
   daily?: string;
@@ -86,6 +92,7 @@ interface SettingsMap {
   mp2rss: Mp2RssSettings;
   delivery: DeliverySettings;
   oidc: OidcSettings;
+  microsoft_mail: MicrosoftMailSettings;
 }
 
 type SettingKey = keyof SettingsMap;
@@ -174,13 +181,29 @@ function defaultSetting<K extends SettingKey>(key: K): SettingsMap[K] {
       autoRedirect: parseEnvBool(process.env.OIDC_AUTO_REDIRECT, false),
     } satisfies OidcSettings as SettingsMap[K];
   }
+  if (key === "microsoft_mail") {
+    return {
+      enabled: false,
+      cloud: "global",
+      tenantId: "",
+      clientId: "",
+      clientSecret: "",
+      secretExpiresOn: "",
+      redirectUri: "",
+      expectedSenderEmail: "",
+      saveToSentItems: false,
+      connectedEmail: "",
+      connectedDisplayName: "",
+      connectedAt: "",
+      connectedByUserId: "",
+      tokenJson: "",
+      tokenExpiresAt: "",
+      lastRefreshedAt: "",
+      lastError: "",
+      lastErrorAt: "",
+    } satisfies MicrosoftMailSettings as SettingsMap[K];
+  }
   return {
-    smtpHost: "",
-    smtpPort: 465,
-    smtpSecure: true,
-    smtpUser: "",
-    smtpPassword: "",
-    mailFrom: "",
     webhookUrl: "",
     webhookBearerToken: "",
     wecomBotId: "",
@@ -252,6 +275,31 @@ export class SettingsService {
           buttonLabel: oidc.buttonLabel?.trim() || DEFAULT_OIDC_BUTTON_LABEL,
         } as SettingsMap[K];
       }
+      if (key === "microsoft_mail") {
+        const ms = merged as MicrosoftMailSettings;
+        const cloud: MicrosoftMailCloud = ms.cloud === "china" ? "china" : "global";
+        return {
+          ...ms,
+          enabled: Boolean(ms.enabled),
+          cloud,
+          tenantId: ms.tenantId?.trim() || "",
+          clientId: ms.clientId?.trim() || "",
+          clientSecret: ms.clientSecret?.trim() || "",
+          secretExpiresOn: ms.secretExpiresOn?.trim() || "",
+          redirectUri: ms.redirectUri?.trim() || "",
+          expectedSenderEmail: ms.expectedSenderEmail?.trim().toLowerCase() || "",
+          saveToSentItems: Boolean(ms.saveToSentItems),
+          connectedEmail: ms.connectedEmail?.trim().toLowerCase() || "",
+          connectedDisplayName: ms.connectedDisplayName?.trim() || "",
+          connectedAt: ms.connectedAt?.trim() || "",
+          connectedByUserId: ms.connectedByUserId?.trim() || "",
+          tokenJson: ms.tokenJson || "",
+          tokenExpiresAt: ms.tokenExpiresAt?.trim() || "",
+          lastRefreshedAt: ms.lastRefreshedAt?.trim() || "",
+          lastError: ms.lastError?.trim() || "",
+          lastErrorAt: ms.lastErrorAt?.trim() || "",
+        } as SettingsMap[K];
+      }
       return merged;
     } catch {
       return base;
@@ -271,14 +319,20 @@ export class SettingsService {
   }
 
   publicView<K extends SettingKey>(key: K, value: SettingsMap[K]) {
+    if (key === "microsoft_mail") {
+      return buildMicrosoftMailPublicView(value as MicrosoftMailSettings) as unknown as Record<
+        string,
+        unknown
+      >;
+    }
     const copy = { ...value } as Record<string, unknown>;
-    const secretFields: Record<SettingKey, string[]> = {
+    const secretFields: Record<Exclude<SettingKey, "microsoft_mail">, string[]> = {
       llm: ["apiKey"],
       mp2rss: ["feedKey"],
-      delivery: ["smtpPassword", "webhookBearerToken", "wecomBotSecret"],
+      delivery: ["webhookBearerToken", "wecomBotSecret"],
       oidc: ["clientSecret"],
     };
-    for (const field of secretFields[key]) {
+    for (const field of secretFields[key as Exclude<SettingKey, "microsoft_mail">]) {
       const hasValue = Boolean(copy[field]);
       copy[`has${field[0].toUpperCase()}${field.slice(1)}`] = hasValue;
       copy[field] = "";
@@ -295,7 +349,26 @@ export class SettingsService {
     if (!result.rowCount) return base;
     try {
       const parsed = JSON.parse(this.decrypt(result.rows[0].value.sealed ?? "")) as Partial<DeliverySettings>;
-      return { ...base, ...parsed };
+      return {
+        webhookUrl: typeof parsed.webhookUrl === "string" ? parsed.webhookUrl : base.webhookUrl,
+        webhookBearerToken:
+          typeof parsed.webhookBearerToken === "string"
+            ? parsed.webhookBearerToken
+            : base.webhookBearerToken,
+        wecomBotId: typeof parsed.wecomBotId === "string" ? parsed.wecomBotId : base.wecomBotId,
+        wecomBotSecret:
+          typeof parsed.wecomBotSecret === "string" ? parsed.wecomBotSecret : base.wecomBotSecret,
+        wecomDefaultChatId:
+          typeof parsed.wecomDefaultChatId === "string"
+            ? parsed.wecomDefaultChatId
+            : base.wecomDefaultChatId,
+        wecomSendMode:
+          parsed.wecomSendMode === "markdown"
+            ? "markdown"
+            : parsed.wecomSendMode === "file"
+              ? "file"
+              : base.wecomSendMode,
+      };
     } catch {
       return base;
     }
@@ -308,10 +381,7 @@ export class SettingsService {
   ): Promise<DeliverySettings> {
     const current = await this.getTenantDelivery(tenantId);
     const next: DeliverySettings = {
-      ...current,
-      ...patch,
-      smtpPassword: patch.smtpPassword || current.smtpPassword,
-      webhookUrl: patch.webhookUrl ?? current.webhookUrl,
+      webhookUrl: patch.webhookUrl !== undefined ? patch.webhookUrl.trim() : current.webhookUrl,
       webhookBearerToken: patch.webhookBearerToken || current.webhookBearerToken,
       wecomBotId: patch.wecomBotId !== undefined ? patch.wecomBotId.trim() : current.wecomBotId,
       wecomBotSecret: patch.wecomBotSecret?.trim() || current.wecomBotSecret,
@@ -1007,19 +1077,23 @@ export class SettingsService {
   }
 
   async getReadiness(tenantId?: string) {
-    const [mp2rss, llm, delivery, oidc] = await Promise.all([
+    const [mp2rss, llm, delivery, oidc, microsoftMail] = await Promise.all([
       this.get("mp2rss"),
       this.get("llm"),
       tenantId ? this.getTenantDelivery(tenantId) : this.get("delivery"),
       this.get("oidc"),
+      this.get("microsoft_mail"),
     ]);
+    const microsoftMailConfigured = isMicrosoftMailReady(microsoftMail);
     return {
       mp2rssConfigured: Boolean(mp2rss.feedKey),
       mp2rssPollIntervalSec: mp2rss.pollIntervalSec,
       llmConfigured: Boolean(llm.apiKey),
       llmModel: llm.model || "",
+      microsoftMailConfigured,
+      microsoftMailEmail: microsoftMailConfigured ? microsoftMail.connectedEmail : "",
       deliveryConfigured: Boolean(
-        delivery.smtpHost ||
+        microsoftMailConfigured ||
           delivery.webhookUrl ||
           (delivery.wecomBotId && delivery.wecomBotSecret),
       ),

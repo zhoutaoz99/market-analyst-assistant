@@ -21,13 +21,65 @@ export interface Mp2RssSettings {
 
 export type WeComSendMode = "file" | "markdown";
 
+export type MicrosoftMailCloud = "global" | "china";
+
+export interface MicrosoftMailSettings {
+  enabled: boolean;
+  cloud: MicrosoftMailCloud;
+  tenantId: string;
+  clientId: string;
+  clientSecret: string;
+  secretExpiresOn: string;
+  redirectUri: string;
+  expectedSenderEmail: string;
+  saveToSentItems: boolean;
+  connectedEmail: string;
+  connectedDisplayName: string;
+  connectedAt: string;
+  connectedByUserId: string;
+  tokenJson: string;
+  tokenExpiresAt: string;
+  lastRefreshedAt: string;
+  lastError: string;
+  lastErrorAt: string;
+}
+
+export interface MicrosoftMailPublicView {
+  enabled: boolean;
+  cloud: MicrosoftMailCloud;
+  tenantId: string;
+  clientId: string;
+  clientSecret: string;
+  hasClientSecret: boolean;
+  secretExpiresOn: string;
+  secretExpired: boolean;
+  redirectUri: string;
+  expectedSenderEmail: string;
+  saveToSentItems: boolean;
+  connected: boolean;
+  connectedEmail: string;
+  connectedDisplayName: string;
+  connectedAt: string;
+  tokenExpiresAt: string;
+  lastRefreshedAt: string;
+  lastError: string;
+  lastErrorAt: string;
+  ready: boolean;
+  scopes: string;
+}
+
+export interface MicrosoftMailChannelSummary {
+  enabled: boolean;
+  configured: boolean;
+  connected: boolean;
+  ready: boolean;
+  secretExpired: boolean;
+  connectedEmail: string;
+  connectedDisplayName: string;
+  lastError: string;
+}
+
 export interface DeliverySettings {
-  smtpHost: string;
-  smtpPort: number;
-  smtpSecure: boolean;
-  smtpUser: string;
-  smtpPassword: string;
-  mailFrom: string;
   webhookUrl: string;
   webhookBearerToken: string;
   wecomBotId: string;

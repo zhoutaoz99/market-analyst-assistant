@@ -756,7 +756,7 @@ export function ReportSchemeDrawer({
                             checked={channels.includes("email")}
                             onChange={() => setChannels((curr) => toggleListItem(curr, "email"))}
                           />
-                          <span>SMTP 邮件</span>
+                          <span>微软邮件推送</span>
                         </label>
                         <label className="checkbox-row">
                           <input

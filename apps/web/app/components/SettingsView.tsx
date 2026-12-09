@@ -11,6 +11,8 @@ import type {
   AdminServiceTokenTargetsResponse,
   DeliveryConfig,
   LlmConfig,
+  MicrosoftMailConfig,
+  MicrosoftMailSummary,
   Mp2RssConfig,
   OidcConfig,
   ReportPromptConfig,
@@ -18,12 +20,13 @@ import type {
 import { useAppShell } from "./layout/AppContext";
 import { DeliverySettingsSection } from "./settings/DeliverySettingsSection";
 import { LlmSettingsSection } from "./settings/LlmSettingsSection";
+import { MicrosoftMailSettingsSection } from "./settings/MicrosoftMailSettingsSection";
 import { Mp2RssSettingsSection } from "./settings/Mp2RssSettingsSection";
 import { OidcSettingsSection } from "./settings/OidcSettingsSection";
 import { ReportPromptsSettingsSection } from "./settings/ReportPromptsSettingsSection";
 import { ServiceTokensSettingsSection } from "./settings/ServiceTokensSettingsSection";
 import type { SettingsSectionId, TestResultState } from "./settings/types";
-import { KeyIcon, ReportsIcon, SendIcon, ShieldIcon, SourcesIcon, SparkleIcon } from "./ui/Icons";
+import { KeyIcon, MailIcon, ReportsIcon, SendIcon, ShieldIcon, SourcesIcon, SparkleIcon } from "./ui/Icons";
 import { useToast } from "./ui/ToastProvider";
 
 interface OidcTestResponse {
@@ -37,6 +40,7 @@ interface OidcTestResponse {
 interface SavedSnapshot {
   mp2rss: Mp2RssConfig;
   llm: LlmConfig;
+  microsoftMail: MicrosoftMailConfig;
   delivery: DeliveryConfig;
   oidc: OidcConfig;
   adminEmpInput: string;
@@ -56,13 +60,30 @@ const DEFAULT_LLM: LlmConfig = {
   maxDocuments: 40,
 };
 
+const DEFAULT_MICROSOFT_MAIL: MicrosoftMailConfig = {
+  enabled: false,
+  cloud: "global",
+  tenantId: "",
+  clientId: "",
+  clientSecret: "",
+  hasClientSecret: false,
+  secretExpiresOn: "",
+  secretExpired: false,
+  redirectUri: "",
+  expectedSenderEmail: "",
+  saveToSentItems: false,
+  connected: false,
+  connectedEmail: "",
+  connectedDisplayName: "",
+  connectedAt: "",
+  tokenExpiresAt: "",
+  lastRefreshedAt: "",
+  lastError: "",
+  lastErrorAt: "",
+  ready: false,
+};
+
 const DEFAULT_DELIVERY: DeliveryConfig = {
-  smtpHost: "",
-  smtpPort: 465,
-  smtpSecure: true,
-  smtpUser: "",
-  smtpPassword: "",
-  mailFrom: "",
   webhookUrl: "",
   webhookBearerToken: "",
   wecomBotId: "",
@@ -110,6 +131,37 @@ function normalizeOidcCompare(config: OidcConfig) {
   };
 }
 
+function normalizeMicrosoftMailCompare(config: MicrosoftMailConfig) {
+  return {
+    enabled: config.enabled,
+    cloud: config.cloud,
+    tenantId: config.tenantId,
+    clientId: config.clientId,
+    clientSecret: config.clientSecret,
+    secretExpiresOn: config.secretExpiresOn,
+    redirectUri: config.redirectUri,
+    expectedSenderEmail: config.expectedSenderEmail,
+    saveToSentItems: config.saveToSentItems,
+  };
+}
+
+function toMicrosoftMailSummary(config: MicrosoftMailConfig): MicrosoftMailSummary {
+  return {
+    enabled: Boolean(config.enabled),
+    configured: Boolean(
+      config.tenantId.trim() &&
+        config.clientId.trim() &&
+        (config.hasClientSecret || config.clientSecret.trim()),
+    ),
+    connected: Boolean(config.connected),
+    ready: Boolean(config.ready),
+    secretExpired: Boolean(config.secretExpired),
+    connectedEmail: config.connectedEmail ?? "",
+    connectedDisplayName: config.connectedDisplayName ?? "",
+    lastError: config.lastError ?? "",
+  };
+}
+
 export function SettingsView() {
   const { refreshShell, isPlatformAdmin, currentTenant, hasPermission, navigate } = useAppShell();
   const { toast } = useToast();
@@ -120,7 +172,7 @@ export function SettingsView() {
   const canAccessTokens = canManageTokens || isPlatformAdmin;
   const allowedSections = useMemo<SettingsSectionId[]>(() => {
     const sections: SettingsSectionId[] = [];
-    if (isPlatformAdmin) sections.push("mp2rss", "llm");
+    if (isPlatformAdmin) sections.push("mp2rss", "llm", "microsoft-mail");
     if (canWriteReports) sections.push("prompts");
     if (canManageDelivery) sections.push("delivery");
     if (canAccessTokens) sections.push("tokens");
@@ -138,6 +190,12 @@ export function SettingsView() {
 
   const [mp2rss, setMp2Rss] = useState<Mp2RssConfig>(DEFAULT_MP2RSS);
   const [llm, setLlm] = useState<LlmConfig>(DEFAULT_LLM);
+  const [microsoftMail, setMicrosoftMail] = useState<MicrosoftMailConfig>(DEFAULT_MICROSOFT_MAIL);
+  const [microsoftMailSummary, setMicrosoftMailSummary] = useState<MicrosoftMailSummary | null>(null);
+  const [msMailCallbackBanner, setMsMailCallbackBanner] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [promptConfig, setPromptConfig] = useState<ReportPromptConfig | null>(null);
   const [delivery, setDelivery] = useState<DeliveryConfig>(DEFAULT_DELIVERY);
   const [oidc, setOidc] = useState<OidcConfig>(DEFAULT_OIDC);
@@ -145,6 +203,7 @@ export function SettingsView() {
   const [saved, setSaved] = useState<SavedSnapshot>({
     mp2rss: DEFAULT_MP2RSS,
     llm: DEFAULT_LLM,
+    microsoftMail: DEFAULT_MICROSOFT_MAIL,
     delivery: DEFAULT_DELIVERY,
     oidc: DEFAULT_OIDC,
     adminEmpInput: "",
@@ -155,7 +214,7 @@ export function SettingsView() {
   const [showSecrets, setShowSecrets] = useState({
     feedKey: false,
     apiKey: false,
-    smtpPassword: false,
+    msMailSecret: false,
     webhookToken: false,
     wecomSecret: false,
     oidcSecret: false,
@@ -176,17 +235,33 @@ export function SettingsView() {
       const tabParam = searchParams.get("tab");
       const userIdParam = searchParams.get("userId")?.trim() || undefined;
       const tenantIdParam = searchParams.get("tenantId")?.trim() || undefined;
+      const msMailStatus = searchParams.get("ms_mail_status")?.trim();
+      const msMailEmail = searchParams.get("ms_mail_email")?.trim();
+      const msMailError = searchParams.get("ms_mail_error")?.trim();
+      if (msMailStatus === "connected") {
+        const msg = msMailEmail
+          ? `微软统一发件账号（${msMailEmail}）已授权绑定成功，全平台邮件投递已就绪。`
+          : "微软统一发件账号已授权绑定成功。";
+        setMsMailCallbackBanner({ ok: true, message: msg });
+        toast(msg);
+      } else if (msMailError) {
+        setMsMailCallbackBanner({ ok: false, message: msMailError });
+        toast(msMailError, "error");
+      }
       if (userIdParam || tenantIdParam) {
         setTokenDeepLink({ userId: userIdParam, tenantId: tenantIdParam });
       }
       if (tabParam && allowedSections.includes(tabParam as SettingsSectionId)) {
         setActiveSection(tabParam as SettingsSectionId);
+        if (msMailStatus || msMailError) {
+          window.history.replaceState(null, "", `/settings?tab=${tabParam}`);
+        }
       } else if ((userIdParam || tenantIdParam) && allowedSections.includes("tokens")) {
         setActiveSection("tokens");
       } else if (allowedSections.length > 0) {
         const fallback = allowedSections[0];
         setActiveSection(fallback);
-        if (tabParam) {
+        if (tabParam || msMailStatus || msMailError) {
           window.history.replaceState(null, "", `/settings?tab=${fallback}`);
         }
       }
@@ -195,6 +270,8 @@ export function SettingsView() {
     const requests: [
       Promise<Mp2RssConfig | null>,
       Promise<LlmConfig | null>,
+      Promise<MicrosoftMailConfig | null>,
+      Promise<MicrosoftMailSummary | null>,
       Promise<ReportPromptConfig | null>,
       Promise<DeliveryConfig | null>,
       Promise<OidcConfig | null>,
@@ -203,6 +280,10 @@ export function SettingsView() {
     ] = [
       isPlatformAdmin ? api<Mp2RssConfig>("/v1/settings/mp2rss") : Promise.resolve(null),
       isPlatformAdmin ? api<LlmConfig>("/v1/settings/llm") : Promise.resolve(null),
+      isPlatformAdmin ? api<MicrosoftMailConfig>("/v1/settings/microsoft-mail") : Promise.resolve(null),
+      canManageDelivery
+        ? api<MicrosoftMailSummary>("/v1/settings/microsoft-mail/summary").catch(() => null)
+        : Promise.resolve(null),
       canWriteReports ? api<ReportPromptConfig>("/v1/reports/prompts") : Promise.resolve(null),
       canManageDelivery
         ? api<DeliveryConfig>("/v1/tenants/current/settings/delivery")
@@ -217,17 +298,20 @@ export function SettingsView() {
     ];
 
     Promise.all(requests)
-      .then(([m, l, p, d, o, tok, adminTargets]) => {
+      .then(([m, l, ms, msSummary, p, d, o, tok, adminTargets]) => {
         if (cancelled) return;
         const nextMp2Rss = m
           ? { ...DEFAULT_MP2RSS, ...m, pollIntervalSec: m.pollIntervalSec ?? DEFAULT_MP2RSS_POLL_INTERVAL_SEC }
           : DEFAULT_MP2RSS;
         const nextLlm = l ?? DEFAULT_LLM;
+        const nextMicrosoftMail = ms ? { ...DEFAULT_MICROSOFT_MAIL, ...ms } : DEFAULT_MICROSOFT_MAIL;
         const nextDelivery = d ? { ...DEFAULT_DELIVERY, ...d } : DEFAULT_DELIVERY;
         const nextOidc = o ?? DEFAULT_OIDC;
         const nextAdminInput = (nextOidc.adminEmployeeNos ?? []).join(", ");
         setMp2Rss(nextMp2Rss);
         setLlm(nextLlm);
+        setMicrosoftMail(nextMicrosoftMail);
+        setMicrosoftMailSummary(msSummary ?? (ms ? toMicrosoftMailSummary(nextMicrosoftMail) : null));
         setPromptConfig(p);
         setDelivery(nextDelivery);
         setOidc(nextOidc);
@@ -239,6 +323,7 @@ export function SettingsView() {
         setSaved({
           mp2rss: nextMp2Rss,
           llm: nextLlm,
+          microsoftMail: nextMicrosoftMail,
           delivery: nextDelivery,
           oidc: nextOidc,
           adminEmpInput: nextAdminInput,
@@ -356,7 +441,15 @@ export function SettingsView() {
 
   const dirtyMap = useMemo<Record<SettingsSectionId, boolean>>(() => {
     if (!loaded) {
-      return { mp2rss: false, llm: false, prompts: false, delivery: false, tokens: false, oidc: false };
+      return {
+        mp2rss: false,
+        llm: false,
+        "microsoft-mail": false,
+        prompts: false,
+        delivery: false,
+        tokens: false,
+        oidc: false,
+      };
     }
     return {
       mp2rss:
@@ -371,16 +464,14 @@ export function SettingsView() {
           llm.model !== saved.llm.model ||
           llm.temperature !== saved.llm.temperature ||
           llm.maxDocuments !== saved.llm.maxDocuments),
+      "microsoft-mail":
+        isPlatformAdmin &&
+        JSON.stringify(normalizeMicrosoftMailCompare(microsoftMail)) !==
+          JSON.stringify(normalizeMicrosoftMailCompare(saved.microsoftMail)),
       prompts: false,
       delivery:
         canManageDelivery &&
-        (delivery.smtpHost !== saved.delivery.smtpHost ||
-          delivery.smtpPort !== saved.delivery.smtpPort ||
-          delivery.smtpSecure !== saved.delivery.smtpSecure ||
-          delivery.smtpUser !== saved.delivery.smtpUser ||
-          delivery.smtpPassword !== saved.delivery.smtpPassword ||
-          delivery.mailFrom !== saved.delivery.mailFrom ||
-          delivery.webhookUrl !== saved.delivery.webhookUrl ||
+        (delivery.webhookUrl !== saved.delivery.webhookUrl ||
           delivery.webhookBearerToken !== saved.delivery.webhookBearerToken ||
           delivery.wecomBotId !== saved.delivery.wecomBotId ||
           delivery.wecomBotSecret !== saved.delivery.wecomBotSecret ||
@@ -392,7 +483,18 @@ export function SettingsView() {
         (JSON.stringify(normalizeOidcCompare(oidc)) !== JSON.stringify(normalizeOidcCompare(saved.oidc)) ||
           adminEmpInput !== saved.adminEmpInput),
     };
-  }, [adminEmpInput, canManageDelivery, delivery, isPlatformAdmin, llm, loaded, mp2rss, oidc, saved]);
+  }, [
+    adminEmpInput,
+    canManageDelivery,
+    delivery,
+    isPlatformAdmin,
+    llm,
+    loaded,
+    microsoftMail,
+    mp2rss,
+    oidc,
+    saved,
+  ]);
 
   const promptProfileCount = promptConfig?.profiles.length ?? 0;
   const promptTemplateCount = promptConfig?.templates.length ?? 0;
@@ -400,7 +502,13 @@ export function SettingsView() {
   const wecomConfigured = Boolean(
     delivery.wecomBotId && (delivery.hasWecomBotSecret || delivery.wecomBotSecret),
   );
-  const deliveryReady = Boolean(delivery.smtpHost || delivery.webhookUrl || wecomConfigured);
+  const msMailReady = Boolean(microsoftMailSummary?.ready || microsoftMail.ready);
+  const msMailConfigured = Boolean(
+    microsoftMail.tenantId.trim() &&
+      microsoftMail.clientId.trim() &&
+      (microsoftMail.hasClientSecret || microsoftMail.clientSecret.trim()),
+  );
+  const deliveryReady = Boolean(msMailReady || delivery.webhookUrl || wecomConfigured);
   const oidcReady = Boolean(
     oidc.enabled &&
       oidc.issuer &&
@@ -481,6 +589,37 @@ export function SettingsView() {
       adminOnly: true,
     },
     {
+      id: "microsoft-mail",
+      label: "微软统一邮件",
+      summary: microsoftMail.connectedEmail || "平台统一发件 · Graph OAuth",
+      icon: MailIcon,
+      statusText: !loaded
+        ? "加载中"
+        : dirtyMap["microsoft-mail"]
+          ? "未保存"
+          : microsoftMail.secretExpired
+            ? "密钥到期"
+            : microsoftMail.ready
+              ? "已就绪"
+              : microsoftMail.connected
+                ? "未启用"
+                : msMailConfigured
+                  ? "待授权"
+                  : "未配置",
+      tone: !loaded
+        ? "neutral"
+        : dirtyMap["microsoft-mail"]
+          ? "amber"
+          : microsoftMail.secretExpired || microsoftMail.lastError
+            ? "crimson"
+            : microsoftMail.ready
+              ? "emerald"
+              : microsoftMail.connected || msMailConfigured
+                ? "amber"
+                : "neutral",
+      adminOnly: true,
+    },
+    {
       id: "prompts",
       label: "研报系统提示词",
       summary:
@@ -505,7 +644,7 @@ export function SettingsView() {
       summary:
         [
           wecomConfigured ? "企业微信" : "",
-          delivery.smtpHost ? "SMTP" : "",
+          msMailReady ? "微软邮件" : "",
           delivery.webhookUrl ? "Webhook" : "",
         ]
           .filter(Boolean)
@@ -642,6 +781,33 @@ export function SettingsView() {
         />
       )}
 
+      {effectiveSection === "microsoft-mail" && isPlatformAdmin && (
+        <MicrosoftMailSettingsSection
+          value={microsoftMail}
+          savedValue={saved.microsoftMail}
+          siteOrigin={siteOrigin}
+          callbackBanner={msMailCallbackBanner}
+          onDismissCallbackBanner={() => setMsMailCallbackBanner(null)}
+          onChange={setMicrosoftMail}
+          onSyncSaved={(next) => {
+            const merged = { ...DEFAULT_MICROSOFT_MAIL, ...next };
+            setMicrosoftMail(merged);
+            setMicrosoftMailSummary(toMicrosoftMailSummary(merged));
+            setSaved((curr) => ({ ...curr, microsoftMail: merged }));
+            refreshShell();
+          }}
+          onCopy={(text, label) => void copyText(text, label)}
+          onReset={() => {
+            setMicrosoftMail(saved.microsoftMail);
+            toast("已还原微软统一邮件未保存修改");
+          }}
+          dirty={dirtyMap["microsoft-mail"]}
+          busy={busy}
+          showSecret={showSecrets.msMailSecret}
+          onToggleSecret={() => setShowSecrets((s) => ({ ...s, msMailSecret: !s.msMailSecret }))}
+        />
+      )}
+
       {effectiveSection === "prompts" && canWriteReports && promptConfig && (
         <ReportPromptsSettingsSection
           config={promptConfig}
@@ -652,6 +818,11 @@ export function SettingsView() {
       {effectiveSection === "delivery" && canManageDelivery && (
         <DeliverySettingsSection
           value={delivery}
+          microsoftMailSummary={microsoftMailSummary}
+          isPlatformAdmin={isPlatformAdmin}
+          onOpenMicrosoftMailSettings={
+            isPlatformAdmin ? () => selectSection("microsoft-mail") : undefined
+          }
           onChange={setDelivery}
           onSyncSaved={(next) => {
             const merged = { ...DEFAULT_DELIVERY, ...next };
@@ -672,10 +843,8 @@ export function SettingsView() {
           }}
           dirty={dirtyMap.delivery}
           busy={busy}
-          showSmtpPassword={showSecrets.smtpPassword}
           showWebhookToken={showSecrets.webhookToken}
           showWeComSecret={showSecrets.wecomSecret}
-          onToggleSmtpPassword={() => setShowSecrets((s) => ({ ...s, smtpPassword: !s.smtpPassword }))}
           onToggleWebhookToken={() => setShowSecrets((s) => ({ ...s, webhookToken: !s.webhookToken }))}
           onToggleWeComSecret={() => setShowSecrets((s) => ({ ...s, wecomSecret: !s.wecomSecret }))}
         />
@@ -730,12 +899,12 @@ export function SettingsView() {
           <p>
             {isPlatformAdmin ? (
               <>
-                Mp2RSS、大模型与统一认证为<strong>平台级全局配置</strong>；研报系统提示词与报告投递通道作用于当前工作空间{" "}
+                Mp2RSS、大模型、微软统一邮件与统一认证为<strong>平台级全局配置</strong>；研报系统提示词与工作空间投递通道（企业微信、Webhook）作用于当前工作空间{" "}
                 <strong>{workspaceLabel}</strong>；MCP 服务令牌既支持本空间自助管理，也支持平台管理员集中为任意用户与工作空间配置。所有敏感密钥均经加密/哈希存储。
               </>
             ) : (
               <>
-                当前管理工作空间 <strong>{workspaceLabel}</strong> 的研报系统提示词、报告投递通道与 MCP 服务令牌；平台数据源、大模型与统一认证由平台超级管理员统一维护。
+                当前管理工作空间 <strong>{workspaceLabel}</strong> 的研报系统提示词、报告投递通道与 MCP 服务令牌；平台数据源、大模型、微软统一发件邮箱与统一认证由平台超级管理员统一维护。
               </>
             )}
           </p>

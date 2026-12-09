@@ -470,7 +470,7 @@ export function ScheduleEditorDrawer({
                     checked={channels.includes("email")}
                     onChange={() => setChannels((curr) => toggleItem(curr, "email"))}
                   />
-                  <span>SMTP 邮件</span>
+                  <span>微软邮件推送</span>
                 </label>
                 <label className="checkbox-row">
                   <input

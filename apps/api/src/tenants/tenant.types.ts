@@ -50,7 +50,7 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
   { code: "agent:use", label: "使用智能报告助手", group: "AI 助手", description: "发起多轮检索对话与研报精修（对话个人私密）" },
   { code: "members:read", label: "查看成员与邀请", group: "空间管理", description: "查看本空间成员列表、角色与邀请链接" },
   { code: "members:manage", label: "管理成员与权限", group: "空间管理", description: "邀请/添加/移除成员并调整角色与细粒度权限" },
-  { code: "settings:manage", label: "配置投递通道", group: "空间管理", description: "管理本空间 SMTP 邮件与 Webhook 投递通道" },
+  { code: "settings:manage", label: "配置投递通道", group: "空间管理", description: "管理本空间企业微信与 Webhook 投递通道" },
   { code: "tokens:manage", label: "管理服务令牌", group: "空间管理", description: "创建、轮换、吊销本空间 MCP 服务令牌并查看调用统计" },
   { code: "tenant:manage", label: "管理空间设置", group: "空间管理", description: "修改空间名称与基础信息（转让/解散仅限所有者）" },
 ];

@@ -18,6 +18,7 @@ const scryptAsync = promisify(scrypt) as (
 
 export const SESSION_COOKIE_NAME = "maa_session";
 export const OIDC_TX_COOKIE_NAME = "maa_oidc_tx";
+export const MS_MAIL_TX_COOKIE_NAME = "maa_ms_mail_tx";
 
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;

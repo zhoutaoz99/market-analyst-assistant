@@ -38,6 +38,27 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Acquires a PostgreSQL session-level advisory lock without holding an open
+   * database transaction during external network I/O (e.g., OAuth token refresh).
+   */
+  async withAdvisoryLock<T>(lockKey: string, callback: () => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    let locked = false;
+    try {
+      await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [lockKey]);
+      locked = true;
+      return await callback();
+    } finally {
+      if (locked) {
+        await client
+          .query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [lockKey])
+          .catch(() => undefined);
+      }
+      client.release();
+    }
+  }
+
   private async migrate() {
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS source_groups (
@@ -390,6 +411,20 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
         created_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
       CREATE INDEX IF NOT EXISTS ix_oidc_auth_states_expires ON oidc_auth_states(expires_at);
+
+      CREATE TABLE IF NOT EXISTS microsoft_mail_oauth_states (
+        state_hash VARCHAR(64) PRIMARY KEY,
+        actor_user_id VARCHAR(40) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expected_email TEXT NOT NULL DEFAULT '',
+        code_verifier_enc TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        browser_nonce_hash VARCHAR(64) NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        consumed_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS ix_ms_mail_oauth_states_expires
+        ON microsoft_mail_oauth_states(expires_at);
 
       CREATE TABLE IF NOT EXISTS auth_audit_logs (
         id VARCHAR(40) PRIMARY KEY,

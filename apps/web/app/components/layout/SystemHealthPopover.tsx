@@ -77,7 +77,13 @@ export function SystemHealthPopover({
       <div className="health-row">
         <div>
           <strong>报告投递通道</strong>
-          <small>{health.deliveryConfigured ? "企业微信 / SMTP / Webhook 已配置" : "按需在系统配置启用"}</small>
+          <small>
+            {health.deliveryConfigured
+              ? health.microsoftMailConfigured && health.microsoftMailEmail
+                ? `微软邮件（${health.microsoftMailEmail}）/ 企业微信 / Webhook`
+                : "企业微信 / 微软邮件 / Webhook 已配置"
+              : "按需在系统配置启用"}
+          </small>
         </div>
         <span className={`badge badge-${deliveryStatus.tone}`}>{deliveryStatus.label}</span>
       </div>

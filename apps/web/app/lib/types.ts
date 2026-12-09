@@ -201,6 +201,8 @@ export interface SystemReadiness {
   mp2rssPollIntervalSec?: number;
   llmConfigured: boolean;
   llmModel: string;
+  microsoftMailConfigured?: boolean;
+  microsoftMailEmail?: string;
   deliveryConfigured: boolean;
   oidcEnabled: boolean;
 }
@@ -620,20 +622,50 @@ export interface LlmConfig {
   hasApiKey?: boolean;
 }
 
+export type MicrosoftMailCloud = "global" | "china";
+
+export interface MicrosoftMailConfig {
+  enabled: boolean;
+  cloud: MicrosoftMailCloud;
+  tenantId: string;
+  clientId: string;
+  clientSecret: string;
+  hasClientSecret?: boolean;
+  secretExpiresOn: string;
+  secretExpired?: boolean;
+  redirectUri: string;
+  expectedSenderEmail: string;
+  saveToSentItems: boolean;
+  connected?: boolean;
+  connectedEmail?: string;
+  connectedDisplayName?: string;
+  connectedAt?: string;
+  tokenExpiresAt?: string;
+  lastRefreshedAt?: string;
+  lastError?: string;
+  lastErrorAt?: string;
+  ready?: boolean;
+  scopes?: string;
+}
+
+export interface MicrosoftMailSummary {
+  enabled: boolean;
+  configured: boolean;
+  connected: boolean;
+  ready: boolean;
+  secretExpired: boolean;
+  connectedEmail: string;
+  connectedDisplayName: string;
+  lastError: string;
+}
+
 export interface DeliveryConfig {
-  smtpHost: string;
-  smtpPort: number;
-  smtpSecure: boolean;
-  smtpUser: string;
-  smtpPassword: string;
-  mailFrom: string;
   webhookUrl: string;
   webhookBearerToken: string;
   wecomBotId: string;
   wecomBotSecret: string;
   wecomDefaultChatId: string;
   wecomSendMode?: "file" | "markdown";
-  hasSmtpPassword?: boolean;
   hasWebhookBearerToken?: boolean;
   hasWecomBotSecret?: boolean;
 }

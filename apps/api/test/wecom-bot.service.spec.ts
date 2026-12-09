@@ -522,12 +522,6 @@ describe("WeComBotService & DeliveryService (wecom)", () => {
     };
     const settings = {
       getTenantDelivery: jest.fn(async () => ({
-        smtpHost: "",
-        smtpPort: 465,
-        smtpSecure: true,
-        smtpUser: "",
-        smtpPassword: "",
-        mailFrom: "",
         webhookUrl: "",
         webhookBearerToken: "",
         wecomBotId: "aib_tenant_1",

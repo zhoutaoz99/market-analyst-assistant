@@ -1,6 +1,10 @@
 import type { NextRequest } from "next/server";
 
-export async function proxyOidcRoute(request: NextRequest, backendPath: string): Promise<Response> {
+export async function proxyOidcRoute(
+  request: NextRequest,
+  backendPath: string,
+  fallbackLocation = `/login?auth_error=${encodeURIComponent("后端认证服务暂不可用，请稍后重试")}`,
+): Promise<Response> {
   const apiBase = (process.env.API_INTERNAL_URL ?? "http://localhost:3031").replace(/\/+$/, "");
   const targetUrl = `${apiBase}${backendPath}${request.nextUrl.search}`;
 
@@ -54,7 +58,7 @@ export async function proxyOidcRoute(request: NextRequest, backendPath: string):
     return new Response(body, { status: upstream.status, headers: responseHeaders });
   } catch {
     const fallbackHeaders = new Headers({
-      Location: `/login?auth_error=${encodeURIComponent("后端认证服务暂不可用，请稍后重试")}`,
+      Location: fallbackLocation,
       "Cache-Control": "no-store",
       Pragma: "no-cache",
     });

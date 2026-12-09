@@ -52,7 +52,7 @@ export function Topbar({
     view === "dashboard" && health.loaded
       ? `近 24h 新增 ${health.new24h} 篇行业文章 · ${health.groupCount} 个研究分组`
       : view === "settings" && !isAdmin
-        ? "配置报告企业微信私聊、邮件（SMTP）与 Webhook 投递通道"
+        ? "配置报告企业微信私聊、微软统一邮件与 Webhook 投递通道"
         : current.subtitle;
 
   const missingCore = health.loaded && (!health.mp2rssConfigured || !health.llmConfigured);

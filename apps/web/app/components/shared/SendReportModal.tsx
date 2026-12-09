@@ -138,7 +138,7 @@ export function SendReportModal({
                 checked={channels.includes("email")}
                 onChange={() => toggleChannel("email")}
               />
-              <span>SMTP 邮件</span>
+              <span>微软邮件推送</span>
             </label>
             <label className="checkbox-row">
               <input
@@ -182,7 +182,7 @@ export function SendReportModal({
         )}
 
         <small className="field-hint" style={{ marginTop: 0 }}>
-          投递通道参数来自「系统配置」中的企业微信、SMTP 与 Webhook 设置，发送记录会同步归档至本报告详情中。
+          投递通道参数来自企业微信、Webhook（空间级）与平台统一微软发件邮箱配置，发送记录会同步归档至本报告详情中。
         </small>
       </form>
     </Modal>

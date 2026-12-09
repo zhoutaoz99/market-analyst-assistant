@@ -1,8 +1,8 @@
 import { Injectable, Logger, Optional } from "@nestjs/common";
-import nodemailer from "nodemailer";
 import { createId } from "../common/id";
 import { PostgresService } from "../data/postgres.service";
 import { LlmService } from "../llm/llm.service";
+import { MicrosoftMailService } from "../settings/microsoft-mail.service";
 import { SettingsService } from "../settings/settings.service";
 import { parseWeComChatIds, WeComBotService } from "../settings/wecom-bot.service";
 import { DEFAULT_TENANT_ID } from "../tenants/tenant.types";
@@ -28,6 +28,7 @@ export class DeliveryService {
     private readonly settings: SettingsService,
     private readonly wecomBot: WeComBotService,
     @Optional() private readonly llm?: LlmService,
+    @Optional() private readonly microsoftMail?: MicrosoftMailService,
   ) {}
 
   async deliver(
@@ -88,23 +89,18 @@ export class DeliveryService {
     tenantId: string,
   ) {
     try {
-      const config = await this.settings.getTenantDelivery(tenantId);
       if (channel === "email") {
-        if (!config.smtpHost || !config.mailFrom || !recipient) throw new Error("本工作空间 SMTP 配置不完整");
-        const transporter = nodemailer.createTransport({
-          host: config.smtpHost,
-          port: config.smtpPort,
-          secure: config.smtpSecure,
-          auth: config.smtpUser ? { user: config.smtpUser, pass: config.smtpPassword } : undefined,
-        });
-        await transporter.sendMail({
-          from: config.mailFrom,
-          to: recipient,
+        if (!recipient) throw new Error("未配置邮件收件人");
+        if (!this.microsoftMail) {
+          throw new Error("平台微软统一邮件服务未初始化");
+        }
+        await this.microsoftMail.sendMail({
+          to: [recipient],
           subject: report.title,
-          text: report.content_markdown,
-          html: `<div style="font-family:system-ui;white-space:pre-wrap;line-height:1.7">${this.escapeHtml(report.content_markdown)}</div>`,
+          html: this.renderReportEmailHtml(report),
         });
       } else if (channel === "wecom") {
+        const config = await this.settings.getTenantDelivery(tenantId);
         if (!config.wecomBotId || !config.wecomBotSecret) {
           throw new Error("本工作空间尚未绑定企业微信 AI 机器人");
         }
@@ -135,6 +131,7 @@ export class DeliveryService {
           });
         }
       } else {
+        const config = await this.settings.getTenantDelivery(tenantId);
         if (!config.webhookUrl) throw new Error("本工作空间 Webhook URL 未配置");
         const headers: Record<string, string> = { "Content-Type": "application/json" };
         if (config.webhookBearerToken) headers.Authorization = `Bearer ${config.webhookBearerToken}`;
@@ -205,6 +202,22 @@ export class DeliveryService {
       [createId("dlv"), reportId, channel, recipient, error.slice(0, 1000)],
     );
     return { channel, recipient, status: "failed", error };
+  }
+
+  private renderReportEmailHtml(report: DeliverableReport) {
+    const metaParts = [report.period_key].filter(Boolean);
+    const metaLine = metaParts.length
+      ? `<p style="margin:6px 0 0;font-size:12px;color:#64748b;">报告周期：${this.escapeHtml(metaParts.join(" · "))}</p>`
+      : "";
+    return [
+      `<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:780px;margin:0 auto;padding:24px;color:#1f2937;">`,
+      `<div style="border-bottom:1px solid #e2e8f0;padding-bottom:14px;margin-bottom:18px;">`,
+      `<h2 style="margin:0;font-size:20px;line-height:1.4;color:#0f172a;">${this.escapeHtml(report.title)}</h2>`,
+      metaLine,
+      `</div>`,
+      `<div style="white-space:pre-wrap;line-height:1.75;font-size:14px;color:#1e293b;">${this.escapeHtml(report.content_markdown)}</div>`,
+      `</div>`,
+    ].join("");
   }
 
   private escapeHtml(value: string) {

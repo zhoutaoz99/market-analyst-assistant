@@ -24,6 +24,8 @@ export interface ShellHealthSummary {
   mp2rssPollIntervalSec: number;
   llmConfigured: boolean;
   llmModel: string;
+  microsoftMailConfigured: boolean;
+  microsoftMailEmail: string;
   deliveryConfigured: boolean;
   oidcEnabled: boolean;
   loaded: boolean;

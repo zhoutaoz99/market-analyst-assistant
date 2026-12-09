@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { api } from "../../lib/api";
-import type { DeliveryConfig } from "../../lib/types";
+import type { DeliveryConfig, MicrosoftMailSummary } from "../../lib/types";
 import { useAppShell } from "../layout/AppContext";
 import { useConfirm } from "../ui/ConfirmDialog";
-import { AgentIcon, EyeIcon, EyeOffIcon, LinkIcon, SendIcon } from "../ui/Icons";
+import { AgentIcon, EyeIcon, EyeOffIcon, LinkIcon, MailIcon } from "../ui/Icons";
 import { useToast } from "../ui/ToastProvider";
 
 type WeComConfigMode = "qr" | "manual";
@@ -32,30 +32,32 @@ const ACTIVATION_POLL_INTERVAL_MS = 2000;
 
 export function DeliverySettingsSection({
   value,
+  microsoftMailSummary,
+  isPlatformAdmin,
+  onOpenMicrosoftMailSettings,
   onChange,
   onSyncSaved,
   onSubmit,
   onReset,
   dirty,
   busy,
-  showSmtpPassword,
   showWebhookToken,
   showWeComSecret,
-  onToggleSmtpPassword,
   onToggleWebhookToken,
   onToggleWeComSecret,
 }: {
   value: DeliveryConfig;
+  microsoftMailSummary: MicrosoftMailSummary | null;
+  isPlatformAdmin: boolean;
+  onOpenMicrosoftMailSettings?: () => void;
   onChange: (next: DeliveryConfig) => void;
   onSyncSaved: (next: DeliveryConfig) => void;
   onSubmit: (event: FormEvent) => void;
   onReset: () => void;
   dirty: boolean;
   busy: string;
-  showSmtpPassword: boolean;
   showWebhookToken: boolean;
   showWeComSecret: boolean;
-  onToggleSmtpPassword: () => void;
   onToggleWebhookToken: () => void;
   onToggleWeComSecret: () => void;
 }) {
@@ -63,7 +65,10 @@ export function DeliverySettingsSection({
   const { toast } = useToast();
   const { confirm } = useConfirm();
 
-  const smtpConfigured = Boolean(value.smtpHost.trim());
+  const mailReady = Boolean(microsoftMailSummary?.ready);
+  const mailPartial = Boolean(
+    !mailReady && (microsoftMailSummary?.connected || microsoftMailSummary?.configured),
+  );
   const webhookConfigured = Boolean(value.webhookUrl.trim());
   const wecomBound = Boolean(
     value.wecomBotId.trim() && (value.hasWecomBotSecret || value.wecomBotSecret.trim()),
@@ -472,21 +477,37 @@ export function DeliverySettingsSection({
 
           <button
             type="button"
-            className={`delivery-overview-item ${smtpConfigured ? "is-ready" : ""}`}
-            onClick={() => scrollToChannel("delivery-channel-smtp")}
+            className={`delivery-overview-item ${mailReady ? "is-ready" : ""}`}
+            onClick={() => scrollToChannel("delivery-channel-email")}
           >
             <div className="delivery-overview-item-left">
               <span className="delivery-channel-icon is-smtp">
-                <SendIcon width={18} height={18} />
+                <MailIcon width={18} height={18} />
               </span>
               <div className="delivery-overview-item-text">
-                <strong>2. 邮件（SMTP）</strong>
-                <span>企业邮箱 / 自建发信</span>
+                <strong>2. 微软统一邮件</strong>
+                <span>{mailReady && microsoftMailSummary?.connectedEmail ? microsoftMailSummary.connectedEmail : "平台级统一发件"}</span>
               </div>
             </div>
-            <span className={`badge ${smtpConfigured ? "badge-emerald" : "badge-neutral"}`}>
-              {smtpConfigured && <i className="badge-dot" />}
-              {smtpConfigured ? "已配置" : "未启用"}
+            <span
+              className={`badge ${
+                mailReady
+                  ? "badge-emerald"
+                  : microsoftMailSummary?.secretExpired
+                    ? "badge-crimson"
+                    : mailPartial
+                      ? "badge-amber"
+                      : "badge-neutral"
+              }`}
+            >
+              {(mailReady || mailPartial) && <i className="badge-dot" />}
+              {mailReady
+                ? "已就绪"
+                : microsoftMailSummary?.secretExpired
+                  ? "密钥到期"
+                  : mailPartial
+                    ? "待完成"
+                    : "未启用"}
             </span>
           </button>
 
@@ -881,111 +902,89 @@ export function DeliverySettingsSection({
         </div>
       </section>
 
-      {/* 方式二：邮件服务器（SMTP） */}
+      {/* 方式二：微软统一邮件（平台级） */}
       <section
-        id="delivery-channel-smtp"
-        className={`card delivery-channel-card ${smtpConfigured ? "is-ready" : ""}`}
+        id="delivery-channel-email"
+        className={`card delivery-channel-card ${mailReady ? "is-ready" : mailPartial ? "is-partial" : ""}`}
       >
         <div className="delivery-channel-head">
           <div className="delivery-channel-head-left">
             <span className="delivery-channel-icon is-smtp">
-              <SendIcon width={18} height={18} />
+              <MailIcon width={18} height={18} />
             </span>
             <div>
               <div className="delivery-channel-title-row">
                 <span className="delivery-channel-tag">方式二</span>
-                <h4>邮件服务器（SMTP）</h4>
+                <h4>微软统一邮件（Microsoft Graph）</h4>
+                <span className="delivery-channel-tag">平台级统一发件</span>
               </div>
-              <p>配置企业邮箱或自建 SMTP 发信服务，支持 TLS/SSL 安全传输，适合长篇研报归档与多人抄送。</p>
+              <p>
+                由平台超级管理员统一通过 Microsoft Graph OAuth 授权公司发件账号；各工作空间无需单独配置 SMTP，直接在定时推送或手动发送中填写收件人邮箱即可。
+              </p>
             </div>
           </div>
-          <span className={`badge ${smtpConfigured ? "badge-emerald" : "badge-neutral"}`}>
-            {smtpConfigured && <i className="badge-dot" />}
-            {smtpConfigured ? "已配置" : "未启用"}
+          <span
+            className={`badge ${
+              mailReady
+                ? "badge-emerald"
+                : microsoftMailSummary?.secretExpired
+                  ? "badge-crimson"
+                  : mailPartial
+                    ? "badge-amber"
+                    : "badge-neutral"
+            }`}
+          >
+            {(mailReady || mailPartial) && <i className="badge-dot" />}
+            {mailReady
+              ? "已就绪"
+              : microsoftMailSummary?.secretExpired
+                ? "密钥到期"
+                : mailPartial
+                  ? "待完成"
+                  : "未启用"}
           </span>
         </div>
 
         <div className="delivery-channel-body">
-          <div className="form-grid-2">
-            <div>
-              <label className="field-label" htmlFor="cfg-smtp-host">SMTP Host</label>
-              <input
-                id="cfg-smtp-host"
-                className="input"
-                value={value.smtpHost}
-                onChange={(event) => onChange({ ...value, smtpHost: event.target.value })}
-                placeholder="smtp.example.com"
-              />
+          <div className="wecom-bound-card">
+            <div className="wecom-bound-meta">
+              <div className="wecom-bound-title">
+                <span>
+                  {mailReady
+                    ? `统一发件账号：${microsoftMailSummary?.connectedEmail}`
+                    : microsoftMailSummary?.secretExpired
+                      ? "平台微软邮件密钥已到期"
+                      : microsoftMailSummary?.connected
+                        ? `已授权 ${microsoftMailSummary.connectedEmail}（尚未启用）`
+                        : "平台尚未完成微软统一发件账号授权"}
+                </span>
+                {mailReady && <span className="badge badge-emerald">全平台可用</span>}
+              </div>
+              <span className="wecom-bound-id">
+                {mailReady
+                  ? "定时推送计划与手动发送研报选择「邮件推送」时，将统一通过该微软账号发送。"
+                  : isPlatformAdmin
+                    ? "点击右侧按钮前往「系统配置 → 微软统一邮件」完成应用凭据与 OAuth 授权。"
+                    : "请联系平台超级管理员在「系统配置 → 微软统一邮件」中完成配置与授权。"}
+              </span>
             </div>
-
-            <div>
-              <label className="field-label" htmlFor="cfg-smtp-port">SMTP Port</label>
-              <input
-                id="cfg-smtp-port"
-                className="input num"
-                type="number"
-                value={value.smtpPort}
-                onChange={(event) => onChange({ ...value, smtpPort: Number(event.target.value) })}
-              />
-            </div>
-
-            <div>
-              <label className="field-label" htmlFor="cfg-smtp-user">SMTP 用户名</label>
-              <input
-                id="cfg-smtp-user"
-                className="input"
-                value={value.smtpUser}
-                onChange={(event) => onChange({ ...value, smtpUser: event.target.value })}
-              />
-            </div>
-
-            <div>
-              <label className="field-label" htmlFor="cfg-smtp-pass">
-                <span>SMTP 密码</span>
-                {value.hasSmtpPassword && <span className="badge badge-emerald">已配置</span>}
-              </label>
-              <div className="input-with-btn">
-                <input
-                  id="cfg-smtp-pass"
-                  className="input"
-                  type={showSmtpPassword ? "text" : "password"}
-                  value={value.smtpPassword}
-                  onChange={(event) => onChange({ ...value, smtpPassword: event.target.value })}
-                  placeholder={value.hasSmtpPassword ? "留空则保持不变" : "Password / 授权码"}
-                />
+            {isPlatformAdmin && onOpenMicrosoftMailSettings && (
+              <div className="wecom-qr-actions">
                 <button
                   type="button"
-                  className="input-eye"
-                  aria-label="切换 SMTP 密码显示"
-                  onClick={onToggleSmtpPassword}
+                  className="btn btn-secondary btn-sm"
+                  onClick={onOpenMicrosoftMailSettings}
                 >
-                  {showSmtpPassword ? <EyeOffIcon /> : <EyeIcon />}
+                  前往配置微软统一邮件 →
                 </button>
               </div>
-            </div>
-
-            <div>
-              <label className="field-label" htmlFor="cfg-mail-from">发件人名称与邮箱</label>
-              <input
-                id="cfg-mail-from"
-                className="input"
-                value={value.mailFrom}
-                onChange={(event) => onChange({ ...value, mailFrom: event.target.value })}
-                placeholder="Market Brief <brief@example.com>"
-              />
-            </div>
-
-            <div style={{ display: "flex", alignItems: "flex-end" }}>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={value.smtpSecure}
-                  onChange={(event) => onChange({ ...value, smtpSecure: event.target.checked })}
-                />
-                <span>启用 SMTP TLS / SSL 安全传输</span>
-              </label>
-            </div>
+            )}
           </div>
+          {microsoftMailSummary?.lastError && (
+            <div className="wecom-status-banner is-error" style={{ marginTop: 10 }}>
+              最近发信异常：{microsoftMailSummary.lastError}
+            </div>
+          )}
         </div>
       </section>
 

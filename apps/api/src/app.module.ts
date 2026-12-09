@@ -14,6 +14,7 @@ import { McpModule } from "./mcp/mcp.module";
 import { ProvidersModule } from "./providers/providers.module";
 import { ReportsModule } from "./reports/reports.module";
 import { ServiceTokensModule } from "./service-tokens/service-tokens.module";
+import { MicrosoftMailModule } from "./settings/microsoft-mail.module";
 import { SettingsModule } from "./settings/settings.module";
 import { SourcesModule } from "./sources/sources.module";
 import { PermissionsGuard, TenantContextGuard } from "./tenants/tenants.guards";
@@ -27,6 +28,7 @@ import { TenantsModule } from "./tenants/tenants.module";
     SettingsModule,
     TenantsModule,
     AuthModule,
+    MicrosoftMailModule,
     ServiceTokensModule,
     ProvidersModule,
     SourcesModule,
