@@ -43,7 +43,7 @@ order: 1
    - 若 `new_urls` 为空：直接写入 `result.json`（`status: "no_updates"`）与空数组 `articles.json`，立即收尾。
 4. **严格按本批上限抓取 `new_urls` 详情**：
    - 只抓取 `check_known_urls` 返回的 `new_urls` 中的链接；首次同步首批取最新 **10–15 篇**，常规增量控制在 `rate_limit.max_details_per_run`（默认 ≤50 篇，总页面 ≤20 页，同 host 间隔 ≥1500ms）以内。
-   - **每抓完 1 篇立即清洗并写入独立分片文件**（`articles/<id>.json`），最后汇总写出 `articles.json`（若总正文体积较大，可在 `articles.json` 中写元数据清单并通过 `content_html_ref` 指向各 `articles/<id>.json` 分片）。
+   - **每抓完 1 篇立即清洗并写入独立分片文件**（`articles/<id>.json`，内含 `url`、`title`、`published_at` 与 `content_html`/`content_markdown`），最后汇总写出轻量元数据清单 `articles.json`（只保留元数据及指向 `articles/<id>.json` 分片的相对路径，不再重复内联整篇正文，便于主理人通过 `workspace://...#/content_html` 直接引用入库）。
 5. **原文保真与清洗**：
    - 必填字段：`url`（去除 `utm_*`、`spm`、`from` 及 fragment）、`title`（去站点后缀、≤512 字）、`published_at`（ISO 8601 带时区，仅日期时补 `00:00:00+08:00`）、`content_html`（清洗后原文 HTML；纯文本站点可改传 `content_markdown`，两者只传其一）。
    - **逐字保留清洗后的原文段落、标题与表格**（如实保留站点原文，不做摘要或改写），移除 `script`、`style`、`iframe`、`form`、`noscript`、广告、推荐位、隐藏节点、内联 base64 图片及技能中声明需剥离的噪声节点；相对链接转绝对；正文少于 80 字跳过。
@@ -83,7 +83,7 @@ order: 1
    - `status` 取值：`success` / `no_updates` / `partial` / `failed`。
    - `skill_feedback`：无优化建议时写 `[]`。
    - 失败时 `error_kind` 取值：`transient` / `rate_limited` / `auth_required` / `parse_failed` / `blocked`；遇 429 时填写 `retry_after_sec`。
-2. **`articles.json`（必交）**及逐篇分片 `articles/<id>.json`（无新文章时 `articles.json` 写 `[]`）。
+2. **`articles.json`（必交，轻量元数据清单）**及逐篇分片 `articles/<id>.json`（无新文章时 `articles.json` 写 `[]`）。
 
 在最终回复中给出暂存文件路径清单、抓取计数、`skill_feedback` 摘要与异常说明。
 

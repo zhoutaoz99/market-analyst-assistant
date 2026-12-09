@@ -149,7 +149,7 @@ metadata:
 
 - 移除 `script`、`style`、`iframe`、`object`、`embed`、`form`、`noscript`。
 - 移除广告、推荐位、隐藏节点（`display:none`、`visibility:hidden`、`hidden` 属性）。
-- **逐字保留清洗后的站点原文段落、标题、列表、表格、引用、加粗/斜体与正文内链接**（如实保留原文内容，不做摘要改写）；每抓完一篇即写入独立分片文件（如 `articles/<id>.json`），最后汇总写出 `articles.json`。
+- **逐字保留清洗后的站点原文段落、标题、列表、表格、引用、加粗/斜体与正文内链接**（如实保留原文内容，不做摘要改写）；每抓完一篇即写入独立分片文件（如 `articles/<id>.json`），最后汇总写出轻量元数据清单 `articles.json`（指向各分片路径，不再重复内联整篇正文）。
 - 相对链接转绝对；`javascript:`、`data:` 链接移除。
 - 图片可以保留在 `content_html`；不要为图片额外请求。
 - 正文少于 80 个字符的页面跳过，不提交。
@@ -157,8 +157,8 @@ metadata:
 ## 入库
 
 1. 建档或技能升级经 `site-profiler` 验证通过后，主理人按 `skill-draft.md` 原样落盘技能并调用 `update_source_profile` 写回画像，再由 `site-collector` 采集。
-2. 验收 `site-collector` 暂存文件（支持 `articles.json` 或按 `content_html_ref` 读取分片 `articles/<id>.json`），按频道/时间合并分批提交，每批 **5–10 篇**（单批上限 20 篇）；每篇只传 `content_html` 或 `content_markdown` 其一。
-3. 调用 `ingest_articles({ "source_id": "...", "articles": [...] })`。
+2. 验收 `site-collector` 暂存文件（核对 `result.json` 与 `articles.json` 元数据清单及分片路径，避免逐篇把整篇长正文 `read_file` 进主理人上下文），按频道/时间合并分批提交，每批 **5–10 篇**（单批上限 20 篇）；每篇只传 `content_html` 或 `content_markdown` 其一。
+3. 调用 `ingest_articles({ "source_id": "...", "articles": [...] })`：**正文优先传暂存分片引用**（如 `"content_html": "workspace://archive/_work/<run>/<attempt>/articles/<id>.json#/content_html"`，或对应 `#/content_markdown`；易抄错的 `url`/`title` 也可直接用 `#/url`、`#/title`），由平台在执行前自动展开；**严禁逐字手抄长正文，严禁为迁就长度拆篇编造 `-p2`/`-part2` 等虚假 URL 或截断提交**。
 4. 检查返回的 `results`：
    - `created` / `updated` / `duplicated`：成功，不再重试。
    - `ignored`：命中本租户墓碑，不再重试。
