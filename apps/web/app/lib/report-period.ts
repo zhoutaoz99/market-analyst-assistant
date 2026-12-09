@@ -15,6 +15,8 @@ export interface PeriodScopeOption {
   label: string;
 }
 
+export const DEFAULT_REPORT_SEND_TIME = "09:00";
+
 export function inferDefaultPeriodScope(input: ScheduleScopeTiming): ReportPeriodScope {
   switch (input.reportType) {
     case "daily": {
@@ -125,7 +127,7 @@ export function describeScheduleWindowHint(
   periodScope: ReportPeriodScope,
   sendTime: string,
 ): string {
-  const time = sendTime || "18:00";
+  const time = sendTime || DEFAULT_REPORT_SEND_TIME;
   if (reportType === "daily") {
     return periodScope === "previous"
       ? `每天 ${time} 触发时，统计「前一日 00:00 至 23:59」全天文章。`

@@ -203,7 +203,7 @@ export class PostgresService implements OnModuleInit, OnModuleDestroy {
           CHECK (report_type IN ('daily', 'weekly', 'monthly', 'quarterly', 'yearly')),
         group_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
         timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai',
-        send_time VARCHAR(5) NOT NULL DEFAULT '18:00',
+        send_time VARCHAR(5) NOT NULL DEFAULT '09:00',
         week_day INTEGER NOT NULL DEFAULT 5 CHECK (week_day BETWEEN 1 AND 7),
         month_day INTEGER NOT NULL DEFAULT 31 CONSTRAINT report_schedules_month_day_check
           CHECK (month_day BETWEEN 1 AND 31),

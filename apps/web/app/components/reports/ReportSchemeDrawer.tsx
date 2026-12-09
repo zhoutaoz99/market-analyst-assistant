@@ -9,6 +9,7 @@ import {
   syncPeriodValuesInTemplate,
 } from "../../lib/report-prompt-templates";
 import {
+  DEFAULT_REPORT_SEND_TIME,
   describeScheduleWindowHint,
   getScheduleScopeOptions,
   inferDefaultPeriodScope,
@@ -151,7 +152,7 @@ export function ReportSchemeDrawer({
 
   // Embedded primary schedule state
   const existingSchedule = editingProfile ? primarySchedule ?? null : null;
-  const initialSendTime = existingSchedule?.send_time ?? "18:00";
+  const initialSendTime = existingSchedule?.send_time ?? DEFAULT_REPORT_SEND_TIME;
   const initialWeekDay = existingSchedule?.week_day ?? 5;
   const initialMonthDay = existingSchedule?.month_day ?? 31;
   const initialQuarterMonth = existingSchedule?.quarter_month ?? 3;

@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { api } from "../../lib/api";
 import { REPORT_TYPE_LABELS, REPORT_TYPES } from "../../lib/markdown";
 import {
+  DEFAULT_REPORT_SEND_TIME,
   describeScheduleWindowHint,
   getScheduleScopeOptions,
   inferDefaultPeriodScope,
@@ -55,7 +56,7 @@ export function ScheduleEditorDrawer({
 
   const initialReportType: ReportType =
     editingSchedule?.report_type ?? initialProfile?.reportType ?? "daily";
-  const initialSendTime = editingSchedule?.send_time || "18:00";
+  const initialSendTime = editingSchedule?.send_time || DEFAULT_REPORT_SEND_TIME;
   const initialWeekDay = editingSchedule?.week_day ?? 5;
   const initialMonthDay = editingSchedule?.month_day ?? 31;
   const initialQuarterMonth = editingSchedule?.quarter_month ?? 3;
@@ -129,12 +130,16 @@ export function ScheduleEditorDrawer({
     }
   }
 
+  function handleChangeReportType(nextType: ReportType) {
+    setReportType(nextType);
+    syncInferredPeriodScope({ reportType: nextType });
+  }
+
   function handleSelectProfile(nextId: string) {
     setPromptId(nextId);
     const nextProfile = profiles.find((item) => item.id === nextId);
     if (nextProfile) {
-      setReportType(nextProfile.reportType);
-      syncInferredPeriodScope({ reportType: nextProfile.reportType });
+      handleChangeReportType(nextProfile.reportType);
       if (!editingSchedule) {
         setGroupIds(nextProfile.groupIds ?? []);
       }
@@ -257,8 +262,7 @@ export function ScheduleEditorDrawer({
                 value={reportType}
                 onChange={(event) => {
                   const nextType = event.target.value as ReportType;
-                  setReportType(nextType);
-                  syncInferredPeriodScope({ reportType: nextType });
+                  handleChangeReportType(nextType);
                 }}
               >
                 {REPORT_TYPES.map((type) => (
