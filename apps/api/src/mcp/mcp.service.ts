@@ -1475,6 +1475,10 @@ export class McpService {
       baseValues.push(input.source_id);
       where.push(`d.source_id = $${baseValues.length}`);
     }
+    if (input.platform) {
+      baseValues.push(input.platform);
+      where.push(`d.platform = $${baseValues.length}`);
+    }
     if (input.published_after) {
       const parsed = parseIsoDateStrict(input.published_after);
       if (!parsed) {
@@ -1504,6 +1508,7 @@ export class McpService {
       this.db.query<{
         document_id: string;
         source_id: string;
+        platform: string;
         title: string;
         url: string;
         published_at: Date | string | null;
@@ -1512,6 +1517,7 @@ export class McpService {
       }>(
         `SELECT d.id AS document_id,
                 d.source_id,
+                d.platform,
                 d.title,
                 d.canonical_url AS url,
                 d.published_at,
@@ -1544,6 +1550,7 @@ export class McpService {
       documents: rows.map((row) => ({
         document_id: row.document_id,
         source_id: row.source_id,
+        platform: row.platform,
         title: row.title,
         url: row.url,
         published_at: toIso(row.published_at),
@@ -1563,6 +1570,7 @@ export class McpService {
     const result = await this.db.query<{
       id: string;
       source_id: string;
+      platform: string;
       title: string;
       author: string | null;
       canonical_url: string;
@@ -1572,7 +1580,7 @@ export class McpService {
       content_markdown: string | null;
       metadata: Record<string, unknown> | null;
     }>(
-      `SELECT d.id, d.source_id, d.title, d.author, d.canonical_url,
+      `SELECT d.id, d.source_id, d.platform, d.title, d.author, d.canonical_url,
               d.published_at, d.content_version, d.summary, d.content_markdown, d.metadata
        FROM documents d
        LEFT JOIN tenant_sources ts ON ts.tenant_id = $1 AND ts.source_id = d.source_id
@@ -1601,6 +1609,7 @@ export class McpService {
       document: {
         document_id: row.id,
         source_id: row.source_id,
+        platform: row.platform,
         title: row.title,
         author: row.author,
         url: row.canonical_url,

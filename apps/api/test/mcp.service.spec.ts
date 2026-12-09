@@ -1032,11 +1032,12 @@ describe("McpService P2 & P3 workflows", () => {
     expect(limiter.checkTool("stk_del", "delete_document", t0).allowed).toBe(false);
   });
 
-  it("paginates search_documents with numeric offset, next_offset, total, and rejects out-of-range offset", async () => {
+  it("paginates search_documents with numeric offset, next_offset, total, platform filter, and rejects out-of-range offset", async () => {
     const allDocs = [
       {
         document_id: "doc_3",
         source_id: "src_1",
+        platform: "web_site",
         title: "益生菌临床进展",
         url: "https://news.foodmate.net/3.html",
         published_at: new Date("2026-12-09T10:00:00Z"),
@@ -1045,9 +1046,10 @@ describe("McpService P2 & P3 workflows", () => {
       },
       {
         document_id: "doc_2",
-        source_id: "src_1",
+        source_id: "src_mp_1",
+        platform: "wechat_mp",
         title: "白酒行业报告",
-        url: "https://news.foodmate.net/2.html",
+        url: "https://mp.weixin.qq.com/s/demo2",
         published_at: new Date("2026-12-08T10:00:00Z"),
         content_version: 1,
         summary: "白酒摘要",
@@ -1055,6 +1057,7 @@ describe("McpService P2 & P3 workflows", () => {
       {
         document_id: "doc_1",
         source_id: "src_1",
+        platform: "web_site",
         title: "包装机械展",
         url: "https://news.foodmate.net/1.html",
         published_at: new Date("2026-12-07T10:00:00Z"),
@@ -1064,33 +1067,40 @@ describe("McpService P2 & P3 workflows", () => {
     ];
     const db = {
       query: jest.fn(async (sql: string, values: unknown[]) => {
+        const platformFilter = sql.includes("d.platform = $") ? String(values[1]) : null;
+        const filtered = platformFilter
+          ? allDocs.filter((doc) => doc.platform === platformFilter)
+          : allDocs;
         if (sql.includes("COUNT(*)::int AS total")) {
-          return { rowCount: 1, rows: [{ total: allDocs.length }] };
+          return { rowCount: 1, rows: [{ total: filtered.length }] };
         }
         expect(sql).toContain("ORDER BY d.published_at DESC NULLS LAST, d.first_seen_at DESC, d.id DESC");
         const limitPlusOne = Number(values[values.length - 2]);
         const offset = Number(values[values.length - 1]);
-        const slice = allDocs.slice(offset, offset + limitPlusOne);
+        const slice = filtered.slice(offset, offset + limitPlusOne);
         return { rowCount: slice.length, rows: slice };
       }),
     } as unknown as PostgresService;
     const { service } = makeDeps(db);
 
-    // Page 1: limit=2 returns 2 docs + next_offset=2 + total=3
+    // Page 1 without platform returns both web_site and wechat_mp with platform metadata.
     const page1 = await service.callTool("search_documents", { limit: 2 }, AUTH);
     expect(page1.isError).toBe(false);
     const body1 = page1.structuredContent as {
-      documents: Array<{ document_id: string }>;
+      documents: Array<{ document_id: string; platform: string }>;
       total: number;
       offset: number;
       next_offset: number | null;
     };
     expect(body1.total).toBe(3);
     expect(body1.offset).toBe(0);
-    expect(body1.documents.map((d) => d.document_id)).toEqual(["doc_3", "doc_2"]);
+    expect(body1.documents.map((d) => [d.document_id, d.platform])).toEqual([
+      ["doc_3", "web_site"],
+      ["doc_2", "wechat_mp"],
+    ]);
     expect(body1.next_offset).toBe(2);
 
-    // Page 2 using numeric next_offset returns remaining 1 doc + next_offset=null
+    // Page 2 using numeric next_offset returns remaining 1 doc + next_offset=null.
     const page2 = await service.callTool(
       "search_documents",
       { limit: 2, offset: body1.next_offset },
@@ -1107,6 +1117,41 @@ describe("McpService P2 & P3 workflows", () => {
     expect(body2.offset).toBe(2);
     expect(body2.documents.map((d) => d.document_id)).toEqual(["doc_1"]);
     expect(body2.next_offset).toBeNull();
+
+    // Filtering by platform=web_site excludes shared wechat_mp documents.
+    const webOnly = await service.callTool(
+      "search_documents",
+      { platform: "web_site", limit: 10 },
+      AUTH,
+    );
+    expect(webOnly.isError).toBe(false);
+    const webBody = webOnly.structuredContent as {
+      documents: Array<{ document_id: string; platform: string }>;
+      total: number;
+      next_offset: number | null;
+    };
+    expect(webBody.total).toBe(2);
+    expect(webBody.next_offset).toBeNull();
+    expect(webBody.documents.map((d) => [d.document_id, d.platform])).toEqual([
+      ["doc_3", "web_site"],
+      ["doc_1", "web_site"],
+    ]);
+
+    // Filtering by platform=wechat_mp returns only wechat_mp documents.
+    const mpOnly = await service.callTool(
+      "search_documents",
+      { platform: "wechat_mp", limit: 10 },
+      AUTH,
+    );
+    expect(mpOnly.isError).toBe(false);
+    const mpBody = mpOnly.structuredContent as {
+      documents: Array<{ document_id: string; platform: string }>;
+      total: number;
+    };
+    expect(mpBody.total).toBe(1);
+    expect(mpBody.documents.map((d) => [d.document_id, d.platform])).toEqual([
+      ["doc_2", "wechat_mp"],
+    ]);
 
     // Out-of-range offset >= total fails explicitly with INVALID_ARGUMENT.
     const outOfRange = await service.callTool(

@@ -181,6 +181,10 @@ export const updateSourceProfileInputSchema = z.object({
 export const searchDocumentsInputSchema = z.object({
   query: z.string().max(256).optional(),
   source_id: z.string().min(1).max(64).optional(),
+  platform: z
+    .enum(["web_site", "wechat_mp"])
+    .optional()
+    .describe("按订阅源类型筛选（web_site=网站，wechat_mp=微信公众号；不传默认查全部）"),
   published_after: z.string().max(64).optional(),
   offset: z
     .number()
@@ -334,7 +338,7 @@ export const MCP_TOOLS: readonly McpToolSpec[] = [
   ),
   buildToolSpec(
     "search_documents",
-    "按关键词、来源与发布时间分页检索当前工作空间已入库文章元数据（不返回正文；使用数字 offset/limit 翻页遍历全库，next_offset 为 null 时停止）",
+    "按关键词、来源、订阅源类型（platform=web_site 网站 / wechat_mp 公众号，不传默认查全部）与发布时间分页检索当前工作空间已入库文章元数据（不返回正文；每条含 platform；使用数字 offset/limit 翻页，next_offset 为 null 时停止）",
     "documents:read",
     searchDocumentsInputSchema,
   ),
