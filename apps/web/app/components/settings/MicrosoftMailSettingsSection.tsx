@@ -399,8 +399,9 @@ export function MicrosoftMailSettingsSection({
             )}
 
             <div style={{ marginTop: 12, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-              <small style={{ color: "var(--ink-3)", fontSize: 12.5 }}>
-                回调地址：<code>{effectiveCallbackUri}</code>
+              <small style={{ color: "var(--ink-3)", fontSize: 12.5, wordBreak: "break-all" }}>
+                Web 回调地址（{savedValue.redirectUri ? "手动配置" : "自动推导"}）：
+                <code>{effectiveCallbackUri}</code>
               </small>
               <div style={{ display: "flex", gap: 6 }}>
                 <button
@@ -416,7 +417,7 @@ export function MicrosoftMailSettingsSection({
                   className="btn btn-ghost btn-xs"
                   onClick={() => setShowCredentials((curr) => !curr)}
                 >
-                  {showCredentials ? "收起应用凭据" : "修改应用凭据 / 高级选项"}
+                  {showCredentials ? "收起应用凭据" : "修改凭据与回调地址"}
                 </button>
               </div>
             </div>
@@ -491,34 +492,49 @@ export function MicrosoftMailSettingsSection({
                   </div>
                 </div>
 
-                {!savedConfigured && (
-                  <div className="span-2">
-                    <div
-                      className="wecom-status-banner"
-                      style={{
-                        marginTop: 0,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 10,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <span style={{ wordBreak: "break-all" }}>
-                        <strong>Web 回调地址（自动推导，直接复制登记到 Entra）：</strong>
-                        <code>{effectiveCallbackUri}</code>
-                      </span>
+                <div className="span-2">
+                  <label className="field-label" htmlFor="cfg-ms-redirect">
+                    <span>Web 回调地址（留空自动推导，支持手动填写 HTTPS 地址）</span>
+                    <span className="inline-link-actions">
+                      {value.redirectUri.trim() ? (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          onClick={() => onChange({ ...value, redirectUri: "" })}
+                        >
+                          恢复自动推导
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          onClick={() => onChange({ ...value, redirectUri: autoCallbackUri })}
+                        >
+                          填入当前站点地址
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="btn btn-secondary btn-xs"
+                        className="btn btn-ghost btn-xs"
                         onClick={() => onCopy(effectiveCallbackUri, "Web 回调地址")}
                       >
                         <CopyIcon width={12} height={12} />
                         复制
                       </button>
-                    </div>
-                  </div>
-                )}
+                    </span>
+                  </label>
+                  <input
+                    id="cfg-ms-redirect"
+                    className="input"
+                    value={value.redirectUri}
+                    onChange={(event) => onChange({ ...value, redirectUri: event.target.value })}
+                    placeholder={`留空将自动使用：${autoCallbackUri}`}
+                  />
+                  <small className="field-hint">
+                    微软 Entra 非 localhost 仅允许 HTTPS 回调；若当前通过 HTTP 访问但已配置 HTTPS 反代（如{" "}
+                    <code>https://172.22.4.180:3043/auth/microsoft-mail/callback</code>），可直接在此手动填写并保存。
+                  </small>
+                </div>
               </div>
 
               {/* 可选高级选项（默认折叠） */}
@@ -563,7 +579,7 @@ export function MicrosoftMailSettingsSection({
                       />
                     </div>
 
-                    <div>
+                    <div className="span-2">
                       <label className="field-label" htmlFor="cfg-ms-expected-sender">
                         限定发件邮箱（可选校验）
                       </label>
@@ -576,19 +592,6 @@ export function MicrosoftMailSettingsSection({
                           onChange({ ...value, expectedSenderEmail: event.target.value })
                         }
                         placeholder="留空不限制，填写后回调将校验一致"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="field-label" htmlFor="cfg-ms-redirect">
-                        自定义回调地址（留空自动推导）
-                      </label>
-                      <input
-                        id="cfg-ms-redirect"
-                        className="input"
-                        value={value.redirectUri}
-                        onChange={(event) => onChange({ ...value, redirectUri: event.target.value })}
-                        placeholder={autoCallbackUri}
                       />
                     </div>
 
