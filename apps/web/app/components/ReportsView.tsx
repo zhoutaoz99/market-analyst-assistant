@@ -23,6 +23,7 @@ import type {
   ReportPromptConfig,
   ReportPromptProfile,
   ReportPromptTemplate,
+  ReportRunResult,
   ReportSchedule,
   ReportType,
 } from "../lib/types";
@@ -487,45 +488,35 @@ export function ReportsView() {
   }
 
   /**
-   * 方案卡片的一键执行：按方案已保存的配置（周期/范围/分组/提示词/投递）立即生成一次；
-   * 有可用投递配置且有投递权限时，报告生成完成后自动投递一次。不会改动任何定时计划。
+   * 方案卡片的一键执行：前端只提交“现在执行该方案一次”的意图；
+   * 统计范围、分组、提示词、投递渠道、接收人和是否允许投递全部由后台解析与决定。
+   * 前端仅依据后台返回的 delivery 元信息做提示，不再传 send/channels/recipients。
    */
   async function handleRunProfileNow(profile: ReportPromptProfile) {
     if (runningProfileId) return;
-    const primarySchedule = schedulesByProfile.get(profile.id)?.[0] ?? null;
-    const execution = resolveProfileExecutionConfig(profile, primarySchedule);
-    const shouldDeliver = canSendReports && execution.channels.length > 0;
-    const targetSummary = shouldDeliver
-      ? describeDeliveryTargets(execution.channels, execution.recipients)
-      : "";
     setRunningProfileId(profile.id);
     try {
-      const report = await api<Report>("/v1/reports/generate", {
-        method: "POST",
-        body: JSON.stringify({
-          reportType: profile.reportType,
-          periodScope: execution.periodScope,
-          groupIds: profile.groupIds ?? [],
-          promptId: profile.id,
-          ...(shouldDeliver
-            ? {
-                send: true,
-                channels: execution.channels,
-                recipients: execution.recipients,
-              }
-            : {}),
-        }),
-      });
+      const result = await api<ReportRunResult>(
+        `/v1/reports/prompt-profiles/${profile.id}/run`,
+        { method: "POST", body: JSON.stringify({}) },
+      );
+      const report = result.report;
+      const delivery = result.delivery;
+      const targetSummary = delivery.requested
+        ? describeDeliveryTargets(delivery.channels, delivery.recipients)
+        : "";
       if (report.status === "failed") {
         toast(report.error || "报告生成失败，请检查 LLM 配置", "error");
       } else if (report.status === "pending") {
-        if (shouldDeliver) {
+        if (delivery.requested) {
           toast(`已提交后台生成，完成后将自动投递至 ${targetSummary}`);
         } else {
           toast(
-            canSendReports
-              ? "已提交后台生成；未配置投递渠道，本次仅归档"
-              : "已提交后台生成；当前账号无投递权限，本次仅归档",
+            `已提交后台生成；${
+              delivery.reason === "missing_send_permission"
+                ? "当前账号无投递权限，本次仅归档"
+                : "未配置投递渠道，本次仅归档"
+            }`,
           );
         }
       } else if (report.status === "delivery_failed") {

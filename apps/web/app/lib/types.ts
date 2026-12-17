@@ -554,6 +554,18 @@ export interface ReportPromptProfile {
   updatedAt?: string;
 }
 
+export type ReportRunDeliveryReason = "no_channels" | "missing_send_permission";
+
+export interface ReportRunResult {
+  report: Report;
+  delivery: {
+    requested: boolean;
+    channels: string[];
+    recipients: string[];
+    reason?: ReportRunDeliveryReason;
+  };
+}
+
 export type ReportPromptConfigsMap = Record<ReportType, ReportPromptEntryConfig>;
 
 export type ReportPromptMap = Record<ReportType, string>;

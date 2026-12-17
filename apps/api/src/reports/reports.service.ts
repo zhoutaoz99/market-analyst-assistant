@@ -25,6 +25,7 @@ import {
   formatPeriodScopeLabel,
   formatReportTitleDate,
   inferDefaultPeriodScope,
+  normalizePeriodScope,
   resolveReportPeriodWindow,
 } from "./report-period";
 import {
@@ -42,9 +43,31 @@ import {
   buildDefaultReportSystemPrompt,
   normalizeCustomSystemPrompt,
   REPORT_TYPE_LABELS,
+  REPORT_TYPES,
   ReportPeriodScope,
   ReportType,
 } from "./reports.types";
+
+interface ProfilePrimaryScheduleRow {
+  channels: string[] | null;
+  recipients: string[] | null;
+  period_scope?: string | null;
+  report_type?: string | null;
+  send_time?: string | null;
+  week_day?: number | null;
+  month_day?: number | null;
+  quarter_month?: number | null;
+  year_month?: number | null;
+}
+
+export type ReportRunDeliveryReason = "no_channels" | "missing_send_permission";
+
+export interface ReportRunDeliveryInfo {
+  requested: boolean;
+  channels: string[];
+  recipients: string[];
+  reason?: ReportRunDeliveryReason;
+}
 
 interface GenerateOptions {
   tenantId: string;
@@ -544,11 +567,102 @@ export class ReportsService implements OnModuleInit {
       promptId: dto.promptId ?? null,
       promptMode: dto.promptConfig?.mode,
       systemPrompt: resolvedOverridePrompt,
-      send: dto.send,
-      channels: dto.channels ?? [],
-      recipients: dto.recipients ?? [],
+      // 通用手动生成入口只负责预览归档，不接收任何投递参数；自动投递仅由方案立即执行/定时计划/手动补发触发
+      send: false,
+      channels: [],
+      recipients: [],
       async: Boolean(this.reportAgent),
     });
+  }
+
+  /**
+   * 后台权威执行报告方案一次：
+   * - 方案配置、统计范围、投递渠道与接收人全部由后台读取，不信任前端传入；
+   * - 方案自身字段优先，存量方案缺省时回退到主定时计划（包括已暂停计划）；
+   * - 配置了渠道且执行人有 reports:send 权限时，生成完成后自动投递一次；
+   * - 无渠道或无投递权限时仅生成归档，并通过 delivery.reason 告知调用方。
+   */
+  async runReportProfileNow(
+    tenantId: string,
+    profileId: string,
+    createdByUserId?: string,
+    canSendReports = false,
+  ): Promise<{ report: Awaited<ReturnType<ReportsService["generate"]>>; delivery: ReportRunDeliveryInfo }> {
+    const configured = await this.settings.getTenantReportPrompts(tenantId);
+    const profile = (configured.profiles ?? []).find((item) => item.id === profileId);
+    if (!profile) throw new NotFoundException("报告方案不存在或不属于当前工作空间");
+
+    const primaryScheduleRes = await this.db.query<ProfilePrimaryScheduleRow>(
+      `SELECT channels, recipients, period_scope, report_type, send_time, week_day, month_day, quarter_month, year_month
+       FROM report_schedules
+       WHERE tenant_id=$1 AND prompt_id=$2
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [tenantId, profileId],
+    );
+    const primarySchedule = primaryScheduleRes.rows[0] ?? null;
+
+    const cleanList = (raw: string[] | null | undefined): string[] => {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const item of raw ?? []) {
+        const cleaned = typeof item === "string" ? item.trim() : "";
+        if (!cleaned || seen.has(cleaned)) continue;
+        seen.add(cleaned);
+        out.push(cleaned);
+      }
+      return out;
+    };
+    const channels = cleanList(
+      profile.deliveryChannels !== undefined ? profile.deliveryChannels : primarySchedule?.channels,
+    );
+    const recipients = cleanList(
+      profile.deliveryRecipients !== undefined ? profile.deliveryRecipients : primarySchedule?.recipients,
+    );
+    const scheduleReportType = (REPORT_TYPES as readonly string[]).includes(primarySchedule?.report_type ?? "")
+      ? (primarySchedule!.report_type as ReportType)
+      : profile.reportType;
+    const periodScope: ReportPeriodScope =
+      profile.periodScope ??
+      normalizePeriodScope(primarySchedule?.period_scope) ??
+      inferDefaultPeriodScope({
+        reportType: scheduleReportType,
+        sendTime: primarySchedule?.send_time ?? "09:00",
+        weekDay: primarySchedule?.week_day ?? 5,
+        monthDay: primarySchedule?.month_day ?? 31,
+        quarterMonth: primarySchedule?.quarter_month ?? 3,
+        yearMonth: primarySchedule?.year_month ?? 12,
+      });
+
+    const hasChannels = channels.length > 0;
+    const deliveryRequested = hasChannels && canSendReports;
+    const reason: ReportRunDeliveryReason | undefined = deliveryRequested
+      ? undefined
+      : !hasChannels
+        ? "no_channels"
+        : "missing_send_permission";
+
+    const report = await this.generate({
+      tenantId,
+      createdByUserId,
+      reportType: profile.reportType,
+      periodScope,
+      groupIds: profile.groupIds ?? [],
+      promptId: profile.id,
+      send: deliveryRequested,
+      channels: deliveryRequested ? channels : [],
+      recipients: deliveryRequested ? recipients : [],
+      async: Boolean(this.reportAgent),
+    });
+    return {
+      report,
+      delivery: {
+        requested: deliveryRequested,
+        channels: deliveryRequested ? channels : [],
+        recipients: deliveryRequested ? recipients : [],
+        ...(reason ? { reason } : {}),
+      },
+    };
   }
 
   async generate(options: GenerateOptions) {

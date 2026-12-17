@@ -104,9 +104,6 @@ export class GenerateReportDto {
   @IsOptional() @IsString() @MaxLength(REPORT_SYSTEM_PROMPT_MAX_LENGTH) systemPrompt?: string;
   @IsOptional() @IsBoolean() saveAsDefaultPrompt?: boolean;
   @IsOptional() @ValidateNested() @Type(() => ReportPromptEntryDto) promptConfig?: ReportPromptEntryDto;
-  @IsOptional() @IsBoolean() send?: boolean;
-  @IsOptional() @IsArray() @IsIn(["email", "webhook", "wecom"], { each: true }) channels?: string[];
-  @IsOptional() @IsArray() @IsString({ each: true }) recipients?: string[];
 }
 
 export class UpdateReportPromptsDto {

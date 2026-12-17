@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from "@nestjs/common";
 import {
+  CurrentTenant,
   CurrentTenantId,
   CurrentUser,
   RequirePermissions,
@@ -7,6 +8,7 @@ import {
   SkipTenantScope,
 } from "../auth/auth.decorators";
 import { PublicUser } from "../auth/auth.types";
+import type { TenantRequestContext } from "../tenants/tenant.types";
 import { LlmService } from "./llm.service";
 import {
   CreateReportPromptProfileDto,
@@ -108,6 +110,18 @@ export class ReportsController {
     @Param("id") id: string,
   ) {
     return this.reports.deleteReportPromptProfile(tenantId, id, actor?.id);
+  }
+
+  @RequirePermissions("reports:write")
+  @Post("reports/prompt-profiles/:id/run")
+  runProfileNow(
+    @CurrentTenantId() tenantId: string,
+    @CurrentTenant() tenantContext: TenantRequestContext | undefined,
+    @CurrentUser() actor: PublicUser | undefined,
+    @Param("id") id: string,
+  ) {
+    const canSendReports = Boolean(tenantContext?.permissions.includes("reports:send"));
+    return this.reports.runReportProfileNow(tenantId, id, actor?.id, canSendReports);
   }
 
   @RequirePermissions("reports:write")
