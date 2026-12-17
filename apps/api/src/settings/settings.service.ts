@@ -23,6 +23,7 @@ import {
   REPORT_SYSTEM_PROMPT_MAX_LENGTH,
   REPORT_TYPE_LABELS,
   REPORT_TYPES,
+  ReportPeriodScope,
   ReportType,
 } from "../reports/reports.types";
 import {
@@ -70,6 +71,9 @@ export interface UpsertReportPromptProfileInput {
   fulltext?: string;
   templateId?: string | null;
   templateValues?: Record<string, string>;
+  deliveryChannels?: string[];
+  deliveryRecipients?: string[];
+  periodScope?: ReportPeriodScope;
 }
 
 export interface UpsertReportPromptTemplateInput {
@@ -551,6 +555,7 @@ export class SettingsService {
       templateById,
       existing.createdAt ?? nowIso,
       nowIso,
+      existing,
     );
     const nextProfiles = currentView.profiles.map((item, idx) => (idx === index ? profile : item));
     const persisted = this.buildStoredReportPrompts(currentView.configs, nextProfiles, customTemplates);
@@ -753,6 +758,7 @@ export class SettingsService {
     templateById: Map<string, ReportPromptTemplate>,
     createdAt: string,
     updatedAt: string,
+    existing?: ReportPromptProfile,
   ): ReportPromptProfile {
     const name = input.name?.trim().slice(0, 80) ?? "";
     if (!name) throw new BadRequestException("请填写报告提示词名称");
@@ -764,6 +770,25 @@ export class SettingsService {
     const mode: ReportPromptMode = input.mode === "template" ? "template" : "fulltext";
     const templateValues = sanitizeTemplateValues(input.templateValues);
     const cleanedFulltext = normalizeCustomSystemPrompt(input.fulltext)?.slice(0, REPORT_SYSTEM_PROMPT_MAX_LENGTH) ?? "";
+    // 方案级投递配置：显式传入（包括空数组）即覆盖；未传则保留已有配置，兼容旧客户端。
+    const deliveryChannels =
+      input.deliveryChannels !== undefined
+        ? this.sanitizeDeliveryChannels(input.deliveryChannels)
+        : existing?.deliveryChannels;
+    const deliveryRecipients =
+      input.deliveryRecipients !== undefined
+        ? this.sanitizeDeliveryRecipients(input.deliveryRecipients)
+        : existing?.deliveryRecipients;
+    const periodScope =
+      this.sanitizePeriodScope(input.periodScope) ?? existing?.periodScope;
+    const deliveryFields: Pick<
+      ReportPromptProfile,
+      "deliveryChannels" | "deliveryRecipients" | "periodScope"
+    > = {
+      ...(deliveryChannels !== undefined ? { deliveryChannels } : {}),
+      ...(deliveryRecipients !== undefined ? { deliveryRecipients } : {}),
+      ...(periodScope !== undefined ? { periodScope } : {}),
+    };
 
     if (mode === "template") {
       const templateId = input.templateId?.trim() || DEFAULT_BUILTIN_TEMPLATE_ID;
@@ -783,6 +808,7 @@ export class SettingsService {
         templateId,
         templateValues,
         renderedPrompt,
+        ...deliveryFields,
         createdAt,
         updatedAt,
       };
@@ -802,9 +828,44 @@ export class SettingsService {
       templateId: optionalTemplateId,
       templateValues,
       renderedPrompt: fulltext,
+      ...deliveryFields,
       createdAt,
       updatedAt,
     };
+  }
+
+  private sanitizeDeliveryChannels(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return [];
+    const allowed = new Set(["wecom", "email", "webhook"]);
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== "string") continue;
+      const cleaned = item.trim();
+      if (!allowed.has(cleaned) || seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+    return out;
+  }
+
+  private sanitizeDeliveryRecipients(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== "string") continue;
+      const cleaned = item.trim().slice(0, 320);
+      if (!cleaned || seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      out.push(cleaned);
+      if (out.length >= 100) break;
+    }
+    return out;
+  }
+
+  private sanitizePeriodScope(raw: unknown): ReportPeriodScope | undefined {
+    return raw === "current" || raw === "previous" ? raw : undefined;
   }
 
   private sanitizeGroupIds(raw: unknown): string[] {
@@ -892,6 +953,13 @@ export class SettingsService {
           ? renderReportPromptTemplate(templateById.get(candidateTemplateId)!, reportType, templateValues) ||
             buildDefaultReportSystemPrompt(reportType)
           : fulltext || buildDefaultReportSystemPrompt(reportType);
+      const deliveryChannels = Array.isArray(candidate.deliveryChannels)
+        ? this.sanitizeDeliveryChannels(candidate.deliveryChannels)
+        : undefined;
+      const deliveryRecipients = Array.isArray(candidate.deliveryRecipients)
+        ? this.sanitizeDeliveryRecipients(candidate.deliveryRecipients)
+        : undefined;
+      const periodScope = this.sanitizePeriodScope(candidate.periodScope);
       list.push({
         id,
         name,
@@ -903,6 +971,9 @@ export class SettingsService {
         templateId: candidateTemplateId,
         templateValues,
         renderedPrompt,
+        ...(deliveryChannels !== undefined ? { deliveryChannels } : {}),
+        ...(deliveryRecipients !== undefined ? { deliveryRecipients } : {}),
+        ...(periodScope !== undefined ? { periodScope } : {}),
         ...(typeof candidate.createdAt === "string" ? { createdAt: candidate.createdAt } : {}),
         ...(typeof candidate.updatedAt === "string" ? { updatedAt: candidate.updatedAt } : {}),
       });

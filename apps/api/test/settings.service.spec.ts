@@ -345,4 +345,96 @@ describe("SettingsService (Mp2RSS global poll interval)", () => {
       quarterlyProfile.profile.id,
     ]);
   });
+
+  it("persists scheme-level delivery config, preserves it when omitted, and keeps legacy profiles compatible", async () => {
+    let stored: Record<string, unknown> | null = null;
+    const query = jest.fn(async (sql: string, params?: unknown[]) => {
+      if (sql.includes("SELECT value FROM tenant_settings")) {
+        return stored ? { rowCount: 1, rows: [{ value: stored }] } : { rowCount: 0, rows: [] };
+      }
+      if (sql.includes("INSERT INTO tenant_settings")) {
+        stored = JSON.parse(String(params?.[1] ?? "{}")) as Record<string, unknown>;
+        return { rowCount: 1, rows: [] };
+      }
+      return { rowCount: 1, rows: [] };
+    });
+    const service = new SettingsService({ query } as unknown as PostgresService);
+
+    const created = await service.createTenantReportPromptProfile(
+      "tnt_alpha",
+      {
+        name: "每日投递日报",
+        reportType: "daily",
+        mode: "fulltext",
+        fulltext: "生成每日行业情报。",
+        deliveryChannels: ["wecom", "email", "wecom", "invalid-channel"],
+        deliveryRecipients: [" a@example.com ", "a@example.com", "UserA", ""],
+        periodScope: "previous",
+      },
+      "usr_1",
+    );
+    expect(created.profile.deliveryChannels).toEqual(["wecom", "email"]);
+    expect(created.profile.deliveryRecipients).toEqual(["a@example.com", "UserA"]);
+    expect(created.profile.periodScope).toBe("previous");
+
+    // Re-reading from stored settings keeps the sanitized delivery config
+    const reloaded = await service.getTenantReportPrompts("tnt_alpha");
+    expect(reloaded.profiles[0]?.deliveryChannels).toEqual(["wecom", "email"]);
+    expect(reloaded.profiles[0]?.deliveryRecipients).toEqual(["a@example.com", "UserA"]);
+    expect(reloaded.profiles[0]?.periodScope).toBe("previous");
+
+    // Old clients that do not send delivery fields must not wipe existing delivery config
+    const preserved = await service.updateTenantReportPromptProfile(
+      "tnt_alpha",
+      created.profile.id,
+      {
+        name: "每日投递日报（改名）",
+        reportType: "daily",
+        mode: "fulltext",
+        fulltext: "生成每日行业情报。",
+      },
+      "usr_1",
+    );
+    expect(preserved.profile.name).toBe("每日投递日报（改名）");
+    expect(preserved.profile.deliveryChannels).toEqual(["wecom", "email"]);
+    expect(preserved.profile.deliveryRecipients).toEqual(["a@example.com", "UserA"]);
+    expect(preserved.profile.periodScope).toBe("previous");
+
+    // Explicit empty channels mean archive-only manual generation
+    const cleared = await service.updateTenantReportPromptProfile(
+      "tnt_alpha",
+      created.profile.id,
+      {
+        name: "每日投递日报",
+        reportType: "daily",
+        mode: "fulltext",
+        fulltext: "生成每日行业情报。",
+        deliveryChannels: [],
+        deliveryRecipients: [],
+        periodScope: "current",
+      },
+      "usr_1",
+    );
+    expect(cleared.profile.deliveryChannels).toEqual([]);
+    expect(cleared.profile.deliveryRecipients).toEqual([]);
+    expect(cleared.profile.periodScope).toBe("current");
+
+    // Legacy stored profiles without delivery fields stay undefined so the caller can fall back to the primary schedule
+    stored = {
+      profiles: [
+        {
+          id: "rpp_legacy_daily",
+          name: "旧版日报方案",
+          reportType: "daily",
+          mode: "fulltext",
+          fulltext: "旧版提示词",
+        },
+      ],
+    };
+    const legacy = await service.getTenantReportPrompts("tnt_alpha");
+    expect(legacy.profiles).toHaveLength(1);
+    expect(legacy.profiles[0]?.deliveryChannels).toBeUndefined();
+    expect(legacy.profiles[0]?.deliveryRecipients).toBeUndefined();
+    expect(legacy.profiles[0]?.periodScope).toBeUndefined();
+  });
 });

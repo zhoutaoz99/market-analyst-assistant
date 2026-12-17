@@ -10,11 +10,13 @@ import {
 } from "../../lib/report-prompt-templates";
 import {
   DEFAULT_REPORT_SEND_TIME,
+  describePeriodScopeWindowHint,
   describeScheduleWindowHint,
   getScheduleScopeOptions,
   inferDefaultPeriodScope,
   resolveSchedulePeriodScope,
 } from "../../lib/report-period";
+import { resolveProfileExecutionConfig } from "../../lib/report-delivery";
 import type {
   Group,
   ReportPeriodScope,
@@ -71,6 +73,7 @@ export function ReportSchemeDrawer({
   primarySchedule,
   extraScheduleCount = 0,
   canWriteSchedules,
+  canSendReports,
   autoFocusSchedule = false,
   onClose,
   onSaved,
@@ -84,6 +87,7 @@ export function ReportSchemeDrawer({
   primarySchedule?: ReportSchedule | null;
   extraScheduleCount?: number;
   canWriteSchedules: boolean;
+  canSendReports: boolean;
   autoFocusSchedule?: boolean;
   onClose: () => void;
   onSaved: (result: { profile: ReportPromptProfile; settings: ReportPromptConfig }) => void;
@@ -152,6 +156,10 @@ export function ReportSchemeDrawer({
 
   // Embedded primary schedule state
   const existingSchedule = editingProfile ? primarySchedule ?? null : null;
+  // 方案级执行配置：优先方案自身保存值；存量方案缺省时回退到主定时计划（含已暂停计划）
+  const initialExecution = source
+    ? resolveProfileExecutionConfig(source, primarySchedule ?? null)
+    : { channels: [], recipients: [], periodScope: undefined };
   const initialSendTime = existingSchedule?.send_time ?? DEFAULT_REPORT_SEND_TIME;
   const initialWeekDay = existingSchedule?.week_day ?? 5;
   const initialMonthDay = existingSchedule?.month_day ?? 31;
@@ -168,27 +176,25 @@ export function ReportSchemeDrawer({
   const [monthDay, setMonthDay] = useState(initialMonthDay);
   const [quarterMonth, setQuarterMonth] = useState(initialQuarterMonth);
   const [yearMonth, setYearMonth] = useState(initialYearMonth);
-  const [periodScope, setPeriodScope] = useState<ReportPeriodScope>(() =>
-    existingSchedule
-      ? resolveSchedulePeriodScope(existingSchedule)
-      : inferDefaultPeriodScope({
-          reportType: initialType,
-          sendTime: initialSendTime,
-          weekDay: initialWeekDay,
-          monthDay: initialMonthDay,
-          quarterMonth: initialQuarterMonth,
-          yearMonth: initialYearMonth,
-        }),
+  const [periodScope, setPeriodScope] = useState<ReportPeriodScope>(
+    () =>
+      initialExecution.periodScope ??
+      inferDefaultPeriodScope({
+        reportType: initialType,
+        sendTime: initialSendTime,
+        weekDay: initialWeekDay,
+        monthDay: initialMonthDay,
+        quarterMonth: initialQuarterMonth,
+        yearMonth: initialYearMonth,
+      }),
   );
   const [periodScopeTouched, setPeriodScopeTouched] = useState(false);
-  const [channels, setChannels] = useState<string[]>(
-    existingSchedule?.channels?.length ? existingSchedule.channels : ["wecom"],
-  );
+  const [channels, setChannels] = useState<string[]>(initialExecution.channels);
   const [recipients, setRecipients] = useState(
-    (existingSchedule?.recipients ?? []).filter((item) => item.includes("@")).join(", "),
+    initialExecution.recipients.filter((item) => item.includes("@")).join(", "),
   );
   const [wecomRecipients, setWecomRecipients] = useState(
-    (existingSchedule?.recipients ?? []).filter((item) => !item.includes("@")).join(", "),
+    initialExecution.recipients.filter((item) => !item.includes("@")).join(", "),
   );
 
   const [saving, setSaving] = useState(false);
@@ -302,8 +308,26 @@ export function ReportSchemeDrawer({
       toast("请填写报告方案名称", "warn");
       return;
     }
+    const parsedRecipients = [
+      ...recipients
+        .split(/[,，;；\n]/)
+        .map((item) => item.trim())
+        .filter(Boolean),
+      ...wecomRecipients
+        .split(/[,，;；|\s]+/)
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ];
     if (canWriteSchedules && scheduleEnabled && channels.length === 0) {
-      toast("开启定时推送时，请至少选择一个投递渠道", "warn");
+      toast("开启定时自动推送时，请至少选择一个投递渠道", "warn");
+      return;
+    }
+    if (
+      canSendReports &&
+      channels.includes("email") &&
+      !parsedRecipients.some((item) => item.includes("@"))
+    ) {
+      toast("选择邮件渠道时请填写至少一个收件人邮箱", "warn");
       return;
     }
 
@@ -318,6 +342,10 @@ export function ReportSchemeDrawer({
         fulltext: entry.fulltext,
         templateId: entry.mode === "template" ? entry.templateId : null,
         templateValues: entry.templateValues,
+        // 投递配置归属方案本身：与定时开关无关，始终随方案保存
+        deliveryChannels: channels,
+        deliveryRecipients: parsedRecipients,
+        periodScope,
       };
       const profileRes = editingProfile
         ? await api<ProfileUpsertResponse>(`/v1/reports/prompt-profiles/${editingProfile.id}`, {
@@ -330,16 +358,6 @@ export function ReportSchemeDrawer({
           });
 
       if (canWriteSchedules && (scheduleEnabled || existingSchedule)) {
-        const parsedRecipients = [
-          ...recipients
-            .split(/[,，;；\n]/)
-            .map((item) => item.trim())
-            .filter(Boolean),
-          ...wecomRecipients
-            .split(/[,，;；|\s]+/)
-            .map((item) => item.trim())
-            .filter(Boolean),
-        ];
         const schedulePayload = {
           name: profileRes.profile.name,
           reportType,
@@ -351,7 +369,8 @@ export function ReportSchemeDrawer({
           quarterMonth,
           yearMonth,
           periodScope,
-          channels: channels.length ? channels : ["wecom"],
+          // 主定时计划与方案共用同一套投递配置；渠道为空仅允许在暂停状态保存
+          channels,
           recipients: parsedRecipients,
           promptId: profileRes.profile.id,
           enabled: scheduleEnabled,
@@ -389,6 +408,18 @@ export function ReportSchemeDrawer({
     : copySource
       ? "复制并新建报告方案"
       : "新建报告方案";
+  const willDeliverOnImmediateRun = canSendReports && channels.length > 0;
+  const deliverySectionHint = !canWriteSchedules
+    ? willDeliverOnImmediateRun
+      ? "立即生成会按下方统计范围与投递配置发送一次；定时自动推送需具备定时计划管理权限。"
+      : "立即生成会按下方统计范围生成并归档，不自动投递；定时自动推送需具备定时计划管理权限。"
+    : scheduleEnabled
+      ? willDeliverOnImmediateRun
+        ? "定时自动推送已开启，将按设定周期自动生成并投递；点击「立即生成并投递」也会按同一套配置额外发送一次。"
+        : "定时自动推送已开启，将按设定周期自动生成并投递；当前配置下手动「立即生成」仅生成归档，不投递。"
+      : willDeliverOnImmediateRun
+        ? "定时自动推送已关闭，不会自动生成或发送；点击「立即生成并投递」仍会按下方投递配置发送一次。"
+        : "定时自动推送已关闭，不会自动生成或发送；点击「立即生成」只会生成并归档，不投递。";
 
   return (
     <>
@@ -541,21 +572,17 @@ export function ReportSchemeDrawer({
               />
             </section>
 
-            {/* Step 3: Optional Schedule */}
-            {canWriteSchedules && (
-              <section className="scheme-step-card" ref={scheduleSectionRef}>
-                <div className="scheme-step-head" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                  <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
-                    <span className="scheme-step-badge">3</span>
-                    <div>
-                      <h4>定时自动生成与推送（可选）</h4>
-                      <p>
-                        {existingSchedule
-                          ? "已绑定主定时计划；关闭开关将暂停推送并保留收件人配置。"
-                          : "开启后将按设定周期自动生成报告并投递至企业微信、邮箱或 Webhook。"}
-                      </p>
-                    </div>
+            {/* Step 3: Delivery config (always saved with scheme) + optional schedule */}
+            <section className="scheme-step-card" ref={scheduleSectionRef}>
+              <div className="scheme-step-head" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+                  <span className="scheme-step-badge">3</span>
+                  <div>
+                    <h4>投递配置与定时推送</h4>
+                    <p>{deliverySectionHint}</p>
                   </div>
+                </div>
+                {canWriteSchedules && (
                   <button
                     type="button"
                     className={`switch-btn ${scheduleEnabled ? "on" : ""}`}
@@ -564,18 +591,20 @@ export function ReportSchemeDrawer({
                   >
                     <i />
                   </button>
-                </div>
-
-                {extraScheduleCount > 0 && (
-                  <div className="inline-alert" style={{ marginTop: 2 }}>
-                    <span>
-                      本方案还额外关联了 {extraScheduleCount} 个定时推送计划，可在方案卡片上分别调整或启停。
-                    </span>
-                  </div>
                 )}
+              </div>
 
-                {scheduleEnabled && (
-                  <div className="form-grid-2">
+              {canWriteSchedules && extraScheduleCount > 0 && (
+                <div className="inline-alert" style={{ marginTop: 2 }}>
+                  <span>
+                    本方案还额外关联了 {extraScheduleCount} 个定时推送计划，可在方案卡片上分别调整或启停。
+                  </span>
+                </div>
+              )}
+
+              <div className="form-grid-2">
+                {canWriteSchedules && scheduleEnabled && (
+                  <>
                     <div>
                       <label className="field-label" htmlFor="scheme-send-time">
                         发送时间（Asia/Shanghai）
@@ -714,6 +743,8 @@ export function ReportSchemeDrawer({
                         </div>
                       </>
                     )}
+                  </>
+                )}
 
                     <div className="span-2">
                       <label className="field-label" htmlFor="scheme-period-scope">
@@ -735,7 +766,9 @@ export function ReportSchemeDrawer({
                         ))}
                       </select>
                       <span className="field-hint">
-                        {describeScheduleWindowHint(reportType, periodScope, sendTime)}
+                        {canWriteSchedules && scheduleEnabled
+                          ? describeScheduleWindowHint(reportType, periodScope, sendTime)
+                          : describePeriodScopeWindowHint(reportType, periodScope)}
                       </span>
                     </div>
 
@@ -767,6 +800,15 @@ export function ReportSchemeDrawer({
                           <span>Webhook 推送</span>
                         </label>
                       </div>
+                      <span className="field-hint">
+                        {channels.length === 0
+                          ? "未选择投递渠道：立即生成与定时任务都只生成并归档，不对外发送。"
+                          : !canSendReports
+                            ? "当前账号没有报告投递权限：立即生成后仅归档；其他有权限的成员立即执行时会按此配置投递。"
+                            : scheduleEnabled
+                              ? "立即生成与定时推送共用以上渠道和接收人；立即生成会在本次报告完成后发送一次。"
+                              : "立即生成会在本次报告完成后按以上渠道和接收人发送一次。"}
+                      </span>
                     </div>
 
                     {channels.includes("wecom") && (
@@ -798,10 +840,8 @@ export function ReportSchemeDrawer({
                         />
                       </div>
                     )}
-                  </div>
-                )}
-              </section>
-            )}
+              </div>
+            </section>
           </div>
 
           <footer className="drawer-form-foot">

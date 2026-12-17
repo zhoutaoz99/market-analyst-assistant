@@ -46,6 +46,9 @@ export class CreateReportPromptProfileDto {
   @IsOptional() @IsString() @MaxLength(REPORT_SYSTEM_PROMPT_MAX_LENGTH) fulltext?: string;
   @IsOptional() @IsString() @MaxLength(80) templateId?: string | null;
   @IsOptional() @IsObject() templateValues?: Record<string, string>;
+  @IsOptional() @IsArray() @IsIn(["email", "webhook", "wecom"], { each: true }) deliveryChannels?: string[];
+  @IsOptional() @IsArray() @IsString({ each: true }) deliveryRecipients?: string[];
+  @IsOptional() @IsIn(["current", "previous"]) periodScope?: ReportPeriodScope;
 }
 
 export class UpdateReportPromptProfileDto extends CreateReportPromptProfileDto {}

@@ -545,6 +545,11 @@ export interface ReportPromptProfile {
   templateId: string | null;
   templateValues: Record<string, string>;
   renderedPrompt: string;
+  /** 方案级投递配置：立即生成与主定时计划共用；旧数据缺省时回退到主定时计划 */
+  deliveryChannels?: string[];
+  deliveryRecipients?: string[];
+  /** 方案级统计范围：立即生成与主定时计划共用 */
+  periodScope?: ReportPeriodScope;
   createdAt?: string;
   updatedAt?: string;
 }

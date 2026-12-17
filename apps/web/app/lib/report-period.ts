@@ -122,6 +122,35 @@ export function getPeriodScopeShortLabel(
   return found?.shortLabel ?? (periodScope === "previous" ? "上周期" : "本周期");
 }
 
+export function describePeriodScopeWindowHint(
+  reportType: ReportType,
+  periodScope: ReportPeriodScope,
+): string {
+  if (reportType === "daily") {
+    return periodScope === "previous"
+      ? "统计「前一日 00:00 至 23:59」全天发布的文章。"
+      : "统计「当日 00:00 至生成时」发布的文章。";
+  }
+  if (reportType === "weekly") {
+    return periodScope === "previous"
+      ? "统计「上一完整自然周（周一 00:00 至周日 23:59）」发布的文章。"
+      : "统计「本周一 00:00 至生成时」发布的文章。";
+  }
+  if (reportType === "monthly") {
+    return periodScope === "previous"
+      ? "统计「上一完整自然月（1 日 00:00 至月末 23:59）」发布的文章。"
+      : "统计「本月 1 日 00:00 至生成时」发布的文章。";
+  }
+  if (reportType === "quarterly") {
+    return periodScope === "previous"
+      ? "统计「上一完整自然季度」发布的文章。"
+      : "统计「本季度首日 00:00 至生成时」发布的文章。";
+  }
+  return periodScope === "previous"
+    ? "统计「上一完整自然年（1 月 1 日至 12 月 31 日）」发布的文章。"
+    : "统计「本年 1 月 1 日 00:00 至生成时」发布的文章。";
+}
+
 export function describeScheduleWindowHint(
   reportType: ReportType,
   periodScope: ReportPeriodScope,

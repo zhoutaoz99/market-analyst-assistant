@@ -15,6 +15,7 @@ import {
   getPeriodScopeShortLabel,
   resolveSchedulePeriodScope,
 } from "../lib/report-period";
+import { describeDeliveryTargets, resolveProfileExecutionConfig } from "../lib/report-delivery";
 import { getPromptItemKind, isPeriodPlaceholderKey } from "../lib/report-prompt-templates";
 import type {
   Group,
@@ -156,10 +157,8 @@ export function ReportsView() {
   // Drawers & Modals
   const [selectedReport, setSelectedReport] = useState<Report | null>(null);
   const [sendTarget, setSendTarget] = useState<Report | null>(null);
-  const [generateModal, setGenerateModal] = useState<{
-    open: boolean;
-    initialProfileId?: string | null;
-  }>({ open: false });
+  const [generateModal, setGenerateModal] = useState<{ open: boolean }>({ open: false });
+  const [runningProfileId, setRunningProfileId] = useState<string | null>(null);
 
   const [schemeDrawer, setSchemeDrawer] = useState<{
     open: boolean;
@@ -377,6 +376,10 @@ export function ReportsView() {
 
   async function handleToggleSchedule(schedule: ReportSchedule) {
     const hasBoundProfile = Boolean(schedule.prompt_id && profileIds.has(schedule.prompt_id));
+    if (!schedule.enabled && !(schedule.channels ?? []).length) {
+      toast("该定时计划尚未配置投递渠道，请先编辑方案选择渠道后再启用", "warn");
+      return;
+    }
     try {
       await api(`/v1/report-schedules/${schedule.id}`, {
         method: "PATCH",
@@ -414,6 +417,35 @@ export function ReportsView() {
     if (!ok) return;
 
     try {
+      // 兼容旧方案：投递配置此前只存在主定时计划上，删除计划前先回写到方案，避免丢失立即生成时的投递目标
+      const linkedProfile = schedule.prompt_id
+        ? profiles.find((profile) => profile.id === schedule.prompt_id) ?? null
+        : null;
+      const isPrimarySchedule = Boolean(
+        linkedProfile && schedulesByProfile.get(linkedProfile.id)?.[0]?.id === schedule.id,
+      );
+      if (
+        linkedProfile &&
+        isPrimarySchedule &&
+        linkedProfile.deliveryChannels === undefined
+      ) {
+        await api(`/v1/reports/prompt-profiles/${linkedProfile.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            name: linkedProfile.name,
+            description: linkedProfile.description,
+            reportType: linkedProfile.reportType,
+            groupIds: linkedProfile.groupIds ?? [],
+            mode: linkedProfile.mode,
+            fulltext: linkedProfile.fulltext,
+            templateId: linkedProfile.templateId,
+            templateValues: linkedProfile.templateValues,
+            deliveryChannels: schedule.channels ?? [],
+            deliveryRecipients: schedule.recipients ?? [],
+            periodScope: resolveSchedulePeriodScope(schedule),
+          }),
+        });
+      }
       await api(`/v1/report-schedules/${schedule.id}`, { method: "DELETE" });
       toast(`已删除定时计划「${schedule.name}」`, "warn");
       await load();
@@ -442,8 +474,80 @@ export function ReportsView() {
     }
   }
 
+  function handleGeneratedReport(report: Report) {
+    setGenerateModal({ open: false });
+    if (report.status === "pending") {
+      setReports((current) => [report, ...current.filter((item) => item.id !== report.id)]);
+      selectTab("archive");
+    } else {
+      setSelectedReport(report);
+    }
+    void load();
+    refreshShell();
+  }
+
+  /**
+   * 方案卡片的一键执行：按方案已保存的配置（周期/范围/分组/提示词/投递）立即生成一次；
+   * 有可用投递配置且有投递权限时，报告生成完成后自动投递一次。不会改动任何定时计划。
+   */
+  async function handleRunProfileNow(profile: ReportPromptProfile) {
+    if (runningProfileId) return;
+    const primarySchedule = schedulesByProfile.get(profile.id)?.[0] ?? null;
+    const execution = resolveProfileExecutionConfig(profile, primarySchedule);
+    const shouldDeliver = canSendReports && execution.channels.length > 0;
+    const targetSummary = shouldDeliver
+      ? describeDeliveryTargets(execution.channels, execution.recipients)
+      : "";
+    setRunningProfileId(profile.id);
+    try {
+      const report = await api<Report>("/v1/reports/generate", {
+        method: "POST",
+        body: JSON.stringify({
+          reportType: profile.reportType,
+          periodScope: execution.periodScope,
+          groupIds: profile.groupIds ?? [],
+          promptId: profile.id,
+          ...(shouldDeliver
+            ? {
+                send: true,
+                channels: execution.channels,
+                recipients: execution.recipients,
+              }
+            : {}),
+        }),
+      });
+      if (report.status === "failed") {
+        toast(report.error || "报告生成失败，请检查 LLM 配置", "error");
+      } else if (report.status === "pending") {
+        if (shouldDeliver) {
+          toast(`已提交后台生成，完成后将自动投递至 ${targetSummary}`);
+        } else {
+          toast(
+            canSendReports
+              ? "已提交后台生成；未配置投递渠道，本次仅归档"
+              : "已提交后台生成；当前账号无投递权限，本次仅归档",
+          );
+        }
+      } else if (report.status === "delivery_failed") {
+        toast(`《${report.title}》已生成，但自动投递失败，请在归档中查看原因并补发`, "error");
+      } else if (report.status === "sent") {
+        toast(`《${report.title}》已生成并投递至 ${targetSummary}`);
+      } else {
+        toast(`《${report.title}》已生成并归档`);
+      }
+      handleGeneratedReport(report);
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setRunningProfileId(null);
+    }
+  }
+
   const editingSchemeSchedules = schemeDrawer.editing
     ? schedulesByProfile.get(schemeDrawer.editing.id) ?? []
+    : [];
+  const copySourceSchedules = schemeDrawer.copySource
+    ? schedulesByProfile.get(schemeDrawer.copySource.id) ?? []
     : [];
 
   return (
@@ -468,10 +572,11 @@ export function ReportsView() {
             <button
               type="button"
               className="btn btn-primary"
+              title="临时生成用于预览校对：可调整周期与提示词，仅生成归档，不会自动投递"
               onClick={() => setGenerateModal({ open: true })}
             >
               <SparkleIcon />
-              <span>立即生成报告</span>
+              <span>临时生成预览</span>
             </button>
           </div>
         )}
@@ -781,6 +886,19 @@ export function ReportsView() {
                 {filteredProfiles.map((profile) => {
                   const tpl = profile.templateId ? templateMap.get(profile.templateId) : null;
                   const linkedSchedules = schedulesByProfile.get(profile.id) ?? [];
+                  const primarySchedule = linkedSchedules[0] ?? null;
+                  const execution = resolveProfileExecutionConfig(profile, primarySchedule);
+                  const willDeliver = canSendReports && execution.channels.length > 0;
+                  const deliverySummary = willDeliver
+                    ? describeDeliveryTargets(execution.channels, execution.recipients)
+                    : "";
+                  const executionHint = willDeliver
+                    ? `点击立即生成：完成后自动投递至 ${deliverySummary}`
+                    : !canSendReports
+                      ? "点击立即生成：仅生成归档（当前账号无投递权限）"
+                      : execution.channels.length === 0
+                        ? "点击立即生成：仅生成归档（未配置投递渠道）"
+                        : "点击立即生成：仅生成归档";
                   const filledTags =
                     profile.mode === "template" && tpl
                       ? tpl.fields
@@ -843,7 +961,7 @@ export function ReportsView() {
                         <div className="scheme-schedule-strip">
                           {linkedSchedules.length > 0 ? (
                             <>
-                              {linkedSchedules.map((schedule) => {
+                              {linkedSchedules.map((schedule, scheduleIndex) => {
                                 const channelText =
                                   (schedule.channels ?? [])
                                     .map((c) => (c === "wecom" ? "企业微信" : c === "email" ? "邮件" : "Webhook"))
@@ -878,14 +996,20 @@ export function ReportsView() {
                                         <button
                                           type="button"
                                           className="icon-btn"
-                                          title="编辑定时推送"
+                                          title={
+                                            scheduleIndex === 0
+                                              ? "在方案中编辑主定时计划与投递配置"
+                                              : "编辑定时推送"
+                                          }
                                           aria-label={`编辑定时 ${schedule.name}`}
                                           onClick={() =>
-                                            setScheduleDrawer({
-                                              open: true,
-                                              editing: schedule,
-                                              boundProfileId: profile.id,
-                                            })
+                                            scheduleIndex === 0
+                                              ? openEditSchemeDrawer(profile, true)
+                                              : setScheduleDrawer({
+                                                  open: true,
+                                                  editing: schedule,
+                                                  boundProfileId: profile.id,
+                                                })
                                           }
                                         >
                                           <EditIcon width={14} height={14} />
@@ -959,17 +1083,34 @@ export function ReportsView() {
                         </div>
                       )}
 
+                      <p
+                        className="scheme-execution-hint"
+                        title={willDeliver ? `本次将投递至：${deliverySummary}` : executionHint}
+                      >
+                        {executionHint}
+                      </p>
+
                       <div className="scheme-card-foot">
                         {canWriteReports && (
                           <button
                             type="button"
                             className="btn btn-soft btn-sm"
-                            onClick={() =>
-                              setGenerateModal({ open: true, initialProfileId: profile.id })
+                            disabled={Boolean(runningProfileId)}
+                            title={
+                              willDeliver
+                                ? `按方案配置立即生成一次，完成后自动投递至：${deliverySummary}`
+                                : "按方案配置立即生成一次，仅归档，不自动投递"
                             }
+                            onClick={() => void handleRunProfileNow(profile)}
                           >
                             <SparkleIcon width={14} height={14} />
-                            <span>立即生成</span>
+                            <span>
+                              {runningProfileId === profile.id
+                                ? "正在提交…"
+                                : willDeliver
+                                  ? "立即生成并投递"
+                                  : "立即生成"}
+                            </span>
                           </button>
                         )}
                         {canWriteReports && (
@@ -1212,19 +1353,8 @@ export function ReportsView() {
         <GenerateReportModal
           promptConfig={promptConfig}
           groups={groups}
-          initialProfileId={generateModal.initialProfileId}
           onClose={() => setGenerateModal({ open: false })}
-          onGenerated={(report) => {
-            setGenerateModal({ open: false });
-            if (report.status === "pending") {
-              setReports((current) => [report, ...current.filter((item) => item.id !== report.id)]);
-              selectTab("archive");
-            } else {
-              setSelectedReport(report);
-            }
-            void load();
-            refreshShell();
-          }}
+          onGenerated={handleGeneratedReport}
         />
       )}
 
@@ -1236,9 +1366,16 @@ export function ReportsView() {
           editingProfile={schemeDrawer.editing}
           copySource={schemeDrawer.copySource}
           starter={schemeDrawer.starter}
-          primarySchedule={editingSchemeSchedules[0] ?? null}
+          primarySchedule={
+            schemeDrawer.editing
+              ? editingSchemeSchedules[0] ?? null
+              : schemeDrawer.copySource
+                ? copySourceSchedules[0] ?? null
+                : null
+          }
           extraScheduleCount={Math.max(0, editingSchemeSchedules.length - 1)}
           canWriteSchedules={canWriteSchedules}
+          canSendReports={canSendReports}
           autoFocusSchedule={schemeDrawer.autoFocusSchedule}
           onClose={() =>
             setSchemeDrawer({

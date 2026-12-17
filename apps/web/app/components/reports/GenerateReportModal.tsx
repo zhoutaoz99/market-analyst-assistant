@@ -73,13 +73,11 @@ function toggleGroup(list: string[], id: string): string[] {
 export function GenerateReportModal({
   promptConfig,
   groups,
-  initialProfileId,
   onClose,
   onGenerated,
 }: {
   promptConfig: ReportPromptConfig | null;
   groups: Group[];
-  initialProfileId?: string | null;
   onClose: () => void;
   onGenerated: (report: Report) => void;
 }) {
@@ -98,15 +96,9 @@ export function GenerateReportModal({
     [builtinPlainPrompts],
   );
 
-  const initialProfile =
-    (initialProfileId ? profileMap.get(initialProfileId) : null) ??
-    (initialProfileId === undefined ? profiles[0] ?? null : null);
-  const initialBuiltinPrompt =
-    !initialProfile
-      ? (initialProfileId ? builtinPlainMap.get(initialProfileId) : null) ??
-        builtinPlainPrompts[0] ??
-        null
-      : null;
+  // 仅用于临时生成预览：默认带出首个方案，可自由调整后生成本次草稿（不自动投递）
+  const initialProfile = profiles[0] ?? null;
+  const initialBuiltinPrompt = !initialProfile ? builtinPlainPrompts[0] ?? null : null;
 
   const [profileId, setProfileId] = useState<string>(
     initialProfile?.id ?? initialBuiltinPrompt?.id ?? "",
@@ -252,9 +244,9 @@ export function GenerateReportModal({
       if (report.status === "failed") {
         toast(report.error || "报告生成失败，请检查 LLM 配置", "error");
       } else if (report.status === "pending") {
-        toast(`已提交后台生成，《${report.title}》正由 Agent 检索撰写中…`);
+        toast(`已提交后台生成（仅归档，不投递），《${report.title}》正由 Agent 检索撰写中…`);
       } else {
-        toast(`《${report.title}》已生成并归档`);
+        toast(`《${report.title}》已生成并归档（仅预览，不投递）`);
       }
       onGenerated(report);
     } catch (error) {
@@ -266,7 +258,7 @@ export function GenerateReportModal({
 
   return (
     <Modal
-      title="立即生成市场报告"
+      title="临时生成市场报告（仅归档）"
       wide={promptExpanded}
       onClose={onClose}
       footer={(
@@ -281,7 +273,7 @@ export function GenerateReportModal({
             disabled={generating}
           >
             <SparkleIcon />
-            <span>{generating ? "正在提交任务…" : "开始生成"}</span>
+            <span>{generating ? "正在提交任务…" : "开始生成（仅归档）"}</span>
           </button>
         </>
       )}
@@ -291,6 +283,11 @@ export function GenerateReportModal({
         onSubmit={(event) => void handleSubmit(event)}
         style={{ display: "flex", flexDirection: "column", gap: 16 }}
       >
+        <div className="inline-alert info">
+          <span>
+            本次为临时生成预览，<strong>只生成归档，不会自动投递</strong>。如需按方案配置自动发送，请到「报告方案与定时」点击方案卡片上的「立即生成并投递」。
+          </span>
+        </div>
         {(profiles.length > 0 || builtinPlainPrompts.length > 0) && (
           <div>
             <label className="field-label" htmlFor="gen-scheme-select">

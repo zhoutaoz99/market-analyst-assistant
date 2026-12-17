@@ -2417,6 +2417,7 @@ table.modern-table td.source-check-col {
   flex-direction: column;
   gap: 11px;
   transition: border-color 0.15s, box-shadow 0.15s;
+  min-width: 0;
 }
 
 .scheme-card:hover {
@@ -2530,6 +2531,20 @@ table.modern-table td.source-check-col {
   flex-wrap: wrap;
   font-size: 12.5px;
   color: var(--ink-3);
+}
+
+.scheme-execution-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-3);
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .scheme-card-foot {
@@ -5545,6 +5560,11 @@ table.modern-table.admin-sources-table .source-identity {
   .scheme-schedule-actions {
     width: 100%;
     justify-content: flex-end;
+  }
+
+  .scheme-execution-hint {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .reports-tab-bar .segmented {
