@@ -35,10 +35,21 @@ export interface ReportAgentGenerateResult {
   turns: number;
 }
 
-const DEFAULT_REPORT_AGENT_TIMEOUT_MS = Math.max(
-  Number(process.env.REPORT_AGENT_TIMEOUT_MS ?? 600_000),
-  30_000,
-);
+export const DEFAULT_REPORT_AGENT_TIMEOUT_MS = 30 * 60_000;
+const MIN_REPORT_AGENT_TIMEOUT_MS = 30_000;
+
+/**
+ * 研报是后台多轮 Agent 任务，单轮 LLM 耗时会随推理服务排队而大幅波动。
+ * 因此默认给予 30 分钟总预算，并允许通过 REPORT_AGENT_TIMEOUT_MS 覆盖。
+ */
+export function resolveReportAgentTimeoutMs(
+  raw: string | undefined = process.env.REPORT_AGENT_TIMEOUT_MS,
+): number {
+  if (raw === undefined || raw.trim() === "") return DEFAULT_REPORT_AGENT_TIMEOUT_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return DEFAULT_REPORT_AGENT_TIMEOUT_MS;
+  return Math.max(Math.trunc(parsed), MIN_REPORT_AGENT_TIMEOUT_MS);
+}
 
 function extractAssistantText(message: AssistantMessage | null): string {
   if (!message) return "";
@@ -78,6 +89,14 @@ export class ReportAgentService {
     });
 
     let model = "";
+    const timeoutMs = resolveReportAgentTimeoutMs();
+    const startedAt = Date.now();
+    let finishedTurns = 0;
+    let lastToolName = "";
+    let lastToolDurationMs: number | undefined;
+    this.logger.log(
+      `Report agent started (${input.reportId}): timeoutMs=${timeoutMs}, maxDocuments=${input.maxDocuments}`,
+    );
     try {
       const tools = this.systemTools.create({
         runContext: {
@@ -112,13 +131,29 @@ export class ReportAgentService {
         userPrompt,
         tools,
         preferStreaming: false,
-        timeoutMs: DEFAULT_REPORT_AGENT_TIMEOUT_MS,
+        timeoutMs,
         onEvent: (event) => {
           if (event.type === "message_end" && event.message.role === "assistant") {
             const m = event.message.model;
             if (m && m !== "configured-llm") {
               model = m;
             }
+          }
+          if (event.type === "tool_execution_end") {
+            lastToolName = event.toolName;
+            lastToolDurationMs = event.durationMs;
+            this.logger.log(
+              `Report agent tool finished (${input.reportId}): tool=${event.toolName}, ` +
+                `durationMs=${event.durationMs === undefined ? "unknown" : Math.round(event.durationMs)}, ` +
+                `isError=${event.isError}, elapsedMs=${Date.now() - startedAt}`,
+            );
+          }
+          if (event.type === "turn_end" && event.message.role === "assistant") {
+            finishedTurns += 1;
+            this.logger.log(
+              `Report agent turn finished (${input.reportId}): turn=${finishedTurns}, ` +
+                `stopReason=${event.message.stopReason}, elapsedMs=${Date.now() - startedAt}`,
+            );
           }
         },
       });
@@ -127,6 +162,11 @@ export class ReportAgentService {
         model = runResult.model;
       }
       if (runResult.timedOut) {
+        this.logger.warn(
+          `Report agent timed out (${input.reportId}): timeoutMs=${timeoutMs}, elapsedMs=${Date.now() - startedAt}, ` +
+            `turns=${runResult.turns}, lastTool=${lastToolName || "none"}, ` +
+            `lastToolDurationMs=${lastToolDurationMs === undefined ? "unknown" : Math.round(lastToolDurationMs)}`,
+        );
         throw new Error("报告生成超时，请缩小统计范围或稍后重试");
       }
       if (runResult.aborted) {
@@ -150,6 +190,10 @@ export class ReportAgentService {
       const { documentCount, sourceCount } = await this.countVerifiedDocuments(
         input.tenantId,
         documentIds,
+      );
+      this.logger.log(
+        `Report agent finished (${input.reportId}): elapsedMs=${Date.now() - startedAt}, ` +
+          `turns=${runResult.turns}, documentCount=${documentCount}, sourceCount=${sourceCount}`,
       );
 
       return {
